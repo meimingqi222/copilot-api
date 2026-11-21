@@ -369,6 +369,198 @@ test("without a captured code the flow keeps waiting on cookies", async () => {
   await cancelWebLogin(flow.id)
 })
 
+// ── 真浏览器：Fetch 拦截必须活过轮询 ────────────────────────────────
+
+import * as cdpModule from "~/services/zcode/cdp"
+import * as zcodeBrowserModule from "~/services/zcode/browser"
+
+/**
+ * 假 CDP 浏览器：只实现扫码登录用到的那几条命令，事件按
+ * `CdpConnection.dispatchEvent` 的语义分发给**当前仍订阅**的处理器——
+ * 退订之后的事件不再送达，正是线上出问题的地方。
+ */
+function fakeCdpBrowser(options: {
+  cookies?: Array<WebLoginCookie>
+  frameSrc?: string
+}): {
+  browser: object
+  emit: (method: string, params: Record<string, unknown>) => void
+  sent: Array<{ method: string; sessionId?: string }>
+} {
+  const handlers = new Map<
+    string,
+    Set<(params: Record<string, unknown>, sessionId?: string) => void>
+  >()
+  const sent: Array<{ method: string; sessionId?: string }> = []
+  const frameSrc =
+    options.frameSrc ?? "https://open.weixin.qq.com/connect/qrcode/fake"
+  const qrBox = {
+    x: 10,
+    y: 20,
+    width: 200,
+    height: 200,
+    frameSrc,
+  }
+  const browser = {
+    async send(
+      method: string,
+      params: Record<string, unknown> = {},
+      sessionId?: string,
+    ) {
+      sent.push({ method, sessionId })
+      if (method === "Runtime.evaluate") {
+        const expression = String(params.expression ?? "")
+        if (expression.includes("scrollIntoView"))
+          return { result: { value: null } }
+        // 微信 iframe 内部：有一张够大的二维码图才算就绪。
+        if (expression.includes("document.images")) {
+          return { result: { value: true } }
+        }
+        return { result: { value: qrBox } }
+      }
+      if (method === "Page.captureScreenshot") {
+        // 真二维码的 PNG 有几 KB；空白图只有几百字节。
+        return { data: "A".repeat(4000) }
+      }
+      if (method === "Network.getAllCookies") {
+        return {
+          cookies: (options.cookies ?? []).map((item) => ({ ...item })),
+        }
+      }
+      if (method === "Target.getTargets") {
+        return {
+          targetInfos: [{ type: "iframe", targetId: "frame-1", url: frameSrc }],
+        }
+      }
+      if (method === "Target.attachToTarget") {
+        return { sessionId: "frame-session" }
+      }
+      return {}
+    },
+    onEvent(
+      method: string,
+      handler: (params: Record<string, unknown>, sessionId?: string) => void,
+    ) {
+      const set = handlers.get(method) ?? new Set()
+      set.add(handler)
+      handlers.set(method, set)
+      return () => set.delete(handler)
+    },
+    async newPage() {
+      return "page-session"
+    },
+    async close() {},
+  }
+  return {
+    browser: browser as never,
+    emit: (method, params) => {
+      for (const handler of handlers.get(method) ?? []) {
+        handler(params, "page-session")
+      }
+    },
+    sent,
+  }
+}
+
+function stubRealBrowser(fake: { browser: object }): void {
+  keep(
+    spyOn(zcodeBrowserModule, "ensureZcodeBrowser").mockResolvedValue(
+      "/fake/chrome" as never,
+    ),
+  )
+  keep(
+    spyOn(cdpModule, "launchChrome").mockResolvedValue(fake.browser as never),
+  )
+}
+
+test("the login-code interception survives every poll until the code lands", async () => {
+  // 线上事故（2026-11-22）：扫码确认成功了，弹窗却一直卡在二维码页直到超时。
+  // 原因是 `code()` 每被问一次就退订一次 Fetch 事件，而前端每 3 秒 poll 一次
+  // ——第一次 poll（二维码刚出来、用户还没掏手机）就把拦截关掉了，之后带 code
+  // 的那次文档导航被 CDP 永久挂起：页面停在 SSO、uaa-token Cookie 永远不来。
+  const fake = fakeCdpBrowser({})
+  stubRealBrowser(fake)
+  const bodies: Array<Record<string, unknown>> = []
+  keep(
+    spyOn(builtins, "getBuiltinProviderModule").mockReturnValue({
+      accountCreation: {
+        prepare: (context: { body: Record<string, unknown> }) => {
+          bodies.push(context.body)
+          return Promise.resolve({
+            id: "ink-live",
+            name: "端砚",
+            provider: "inkstone",
+            credentials: { apiKey: "sk-fixture" },
+          })
+        },
+      },
+    } as never),
+  )
+  stubConnectionPersistence()
+  const restore = stubFetch(() =>
+    jsonResponse({ code: 0, data: { token: "jwt-live" } }),
+  )
+  try {
+    const flow = await startWebLogin("inkstone", { label: "端砚" })
+
+    // 前端一拿到二维码就开始轮询：前几轮什么都没有，但拦截必须还活着。
+    for (let round = 0; round < 5; round += 1) {
+      expect((await refreshWebLoginFlow(flow.id)).status).toBe("pending")
+    }
+
+    // 用户此时才扫码确认：SSO 带着 code 跳回 console，CDP 暂停这次导航。
+    fake.emit("Fetch.requestPaused", {
+      requestId: "req-code",
+      request: {
+        url:
+          "https://discovery.intern-ai.org.cn/token-plan/home"
+          + "?code=uaa::code::scanned",
+      },
+    })
+    // 命中判据的导航必须被 fail 掉，不能让 console SPA 加载消费掉它。
+    expect(
+      fake.sent.some(
+        (entry) =>
+          entry.method === "Fetch.failRequest"
+          && entry.sessionId === "page-session",
+      ),
+    ).toBe(true)
+
+    // 拦截到的导航之后，普通文档导航照旧放行。
+    fake.emit("Fetch.requestPaused", {
+      requestId: "req-other",
+      request: { url: "https://sso.openxlab.org.cn/login" },
+    })
+    expect(
+      fake.sent.some((entry) => entry.method === "Fetch.continueRequest"),
+    ).toBe(true)
+
+    const done = await refreshWebLoginFlow(flow.id)
+    expect(done.status).toBe("complete")
+    expect(done.accountId).toBe("ink-live")
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0].credentials).toEqual({ uaaToken: "jwt-live" })
+  } finally {
+    restore()
+  }
+})
+
+test("closing the browser disarms the interception instead of leaking it", async () => {
+  const fake = fakeCdpBrowser({})
+  stubRealBrowser(fake)
+  const flow = await startWebLogin("inkstone", { label: "端砚" })
+  // 轮询一次确认流程活着，然后取消：订阅必须跟着浏览器一起消失。
+  expect((await refreshWebLoginFlow(flow.id)).status).toBe("pending")
+  await cancelWebLogin(flow.id)
+  fake.emit("Fetch.requestPaused", {
+    requestId: "req-after-close",
+    request: { url: "https://discovery.intern-ai.org.cn/?code=uaa::code::x" },
+  })
+  expect(fake.sent.some((entry) => entry.method === "Fetch.failRequest")).toBe(
+    false,
+  )
+})
+
 test("wps-lingxi scan sign-in waits for wps_sid and forwards the whole jar", () => {
   const config = getWebLoginProvider("wps-lingxi")
   expect(config).toBeDefined()

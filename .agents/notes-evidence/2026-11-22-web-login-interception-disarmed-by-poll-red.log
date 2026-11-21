@@ -1,0 +1,52 @@
+bun test v1.4.4 (38afee6c8)
+
+tests\web-login.test.ts:
+(pass) only providers whose vendor has a web session and no OAuth offer scan sign-in [0.19ms]
+(pass) cookie domain matching accepts subdomains and rejects unrelated hosts [0.09ms]
+(pass) astudio scan sign-in needs account_id plus a session cookie [0.12ms]
+(pass) dumate scan sign-in waits for the console session pair [0.06ms]
+(pass) inkstone scan sign-in only accepts the console's own uaa-token [0.05ms]
+(pass) the inkstone login-code criterion accepts the console and rejects the SSO midpage [0.11ms]
+(pass) the inkstone login-code exchange returns the console JWT [0.23ms]
+(pass) a used or refused login code tells the user to scan again [0.10ms]
+(pass) a captured login code drives the exchange and reaches prepare as uaaToken [1.06ms]
+[warn] [web-login] inkstone 登录码兑换失败: 端砚 SSO 登录码无效或已使用，请重新发起扫码登录
+(pass) a rejected login code settles as an error and never retries the vendor [0.48ms]
+(pass) without a captured code the flow keeps waiting on cookies [0.11ms]
+522 |       fake.sent.some(
+523 |         (entry) =>
+524 |           entry.method === "Fetch.failRequest"
+525 |           && entry.sessionId === "page-session",
+526 |       ),
+527 |     ).toBe(true)
+            ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (D:\code\copilot-refs\copilot-api\tests\web-login.test.ts:527:7)
+(fail) the login-code interception survives every poll until the code lands [1.39ms]
+(pass) closing the browser disarms the interception instead of leaking it [0.15ms]
+(pass) wps-lingxi scan sign-in waits for wps_sid and forwards the whole jar [0.05ms]
+(pass) start returns a flow with the vendor QR image and one active flow per provider [0.16ms]
+(pass) poll keeps waiting until the scanned session appears, then creates the account [0.21ms]
+(pass) the scanned session reaches prepare with the proxy and provider settings [0.13ms]
+[warn] [web-login] dumate 兑换失败: DuMate rejected the console session
+(pass) a rejected session settles as an error instead of retrying the vendor call [0.17ms]
+(pass) a QR that never renders ends the flow with a readable reason [0.07ms]
+(pass) cancelling a flow closes its browser [0.11ms]
+(pass) the in-iframe QR check requires the QR source hint, not just a big image [0.02ms]
+(pass) a flow nobody polls any more is taken over instead of blocking the provider [0.10ms]
+(pass) the QR readiness expression embeds the selector, hint and self-check [0.04ms]
+(pass) the route rejects providers that have no scan sign-in [1.51ms]
+(pass) start returns the QR image and poll/cancel drive the flow [2.75ms]
+(pass) an unknown flow id reports expired instead of hanging the UI [0.07ms]
+
+1 tests failed:
+(fail) the login-code interception survives every poll until the code lands [1.39ms]
+
+ 25 pass
+ 1 fail
+ 122 expect() calls
+Ran 26 tests across 1 file. [278.00ms]

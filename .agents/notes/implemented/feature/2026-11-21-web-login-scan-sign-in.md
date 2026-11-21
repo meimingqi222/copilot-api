@@ -120,6 +120,39 @@ Clauses worth keeping:
   message without an `id`, so `Fetch.requestPaused` was unreachable. One broken
   handler cannot affect other subscribers or command responses.
 
+### Follow-up (2026-11-21/22): the interception must outlive every poll
+
+The probe above read the captured code once, so it passed. In production the
+dashboard polls every 3 seconds, and `WebLoginBrowser.code()` was implemented as
+`() => { unsubscribe(); return code }` — the **first** poll, which lands while the
+user is still picking up their phone, unsubscribed the `Fetch.requestPaused`
+handler while leaving `Fetch.enable` armed. CDP then paused the code-carrying
+document navigation forever (every paused request must be continued or failed),
+the page stayed on `sso.openxlab.org.cn/wechat`, the console SPA never loaded so
+no `uaa-token` cookie arrived either, and the dialog sat on the QR code until the
+window expired. The scan itself had succeeded.
+
+The fix landed as `91af5b7` + `ad552ad` (authored on the deployment host, then
+fetched back). Clauses worth keeping:
+
+- **Reading the code is a pure read.** `interceptLoginCode` returns `() => code`;
+  the subscriptions live in a `stop[]` array released by `detachInterceptors()`
+  from `WebLoginBrowser.close()`. Anything that makes `code()` one-shot
+  re-creates the hang, and the `unsubscribe()` inside the reader *looks* like
+  harmless cleanup.
+- **A half-disarmed interception is worse than none.** `Fetch.enable` armed with
+  no handler freezes the page; a missed code degrades to the cookie fallback.
+  Keep the subscription lifetime tied to the browser handle, not to a read.
+- **The WeChat QR lives in an OOPIF.** `open.weixin.qq.com` is a separate target,
+  so its requests never cross the page session: arm the same interception on
+  every attached session (`Target.setAutoAttach` + `arm()`), and cache
+  `frameSessions` so re-attaching doesn't pause one request twice.
+- **A terminal poll status has to reach the UI.** The dashboard swallowed every
+  poll error, so a 400/404/410 — flow already settled as `error`/`expired` — left
+  the dialog on the QR page forever. That is a second, independent cause of the
+  same "stuck on the scan page" symptom; `API.request` now carries `error.status`
+  and the poll handler closes the dialog on 400/404/410 only.
+
 ## Verification
 
 - `tests/web-login.test.ts` — provider registry and per-provider session
@@ -146,5 +179,18 @@ Clauses worth keeping:
   failed, the page stayed on `sso.openxlab.org.cn/wechat`, a normal document
   navigation was continued, and the fake code hit the live exchange endpoint
   (`-40132`).
+- `tests/web-login.test.ts::the login-code interception survives every poll until
+  the code lands` drives the **real** `openSignInPage` against a fake CDP browser
+  whose event dispatch only reaches currently-subscribed handlers (the semantics
+  of `CdpConnection.dispatchEvent`). It polls five times — as the dashboard does
+  — emits the code-carrying navigation only afterwards, and requires the failed
+  request, the continued normal navigation and the completed exchange. Proved by
+  re-introducing the one-shot reader on top of `ad552ad`: exactly this test fails
+  and nothing else
+  (`.agents/notes-evidence/2026-11-22-web-login-interception-disarmed-by-poll-red.log`,
+  25 pass / 1 fail).
+- `tests/web-login.test.ts::closing the browser disarms the interception instead
+  of leaking it` pins the other half: the subscription dies with the browser, not
+  on the first read.
 - `bun run lint`, `bun run typecheck`, `bun run format:check` and `bun run knip`
   are clean.
