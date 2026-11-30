@@ -104,6 +104,8 @@ export function decodeMessagesRequest(
     source: { wire: "messages" },
   }))
   const thinking = payload.thinking
+  const effort =
+    payload.reasoning_effort ?? payload.output_config?.effort ?? undefined
   const serverTools = (payload.tools ?? []).filter(
     (tool): tool is AnthropicServerTool => !("input_schema" in tool),
   )
@@ -164,20 +166,16 @@ export function decodeMessagesRequest(
           }),
         },
       }),
-      ...(thinking && {
+      // Messages can specify an effort independently of the thinking block.
+      ...((thinking || effort !== undefined) && {
         reasoning: {
-          mode:
-            thinking.type === "enabled" ? ("enabled" as const)
-            : thinking.type === "disabled" ? ("disabled" as const)
-            : ("adaptive" as const),
-          ...(thinking.type === "enabled" && {
+          mode: thinking?.type,
+          ...(thinking?.type === "enabled" && {
             budgetTokens: thinking.budget_tokens,
           }),
-          ...(thinking.type !== "disabled" && { display: thinking.display }),
-          effort:
-            payload.reasoning_effort
-            ?? payload.output_config?.effort
-            ?? undefined,
+          ...(thinking
+            && thinking.type !== "disabled" && { display: thinking.display }),
+          effort,
         },
       }),
     },

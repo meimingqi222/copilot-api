@@ -198,6 +198,34 @@ describe("Messages and Chat IR codecs", () => {
     ])
     expect(() => decode({ type: "base64" })).toThrow("document")
   })
+  test("forwards explicit Messages effort to Chat without a thinking block", () => {
+    const payload: AnthropicMessagesPayload = {
+      model: "step-5-preview",
+      max_tokens: 1024,
+      messages: [{ role: "user", content: "Solve the puzzle." }],
+    }
+    expect(
+      encodeChatRequest(
+        decodeMessagesRequest({
+          ...payload,
+          output_config: { effort: "high" },
+        }),
+      ).reasoning_effort,
+    ).toBe("high")
+    expect(
+      encodeChatRequest(
+        decodeMessagesRequest({
+          ...payload,
+          output_config: { effort: "high" },
+          reasoning_effort: "low",
+        }),
+      ).reasoning_effort,
+    ).toBe("low")
+    expect(
+      encodeChatRequest(decodeMessagesRequest(payload)).reasoning_effort,
+    ).toBeUndefined()
+  })
+
   test("preserves each signed thinking block independently", () => {
     const payload: AnthropicMessagesPayload = {
       model: "claude-sonnet-4",
