@@ -87,6 +87,25 @@ export function connectionBalanceField(
 }
 
 /**
+ * A vendor that sells a subscription plan beside a pay-as-you-go wallet may
+ * serve the plan under its own base path instead of its own host. StepFun does:
+ * its coding plan lives at `/step_plan/v1`, while `/v1/accounts` reports the
+ * top-up wallet — money a plan key never spends. Verified against the live
+ * account: the wallet read `-¥0.24` while plan calls answered 200, so reading
+ * it as a wallet gates a working plan out of routing.
+ */
+const PLAN_ENDPOINT_PATH =
+  /\/(?:step_plan|step-plan|coding_plan|coding-plan)(?:\/|$)/i
+
+function targetsPlanEndpoint(connection: ProviderConnection): boolean {
+  try {
+    return PLAN_ENDPOINT_PATH.test(new URL(connection.baseUrl).pathname)
+  } catch {
+    return false
+  }
+}
+
+/**
  * Where this connection's balance can be read from — a configured URL first,
  * else the vendor behind its host. Undefined means there is nothing to read,
  * which is a state, not a failure.
@@ -94,8 +113,10 @@ export function connectionBalanceField(
  * A plan-based provider is one of those states: its product is a subscription
  * plan, so its billing endpoint reports plan credits, not money (see
  * `isPlanBasedProvider`). Reading it as a wallet would report a funded account
- * as `$0.00` and gate it out of routing. An explicit balance URL is the user
- * saying otherwise, so it still wins.
+ * as `$0.00` and gate it out of routing. The same holds for a vendor that
+ * keeps the plan and the wallet on one host but gives the plan its own base
+ * path (`targetsPlanEndpoint`). An explicit balance URL is the user saying
+ * otherwise, so it still wins.
  */
 export function resolveConnectionBalanceSource(
   connection: ProviderConnection,
@@ -103,7 +124,8 @@ export function resolveConnectionBalanceSource(
   const balanceUrl = connectionBalanceField(connection, "balanceUrl")
   if (
     !balanceUrl
-    && isPlanBasedProvider(getConnectionProvider(connection) ?? "")
+    && (isPlanBasedProvider(getConnectionProvider(connection) ?? "")
+      || targetsPlanEndpoint(connection))
   ) {
     return undefined
   }

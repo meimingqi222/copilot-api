@@ -171,6 +171,33 @@ describe("syncConnectionBalance", () => {
     expect(called).toBe(false)
   })
 
+  test("a plan base path has no wallet to read", () => {
+    // StepFun's coding plan sits on the same host as its wallet; the wallet
+    // endpoint reports top-up money a plan key never spends.
+    const plan = testConnection("stepfun-plan", {
+      baseUrl: "https://api.stepfun.com/step_plan/v1",
+    })
+    expect(resolveConnectionBalanceSource(plan)).toBeUndefined()
+
+    const walletConn = testConnection("stepfun-wallet", {
+      baseUrl: "https://api.stepfun.com/v1",
+    })
+    expect(resolveConnectionBalanceSource(walletConn)?.url).toBe(
+      "https://api.stepfun.com/v1/accounts",
+    )
+
+    // An explicit balance URL is the user's call, plan base or not.
+    ensureConnectionMetadata(plan)
+    setConnectionCredentialExtra(
+      plan,
+      "balanceUrl",
+      "https://api.stepfun.com/v1/accounts",
+    )
+    expect(resolveConnectionBalanceSource(plan)?.url).toBe(
+      "https://api.stepfun.com/v1/accounts",
+    )
+  })
+
   test("a miss leaves the stored balance, and the gate it drives, alone", async () => {
     const conn = testConnection("deepseek-main")
     upsertProviderConnection(conn)
