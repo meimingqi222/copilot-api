@@ -1,5 +1,6 @@
 import { LocalPayloadUnsupportedError } from "~/lib/error"
 import type { ChatCompletionsPayload } from "~/services/protocols/chat/types"
+import { normalizeCompatRoles } from "~/services/protocols/openai-compat-payload"
 import { record } from "~/services/wps-lingxi/client"
 
 const MAX_BODY_BYTES = 320 * 1024
@@ -179,10 +180,19 @@ export function buildLingxiRequest(
   const parallel = record(payload).parallel_tool_calls
   const max = payload.max_completion_tokens ?? payload.max_tokens
   const effort = payload.reasoning_effort?.trim()
+  // Lingxi rejects text-only arrays on its native wire.
+  const messages = payload.messages.map(({ content, ...message }) => ({
+    ...message,
+    content:
+      Array.isArray(content) && content.every((part) => part.type === "text") ?
+        content.map((part) => part.text).join("\n")
+      : content,
+  }))
+  normalizeCompatRoles(messages)
   const body = {
     stream: true,
     model,
-    messages: payload.messages,
+    messages,
     ...(tools.length && { tools, tool_choice: choice ?? undefined }),
     ...(typeof parallel === "boolean" && { parallel_tool_calls: parallel }),
     ...(typeof payload.temperature === "number" && {
@@ -196,6 +206,6 @@ export function buildLingxiRequest(
       llm_arguments: { reasoning_effort: effort },
     }),
   }
-  fitBody(body, payload.messages)
+  fitBody(body, messages)
   return body
 }

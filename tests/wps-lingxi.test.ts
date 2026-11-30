@@ -280,6 +280,35 @@ test("read-only wallet balance controls admission without treating bonus expiry 
   }
 })
 
+test("native chat encodes developer instructions and text parts in Lingxi's wire format", async () => {
+  fakeHTTP(
+    agent((_url, init) => {
+      expect(JSON.parse(String(init.body)).messages).toEqual([
+        { role: "system", content: "Answer tersely." },
+        { role: "user", content: "First line.\nSecond line." },
+      ])
+      return finished()
+    }),
+  )
+  const result = await nativeChat(
+    params({
+      messages: [
+        { role: "developer", content: "Answer tersely." },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "First line." },
+            { type: "text", text: "Second line." },
+          ],
+        },
+      ],
+    }),
+  )
+  expect(result.response).toMatchObject({
+    choices: [{ message: { content: "ok" } }],
+  })
+})
+
 test("native streaming forwards call deltas, while JSON folds tool args, reasoning and usage", async () => {
   const tools: ChatCompletionsPayload["tools"] = [
     {
