@@ -295,6 +295,42 @@ describe("balance sync tick", () => {
     )
   })
 
+  test("StepFun Coding Plan recovers from a persisted wallet lock without reapplying it", async () => {
+    const conn = testConnection("stepfun", {
+      baseUrl: "https://api.stepfun.com/step_plan/v1",
+    })
+    pushBalance(conn, -0.24)
+    const [credential] = conn.credentials
+    credential.status = "quota_exhausted"
+    credential.cooldownUntil = Date.now() + 27 * 60_000
+    credential.lastError = "balance depleted (¥-0.24)"
+    upsertProviderConnection(conn)
+    const payg = testConnection("stepfun-payg", {
+      baseUrl: "https://api.stepfun.com/v1",
+    })
+    upsertProviderConnection(payg)
+    const requests: Array<string> = []
+    setBalanceFetcher((url) => {
+      requests.push(url)
+      return Promise.resolve(Response.json({ balance: -0.24 }))
+    })
+
+    const now = Date.now()
+    await syncBalances(now)
+    await syncBalances(now + 6 * 60_000)
+
+    expect(requests).toEqual(
+      Array(2).fill("https://api.stepfun.com/v1/accounts"),
+    )
+    expect(getConnectionBalance(conn)).toBeUndefined()
+    expect(liveConnection(conn.id).credentials[0]?.status).toBe("ready")
+    expect(credential.cooldownUntil).toBeUndefined()
+    expect(credential.lastError).toBeUndefined()
+    expect(buildRouteTargets({ connectionId: conn.id })).toHaveLength(1)
+    expect(payg.credentials[0]?.status).toBe("quota_exhausted")
+    expect(buildRouteTargets({ connectionId: payg.id })).toHaveLength(0)
+  })
+
   test("removing an inferred balance source preserves an upstream quota refusal", async () => {
     const conn = testConnection("commandcode", {
       baseUrl: "https://api.commandcode.ai/v1",

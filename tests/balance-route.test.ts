@@ -204,6 +204,24 @@ describe("admin balance route", () => {
     expect(called).toBe(false)
   })
 
+  test("probing StepFun Coding Plan does not read or store the pay-as-you-go wallet", async () => {
+    const conn = testConnection("stepfun-plan", {
+      baseUrl: "https://api.stepfun.com/step_plan/v1",
+    })
+    upsertProviderConnection(conn)
+    const requests: Array<string> = []
+    setBalanceFetcher((url) => {
+      requests.push(url)
+      return Promise.resolve(Response.json({ balance: -0.24 }))
+    })
+
+    const response = await probe(conn.id)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ balance: null })
+    expect(requests).toEqual([])
+    expect(getConnectionBalance(connectionOrThrow(conn.id))).toBeUndefined()
+  })
+
   test("rejects a missing connectionId and an unknown connection", async () => {
     const missing = await app.request("/balance/probe", {
       method: "POST",

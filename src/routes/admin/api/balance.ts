@@ -13,17 +13,14 @@
 
 import { Hono } from "hono"
 
-import { fetchBalance, resolveBalanceSource } from "~/lib/balance"
-import type { BalanceHosts } from "~/lib/balance"
+import { fetchBalance } from "~/lib/balance"
+import { resolveConnectionBalanceSource } from "~/lib/balance/sync"
 import { logger } from "~/lib/logger"
 import {
-  getConnectionCredentialExtras,
-  getConnectionSettings,
   getMutableProviderConnection,
   getProviderConnection,
   persistProviderConnections,
 } from "~/lib/provider-connections"
-import type { ProviderConnection } from "~/lib/provider-connections"
 import {
   getConnectionBalance,
   setConnectionBalance,
@@ -33,37 +30,6 @@ export const balanceApiRoutes = new Hono()
 
 /** How long a vendor is given to answer before the probe is abandoned. */
 const PROBE_TIMEOUT_MS = 15_000
-
-/**
- * The hosts this connection may be pointed at. A connection carries a single
- * base URL, so every protocol slot points at it and vendor detection sees the
- * same host whichever endpoint the connection's models use.
- */
-function connectionHosts(conn: ProviderConnection): BalanceHosts {
-  return {
-    chat: conn.baseUrl,
-    responses: conn.baseUrl,
-    anthropic: conn.baseUrl,
-  }
-}
-
-/**
- * A balance field the user configured on the connection. Credential extras win
- * over settings (extras is the newer home; settings is the legacy one), and a
- * blank value counts as unset.
- */
-function connectionBalanceField(
-  conn: ProviderConnection,
-  key: string,
-): string | undefined {
-  for (const value of [
-    getConnectionCredentialExtras(conn)?.[key],
-    getConnectionSettings(conn)?.[key],
-  ]) {
-    if (typeof value === "string" && value.trim()) return value
-  }
-  return undefined
-}
 
 /**
  * Read the connection's balance from its vendor and remember it.
@@ -87,14 +53,8 @@ balanceApiRoutes.post("/probe", async (c) => {
     return c.json({ error: "Connection not found." }, 404)
   }
 
-  const source = resolveBalanceSource({
-    hosts: connectionHosts(conn),
-    balanceUrl: connectionBalanceField(conn, "balanceUrl"),
-    balancePath: connectionBalanceField(conn, "balancePath"),
-    balanceToken: connectionBalanceField(conn, "balanceToken"),
-  })
+  const source = resolveConnectionBalanceSource(conn)
   if (!source) {
-    // No explicit balance URL and no known vendor behind this host.
     return c.json({ balance: null })
   }
 
