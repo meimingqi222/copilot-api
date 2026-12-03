@@ -112,13 +112,22 @@ beforeEach(() => {
   proxy = spyOn(upstream, "executeUpstreamProxyCall").mockImplementation(
     async (_conn, request) => {
       if (request.method === "POST") {
-        const body = JSON.parse(request.body!) as { redeem_request_id: string }
+        const body = JSON.parse(request.body!) as {
+          redeem_request_id: string
+          credit_id?: string
+        }
         redeemIds.push(body.redeem_request_id)
         if (failPost) throw new Error("ambiguous timeout")
         if (!keepStale) {
           used = 0
           weeklyUsed = 0
-          credits.shift()
+          // Like the real backend: without credit_id, the oldest grant
+          // (listed first here) is spent.
+          const index =
+            body.credit_id ?
+              credits.findIndex((credit) => credit.id === body.credit_id)
+            : 0
+          credits.splice(index, 1)
         }
         return { statusCode: 200, headers: {}, body: "{}" }
       }
@@ -175,8 +184,8 @@ test("five-minute boundary, expired credits, timestamps and earliest expiry", ()
   expect(expiringCodexResetCredit(meta, now)).toBeUndefined()
 })
 
-test("background scheduler consumes one expiring credit and refreshes quota", async () => {
-  credits.push({
+test("background scheduler consumes the expiring credit, not an older grant", async () => {
+  credits.unshift({
     id: "later",
     status: "available",
     expires_at: new Date(Date.now() + 10 * 86400_000).toISOString(),
@@ -194,6 +203,34 @@ test("background scheduler consumes one expiring credit and refreshes quota", as
   expect(connection().credentials[0]!.cooldownUntil).toBeUndefined()
   await refreshAllQuotas()
   expect(redeemIds).toHaveLength(1)
+})
+
+test("credits expiring together are not spent one per tick", async () => {
+  for (const [id, ms] of [
+    ["second", 250_000],
+    ["third", 260_000],
+  ] as const) {
+    credits.push({
+      id,
+      status: "available",
+      expires_at: new Date(Date.now() + ms).toISOString(),
+    })
+  }
+  cacheQuota()
+  for (let tick = 0; tick < 3; tick++) {
+    await refreshAllQuotas()
+    used = 2
+  }
+  expect(redeemIds).toHaveLength(1)
+  expect(credits.map((credit) => credit.id)).toEqual(["second", "third"])
+  // A credit expiring well after the last reset is still worth redeeming.
+  const attempt = connection().metadata!.codexAutoResetAttempt as {
+    completedAt: number
+  }
+  attempt.completedAt -= 6 * 60_000
+  await refreshAllQuotas()
+  expect(redeemIds).toHaveLength(2)
+  expect(credits.map((credit) => credit.id)).toEqual(["third"])
 })
 
 test("full fresh quota skips reset even when cached quota was partly used", async () => {
@@ -250,6 +287,23 @@ test("failed credit details prevent automatic spending", async () => {
   })
   await autoResetExpiringCodexQuota(connection())
   expect(redeemIds).toHaveLength(0)
+})
+
+test("manual reset spends the soonest-expiring credit, not the oldest grant", async () => {
+  credits = [
+    {
+      id: "old-grant",
+      status: "available",
+      expires_at: new Date(Date.now() + 10 * 86400_000).toISOString(),
+    },
+    {
+      id: "soonest",
+      status: "available",
+      expires_at: new Date(Date.now() + 86400_000).toISOString(),
+    },
+  ]
+  await resetCodexQuotaForConnection(connection())
+  expect(credits.map((credit) => credit.id)).toEqual(["old-grant"])
 })
 
 test("manual and automatic resets cannot overlap", async () => {

@@ -12,6 +12,7 @@ import { applyOAuthQuotaSnapshot } from "~/lib/quota"
 import {
   buildCodexQuotaMeta,
   consumeCodexRateLimitResetCredit,
+  fetchCodexResetCredits,
 } from "~/lib/quota/codex"
 import { fetchCodexQuota } from "~/lib/quota/fetchers/codex"
 import { getSystemSettings } from "~/lib/system-config"
@@ -24,6 +25,7 @@ interface AutoResetAttempt {
   creditKey: string
   redeemRequestId: string
   completed: boolean
+  completedAt?: number
 }
 
 function quotaMeta(snapshot?: QuotaSnapshot): CodexQuotaMeta | undefined {
@@ -36,22 +38,30 @@ function creditExpiry(expiresAt: string): number {
   return Date.parse(expiresAt)
 }
 
+type CodexResetCredit = CodexQuotaMeta["rateLimitResetCredits"][number]
+
+function soonestExpiringCredit(
+  credits: Array<CodexResetCredit>,
+  now: number,
+): CodexResetCredit | undefined {
+  return credits
+    .filter(
+      (credit) =>
+        credit.status === "available" && creditExpiry(credit.expiresAt) > now,
+    )
+    .sort((a, b) => creditExpiry(a.expiresAt) - creditExpiry(b.expiresAt))[0]
+}
+
 export function expiringCodexResetCredit(
   meta: CodexQuotaMeta | undefined,
   now = Date.now(),
-): CodexQuotaMeta["rateLimitResetCredits"][number] | undefined {
+): CodexResetCredit | undefined {
   if (!meta || meta.rateLimitResetCreditsError) return undefined
   if ((meta.rateLimitResetCreditsAvailableCount ?? 0) <= 0) return undefined
-  return meta.rateLimitResetCredits
-    .filter((credit) => {
-      const expiry = creditExpiry(credit.expiresAt)
-      return (
-        credit.status === "available"
-        && expiry > now
-        && expiry - now <= RESET_LEAD_MS
-      )
-    })
-    .sort((a, b) => creditExpiry(a.expiresAt) - creditExpiry(b.expiresAt))[0]
+  const credit = soonestExpiringCredit(meta.rateLimitResetCredits, now)
+  return credit && creditExpiry(credit.expiresAt) - now <= RESET_LEAD_MS ?
+      credit
+    : undefined
 }
 
 function automaticResetEnabled(connection: ProviderConnection): boolean {
@@ -76,7 +86,11 @@ function hasUsedQuota(meta: CodexQuotaMeta | undefined): boolean {
   )
 }
 
-/** Shared by manual resets and the background tick, so they cannot spend twice. */
+/**
+ * The only path that spends a Codex reset credit. Manual resets (admin UI) and
+ * the background tick both go through it, so they cannot spend twice, and it
+ * decides which credit to target for both.
+ */
 export async function resetCodexQuotaForConnection(
   connection: ProviderConnection,
   options: { automatic?: boolean; signal?: AbortSignal } = {},
@@ -86,7 +100,14 @@ export async function resetCodexQuotaForConnection(
   const signal = options.signal ?? AbortSignal.timeout(20_000)
   try {
     let attempt: AutoResetAttempt | undefined
-    if (options.automatic) {
+    let creditId: string | undefined
+    if (!options.automatic) {
+      // The backend otherwise spends the oldest grant, which may outlive a
+      // credit about to expire. Fall back to its pick only when the list is
+      // unreadable, so a manual reset still works.
+      const { credits } = await fetchCodexResetCredits(connection, signal)
+      creditId = soonestExpiringCredit(credits, Date.now())?.id || undefined
+    } else {
       if (!automaticResetEnabled(connection)) return undefined
       // Cached quota can be five minutes old. Verify both usage and credits
       // immediately before spending, even if the normal refresh was throttled.
@@ -94,19 +115,32 @@ export async function resetCodexQuotaForConnection(
       applyOAuthQuotaSnapshot(connection, fresh)
       const meta = quotaMeta(fresh)
       const credit = expiringCodexResetCredit(meta)
+      // An ID-less credit cannot be targeted, and an untargeted consume
+      // spends whichever credit the backend picks.
       if (
-        !credit
+        !credit?.id
         || !hasUsedQuota(meta)
         || !automaticResetEnabled(connection)
       ) {
         return undefined
       }
-      const creditKey = credit.id || credit.expiresAt
+      creditId = credit.id
+      const creditKey = credit.id
       const previous = connection.metadata?.codexAutoResetAttempt as
         | AutoResetAttempt
         | undefined
       if (previous?.creditKey === creditKey && previous.completed)
         return undefined
+      // Credits granted together expire together. The previous reset already
+      // restored the quota, so the next credit in that batch would buy back
+      // only minutes of usage; let it expire rather than spend one per tick.
+      if (
+        previous?.completedAt !== undefined
+        && creditExpiry(credit.expiresAt) - previous.completedAt
+          <= 2 * RESET_LEAD_MS
+      ) {
+        return undefined
+      }
       attempt =
         previous?.creditKey === creditKey ?
           previous
@@ -129,11 +163,12 @@ export async function resetCodexQuotaForConnection(
     }
     await consumeCodexRateLimitResetCredit(
       connection,
+      { creditId, redeemRequestId: attempt?.redeemRequestId },
       signal,
-      attempt?.redeemRequestId,
     )
     if (attempt) {
       attempt.completed = true
+      attempt.completedAt = Date.now()
       await persistProviderConnections()
     }
     const snapshot = await fetchCodexQuota(connection, signal)

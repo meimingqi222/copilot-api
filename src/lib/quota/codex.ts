@@ -580,11 +580,16 @@ export async function fetchCodexResetCredits(
   }
 }
 
+/**
+ * `creditId` is required on purpose: `undefined` lets the backend pick the
+ * oldest grant, so every caller must decide that explicitly.
+ */
 export async function consumeCodexRateLimitResetCredit(
   connection: ProviderConnection,
+  target: { creditId: string | undefined; redeemRequestId?: string },
   signal?: AbortSignal,
-  redeemRequestId = createCodexRedeemRequestId(),
 ): Promise<void> {
+  const { creditId, redeemRequestId = createCodexRedeemRequestId() } = target
   if (getConnectionProvider(connection) !== "codex") {
     throw new Error(
       "consumeCodexRateLimitResetCredit requires a Codex OAuth connection",
@@ -595,8 +600,11 @@ export async function consumeCodexRateLimitResetCredit(
     method: "POST",
     url: CODEX_RATE_LIMIT_RESET_CREDITS_CONSUME_URL,
     headers: buildCodexRequestHeaders(connection),
+    // Without credit_id the backend picks the oldest-granted credit, not the
+    // one about to expire (observed on 2026-12-02 via /history).
     body: JSON.stringify({
       redeem_request_id: redeemRequestId,
+      ...(creditId ? { credit_id: creditId } : {}),
     }),
     signal,
   })
