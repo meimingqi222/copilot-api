@@ -18,6 +18,16 @@ Refresh-only sign-in retains the exchange response's host for enterprise classif
 
 `src/services/trae-cn/session.ts` hashes an explicit client session or the first user text together with the account and a persisted local salt. Request IDs remain independent and fresh, including retries through different functions. No message text is placed in the identifier. Without an explicit session, conversations with identical first text on one account share this fallback; clients should provide a session identifier when that distinction matters. Unreadable/unwritable salt storage falls back to process-local identity rather than blocking a request.
 
+### Magpie 0.2.48–0.2.64 parity (2026-12-03)
+
+Catalog: both realms ask the Builder lists (`builder_v3`, `builder`) last in `site.functions`, so a SOLO list keeps a model it shares. A batch whose lists are all empty is not a catalog: `batchLists` returns null and the per-function fallback runs; when no list has a model the read throws. `src/services/trae-cn/discovery.ts` then returns the connection's last good list from this process, and `discoverTraeModels` keeps the persisted mappings rather than letting a refresh empty the account. On Trae CN only, the measured models in `TRAE_WIDENED` advertise their Max window on the base entry while still requesting `__dev`; unmeasured models keep the dev window, and `traeCnLongContextModel` moves their long requests to `-max`.
+
+Plans (CN only): discovery reads the account's plan from the credits page (`traeIdentityOf`, `site.plans` maps product_type to identity) and drops entries whose `display_contact_config.access.data.identity_list` excludes it, with their Max. Unknown plan, an entry naming no identities, enterprise seats and enterprise models (`config_source` 2) are never filtered. A 1005 carrying `extra.plan` outlives later functions' 4001 and ends the request as a 403 `UpstreamModelUnavailableError` with a 30-minute model-only cooldown, never a 429 that rests the whole account; a 1005 without a plan is unchanged.
+
+Hosts: a bare console host (`console.enterprise.trae.cn`) is normalized to https at sign-in and when read, and the first valid named host wins. A seat saved without a host whose JWT scope is `saas` (top level or under `data`) chats on the console.
+
+Not ported: enterprise custom models and everything built on them (direct `base_url` endpoint, `provider//name` twins, continuation of replies Trae cuts at 2000 tokens), the settled-session billing read (rejected in the cache-zero-unknown note), and re-reading a refresh token spent by another process (one process owns credentials here).
+
 ## Alternatives considered
 
 - A separate Global protocol implementation would duplicate fixes and drift from CN.
@@ -28,6 +38,8 @@ Refresh-only sign-in retains the exchange response's host for enterprise classif
 ## Consequences
 
 Daily check-in is excluded. Global US/SG, enterprise usage and request paths are fixture-verified, not newly verified against real accounts. Model discovery after deployment publishes the revised names and Max variants. Stable session identifiers require the salt file to survive restarts.
+
+Parity tests: `tests/trae-cn-models.test.ts::a measured model's base entry advertises its Max window on Trae CN only`, `tests/trae-cn-models.test.ts::Builder lists are asked last, so a model only they offer is listed on its own function`, `tests/trae-cn-models.test.ts::an all-empty batch falls back to per-function reads, and no list with a model is a failure`, `tests/trae-cn-models.test.ts::an account's plan identity hides models its plan lacks, with their Max`, `tests/trae-global.test.ts::a bare console host and a saas-scoped token both chat on the console`, `tests/trae-global.test.ts::a plan's 1005 outlives later functions' 4001 and rests only that model` and `tests/trae-global.test.ts::a failed list read keeps the account's last list instead of emptying it`. With the source changes stashed, every one failed (the models file cannot load without `traeIdentityOf`); all pass with them.
 
 Contract tests: `tests/trae-global.test.ts`, `tests/trae-cn-models.test.ts::majority model names win over an isolated solo_agent label`, and `tests/trae-cn-models.test.ts::different upstream IDs remain separate even when their display names match`. Existing CN OAuth, schema, stream, cache and tool-integrity tests remain applicable.
 

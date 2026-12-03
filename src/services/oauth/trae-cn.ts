@@ -37,6 +37,7 @@ import {
   authHostOf,
   newTraeDevice,
   TRAE_SITES,
+  traeNamedHost,
   traeSiteForConnection,
   type TraeDevice,
   type TraeSite,
@@ -66,6 +67,26 @@ export function traeWhenOf(value: unknown): number {
   const n = Number(value)
   if (!Number.isFinite(n) || n <= 0) return 0
   return n < 1e11 ? n * 1000 : n
+}
+
+function traeJwtPayload(token: string): Record<string, unknown> {
+  try {
+    return asRecordOrEmpty(
+      JSON.parse(
+        Buffer.from(String(token).split(".")[1] ?? "", "base64url").toString(),
+      ),
+    )
+  } catch {
+    return {}
+  }
+}
+
+/** 企业席位的 token：scope 为 saas（有的签发把声明放在 data 下）。 */
+function traeSaasToken(token: string): boolean {
+  const p = traeJwtPayload(token)
+  const scope =
+    typeof p.scope === "string" ? p.scope : asRecordOrEmpty(p.data).scope
+  return String(scope ?? "").toLowerCase() === "saas"
 }
 
 /** JWT 的 exp（毫秒），无 exp 为 0。 */
@@ -218,10 +239,11 @@ export async function parseTraeCnCallbackCode(
     )
   }
 
+  // 第一个校验通过的命名 host（裸 host 补 https://）：前一个不合格不该
+  // 挡住后一个合格的。
   const namedHost =
-    asTrimmedStringOrEmpty(extra.host)
-    || asTrimmedStringOrEmpty(info.Host)
-    || asTrimmedStringOrEmpty(jwt.Host)
+    [extra.host, info.Host, jwt.Host].map((h) => traeNamedHost(h)).find(Boolean)
+    ?? ""
   const signIn: TraeCnSignIn = {
     token: asTrimmedStringOrEmpty(jwt.Token ?? jwt.token),
     refresh: asTrimmedStringOrEmpty(
@@ -586,12 +608,14 @@ export function traeCnAccount(
   const site = traeSiteForConnection(connection)
   const cred = connection.credentials[0]
   const ctx = cred?.context ?? {}
-  const api = asTrimmedStringOrEmpty(
-    typeof ctx.apiHost === "string" ? ctx.apiHost : undefined,
-  )
-  const host = asTrimmedStringOrEmpty(
-    typeof ctx.host === "string" ? ctx.host : undefined,
-  )
+  // 旧版按原样存了裸 host：读时一样规范化。都没存而 token 是企业席位的
+  // （scope saas），按本站 console 走。
+  let api = traeNamedHost(ctx.apiHost)
+  let host = traeNamedHost(ctx.host)
+  if (!api && !host && traeSaasToken(token ?? cred?.value ?? "")) {
+    api = site.hosts.console
+    host = site.hosts.console
+  }
   const region = asTrimmedStringOrEmpty(
     typeof ctx.region === "string" ? ctx.region : undefined,
   )
@@ -646,10 +670,28 @@ export function traeCnProxyUrl(
   return getConnectionProxyUrl(connection)
 }
 
+/**
+ * 1005 拒收时 extra 里的套餐（`extra: "{\"plan\":2}"`，字符串或对象）：
+ * 带它的 1005 是「该模型不在此账号套餐里」，不是额度用完。
+ */
+function traeCnPlanOf(e: unknown): number | string | null {
+  let x = asRecordOrEmpty(e).extra
+  if (typeof x === "string") {
+    try {
+      x = JSON.parse(x)
+    } catch {
+      return null
+    }
+  }
+  const plan = asRecordOrEmpty(x).plan
+  return typeof plan === "number" || typeof plan === "string" ? plan : null
+}
+
 /** Trae 的错误形状：{code,message} / {error:{...}} / ByteDance ResponseMetadata。 */
 export function traeCnErrorOf(raw: unknown): {
   code: string | number
   message: string
+  plan?: number | string | null
 } {
   const v =
     typeof raw === "string" ?
@@ -676,7 +718,12 @@ export function traeCnErrorOf(raw: unknown): {
     ?? e.Message
     ?? (typeof v.error === "string" ? v.error : "")
     ?? ""
-  return { code, message: String(message) }
+  const plan = traeCnPlanOf(e) ?? traeCnPlanOf(v)
+  return {
+    code,
+    message: String(message),
+    ...(plan !== null ? { plan } : {}),
+  }
 }
 
 /** Trae 拒收 token 的判定：按站点的 lapsed 码（CN 1001/401，Global 加 20101）。 */

@@ -7,7 +7,9 @@ import {
   traeCnListModels,
   traeCnChatBody,
   traeCnModelCapabilities,
+  traeIdentityOf,
 } from "~/services/trae-cn/client"
+import { TRAE_SITES } from "~/services/trae-cn/sites"
 
 afterEach(__resetTraeCnFunctionStateForTest)
 
@@ -298,4 +300,197 @@ test("model discovery on another account cannot overwrite this account's wire co
     most: undefined,
     max: undefined,
   })
+})
+
+function withMax(id: string, name: string, access?: Array<number>) {
+  return {
+    ...model(id, name),
+    context_window_tokens: { dev: 116000, max: 1_000_000 },
+    model_detail_list: [
+      { model_name: `${id}__dev`, max_tokens: 16000 },
+      { model_name: `${id}__max`, max_tokens: 64000 },
+    ],
+    ...(access ?
+      {
+        display_contact_config: JSON.stringify({
+          access: { data: { identity_list: access } },
+        }),
+      }
+    : {}),
+  }
+}
+
+function batch(groups: Record<string, Array<unknown>>) {
+  return async () => ({
+    status: 200,
+    text: "",
+    v: {
+      function_configs: Object.entries(groups).map(([fn, list]) => ({
+        function: fn,
+        config_info_list: list,
+      })),
+    },
+  })
+}
+
+test("a measured model's base entry advertises its Max window on Trae CN only", async () => {
+  const entries = [
+    withMax("deepseek-v4.1-flash", "DeepSeek-V4.1-Flash"),
+    withMax("glm-5.5", "GLM-5.5"),
+  ]
+  const cn = await traeCnListModels(
+    batch({ chat_v3: entries }),
+    "https://models.example",
+    "widened-cn",
+  )
+  const byId = new Map(cn.map((m) => [m.id, m]))
+  expect(byId.get("deepseek-v4.1-flash")).toMatchObject({
+    context: 1_000_000,
+    output: 16000,
+    devName: "deepseek-v4.1-flash__dev",
+  })
+  expect(byId.get("deepseek-v4.1-flash-max")).toMatchObject({
+    context: 1_000_000,
+    output: 64000,
+  })
+  // Not measured: keeps its dev window and leaves long prompts to -max.
+  expect(byId.get("glm-5.5")?.context).toBe(116000)
+  const global = await traeCnListModels(
+    batch({ chat_v3: entries }),
+    "https://models.example",
+    "widened-global",
+    TRAE_SITES["trae-global"],
+  )
+  expect(global.find((m) => m.id === "deepseek-v4.1-flash")?.context).toBe(
+    116000,
+  )
+})
+
+test("Builder lists are asked last, so a model only they offer is listed on its own function", async () => {
+  let asked: unknown
+  const models = await traeCnListModels(
+    async (_url, body) => {
+      asked = body.functions
+      return batch({
+        chat_v3: [model("glm-5.3", "GLM-5.3")],
+        builder_v3: [model("glm-5.3", "GLM-5.3"), model("kuka", "Kuka")],
+        builder: [model("glm-5.3", "GLM-5.3"), model("doubao-seed-code", "D")],
+      })()
+    },
+    "https://models.example",
+    "builder",
+  )
+  expect(asked).toEqual([
+    "chat_v3",
+    "solo_work_lite",
+    "solo_agent",
+    "solo_agent_lite",
+    "solo_coder",
+    "builder_v3",
+    "builder",
+  ])
+  expect(models.map((m) => [m.id, m.fn])).toEqual([
+    ["glm-5.3", "chat_v3"],
+    ["kuka", "builder_v3"],
+    ["doubao-seed-code", "builder"],
+  ])
+})
+
+test("an all-empty batch falls back to per-function reads, and no list with a model is a failure", async () => {
+  const empty = batch({ chat_v3: [], solo_agent: [] })
+  const fallback = await traeCnListModels(
+    async (url, body) =>
+      url.endsWith("batch_get_detail_param") ? empty() : (
+        {
+          status: 200,
+          text: "",
+          v: {
+            config_info_list:
+              body.function === "solo_agent" ? [model("seed", "Seed")] : [],
+          },
+        }
+      ),
+    "https://models.example",
+    "empty-batch",
+  )
+  expect(fallback.map((m) => m.id)).toEqual(["seed"])
+  await expect(
+    traeCnListModels(
+      async (url) =>
+        url.endsWith("batch_get_detail_param") ?
+          { status: 502, text: "", v: {} }
+        : { status: 200, text: "", v: { config_info_list: [] } },
+      "https://models.example",
+      "no-models",
+    ),
+  ).rejects.toThrow(/no list had a model/)
+})
+
+test("an account's plan identity hides models its plan lacks, with their Max", async () => {
+  const pack = (type: number, start = 1, hidden = false) => ({
+    is_hide: hidden,
+    entitlement_base_info: { product_type: type, start_time: start },
+  })
+  const plans = TRAE_SITES["trae-cn"].plans
+  // Pro (1) outranks Lite (8 → identity 5) whatever the order.
+  expect(
+    traeIdentityOf({ user_entitlement_pack_list: [pack(8), pack(1)] }, plans),
+  ).toBe(1)
+  expect(
+    traeIdentityOf({ user_entitlement_pack_list: [pack(8), pack(0)] }, plans),
+  ).toBe(5)
+  // A hidden Ultra pack is not the account's plan; no packs at all is Free.
+  expect(
+    traeIdentityOf({ user_entitlement_pack_list: [pack(6, 1, true)] }, plans),
+  ).toBe(0)
+  // An answer without a pack list is unknown, not Free; Global has no table.
+  expect(traeIdentityOf({ code: 0 }, plans)).toBeNull()
+  expect(
+    traeIdentityOf({ user_entitlement_pack_list: [] }, undefined),
+  ).toBeNull()
+
+  const list = batch({
+    chat_v3: [
+      withMax("kimi-k3.1-pro", "Kimi", [1, 2, 3, 100]),
+      {
+        ...model("glm-5.3", "GLM"),
+        display_contact_config: JSON.stringify({
+          access: { data: { identity_list: [0, 5, 1, 2, 3, 100] } },
+        }),
+      },
+      model("bare", "No access list"),
+      {
+        ...model("tenant", "Tenant model"),
+        config_source: 2,
+        display_contact_config: JSON.stringify({
+          access: { data: { identity_list: [3] } },
+        }),
+      },
+    ],
+  })
+  const ids = async (identity: number | null) =>
+    (
+      await traeCnListModels(
+        list,
+        "https://models.example",
+        "plan",
+        undefined,
+        identity,
+      )
+    ).map((m) => m.id)
+  expect(await ids(5)).toEqual(["glm-5.3", "bare", "tenant"])
+  expect(await ids(1)).toEqual([
+    "kimi-k3.1-pro",
+    "kimi-k3.1-pro-max",
+    "glm-5.3",
+    "bare",
+    "tenant",
+  ])
+  expect(await ids(null)).toEqual([
+    "kimi-k3.1-pro",
+    "kimi-k3.1-pro-max",
+    "glm-5.3",
+    "bare",
+    "tenant",
+  ])
 })

@@ -661,7 +661,7 @@ type TraeChatPart =
   | { call: TraeChatCall }
   | { usage: TraeChatUsage }
   | { finish: "length" | "content_filter" }
-  | { error: string; code?: string | number }
+  | { error: string; code?: string | number; plan?: number | string | null }
 
 function usageDetails(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ?
@@ -837,9 +837,12 @@ function finishOf(
 export async function* traeCnParts(
   events: AsyncIterable<TraeSseEvent>,
   tools: ReadonlyArray<unknown> = [],
+  /** 发出的 max_tokens（0 为未设）：判定应答是否被它截断。 */
+  limit = 0,
 ): AsyncIterable<TraeChatPart> {
   const tt = new TraeCnTextTools(tools)
   const nativeTools = new TraeCnNativeTools(tools)
+  let lastUsage: TraeChatUsage | undefined
   let finish: "length" | "content_filter" | undefined
   let completed = false
   let answered = false
@@ -900,18 +903,22 @@ export async function* traeCnParts(
       || (name !== "output" && d.code && d.message && !d.response && !d.content)
     ) {
       const e = traeCnErrorOf(d)
-      yield { error: e.message || "Trae CN returned an error", code: e.code }
+      yield {
+        error: e.message || "Trae CN returned an error",
+        code: e.code,
+        ...(e.plan != null ? { plan: e.plan } : {}),
+      }
       return
     }
     if (name === "token_usage") {
       const u = tokensOf(d.usage ?? d)
-      if (u) yield { usage: u }
+      if (u) yield { usage: (lastUsage = u) }
       continue
     }
     if (name === "done" || name === "response_done" || name === "stream_done") {
       completed = true
       const u = tokensOf(d.usage)
-      if (u) yield { usage: u }
+      if (u) yield { usage: (lastUsage = u) }
       break
     }
     if (
@@ -943,7 +950,7 @@ export async function* traeCnParts(
       nativeTools.push(tc)
     }
     const u = tokensOf(d.usage)
-    if (u) yield { usage: u }
+    if (u) yield { usage: (lastUsage = u) }
   }
   const r = tt.push("", true)
   if (r.error) {
@@ -958,8 +965,16 @@ export async function* traeCnParts(
     }
     return
   }
+  const ended = traeCnCutFinish(finish, lastUsage, limit)
+  let dropped = 0
   for (const call of nativeTools.finish()) {
     const argumentsJson = normalizeCallArguments(call.arguments)
+    // 被 max_tokens 截在参数中途的调用：不发半截调用，应答以 length 结束。
+    // 没被截断的坏参数仍让本轮失败（不臆造参数）。
+    if (argumentsJson === undefined && ended === "length") {
+      dropped++
+      continue
+    }
     if (argumentsJson === undefined) {
       yield {
         error: "Trae returned invalid native tool arguments",
@@ -975,11 +990,30 @@ export async function* traeCnParts(
       },
     })
   }
-  if (!answered && finish !== "content_filter") {
+  if (!answered && !dropped && finish !== "content_filter") {
     yield { error: "Trae CN ended without an answer", code: "empty_response" }
     return
   }
-  if (finish) yield { finish }
+  if (dropped) yield { finish: "length" }
+  else if (ended) yield { finish: ended }
+}
+
+/**
+ * 应答的结束原因：上游给了 stop 以外的就用它；否则用掉的输出 token 达到
+ * 发出的 max_tokens（或除去推理仍达到）即被截断为 length。推理 token 单独
+ * 超出 max_tokens 不算截断——Trae 的推理不计入这个上限。
+ */
+function traeCnCutFinish(
+  finish: "length" | "content_filter" | undefined,
+  usage: TraeChatUsage | undefined,
+  limit: number,
+): "length" | "content_filter" | undefined {
+  if (finish) return finish
+  const c = Number(usage?.completion_tokens) || 0
+  const r = Number(usage?.completion_tokens_details?.reasoning_tokens) || 0
+  return c > 0 && limit > 0 && (c === limit || c - r >= limit) ?
+      "length"
+    : undefined
 }
 
 /**
@@ -1018,6 +1052,8 @@ export async function* traeCnChain(
 
 interface TraeCnModelEntry {
   config_name?: string
+  /** 2 = 企业自己的模型。 */
+  config_source?: number | string
   usage?: string
   config_switch?: boolean
   is_custom_model?: boolean
@@ -1095,6 +1131,25 @@ function maxModel(...ms: Array<TraeCnModelEntry>): {
 
 const MAX_SUFFIX = "-max"
 
+/**
+ * 基础条目实测服务过超出 dev 预算的提示的模型（Magpie 0.2.57，仅 Trae CN
+ * 有实测）。它们的基础条目公布 Max 窗口；其余模型仍公布 dev 窗口，长请求
+ * 由 traeCnLongContextModel 换成 Max 变体。
+ */
+const TRAE_WIDENED: Partial<Record<TraeSite["id"], ReadonlySet<string>>> = {
+  "trae-cn": new Set([
+    "deepseek-v4.1-flash",
+    "deepseek-v4-flash",
+    "glm-5.4",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "glm-5.3-flashx",
+    "glm-5.2",
+    "doubao-seed-2.1-pro",
+    "doubao-seed-evolving",
+  ]),
+}
+
 const nameOf = (m: TraeCnModelEntry) =>
   String(
     m.display_config?.display_name
@@ -1117,6 +1172,59 @@ const seesOf = (m: TraeCnModelEntry): boolean | null =>
   : typeof m?.display_config?.multimodal === "boolean" ?
     m.display_config.multimodal
   : null
+
+// ── 套餐（display_contact_config.access.data.identity_list） ─────────
+
+/**
+ * 账号套餐的身份（Trae CN 站点的算法）：积分页（ide_user_ent_usage）的
+ * 权益包按站点 plans 表（product_type → 身份）排序取最高、同级取最新。
+ * 表或包列表缺失为 null——没有包列表不当成 Free。
+ */
+export function traeIdentityOf(
+  v: unknown,
+  plans: TraeSite["plans"],
+): number | null {
+  const r = (v ?? {}) as Record<string, unknown>
+  const packs =
+    r.user_entitlement_pack_list
+    ?? (r.data as Record<string, unknown> | undefined)
+      ?.user_entitlement_pack_list
+  if (!plans?.length || !Array.isArray(packs)) return null
+  type Pack = {
+    is_hide?: boolean
+    entitlement_base_info?: { product_type?: unknown; start_time?: unknown }
+  }
+  const rank = (p: Pack) => {
+    const i = plans.findIndex(
+      ([type]) => type === Number(p?.entitlement_base_info?.product_type),
+    )
+    return i < 0 ? Infinity : i
+  }
+  const start = (p: Pack) => Number(p?.entitlement_base_info?.start_time) || 0
+  const held = (packs as Array<Pack>)
+    .filter((p) => p && !p.is_hide && rank(p) < Infinity)
+    .sort((x, y) => rank(x) - rank(y) || start(y) - start(x))
+  if (held.length) return plans[rank(held[0]!)]![1]
+  return plans.find(([type]) => type === 0)?.[1] ?? null
+}
+
+/** 条目说谁能用它的模型（Trae IDE 对其余身份置灰）；未说为 null。 */
+function traeIdentitiesOf(m: TraeCnModelEntry): Array<number> | null {
+  let cfg: unknown = m?.display_contact_config
+  if (typeof cfg === "string") {
+    try {
+      cfg = JSON.parse(cfg)
+    } catch {
+      return null
+    }
+  }
+  const access = (cfg as { access?: { data?: { identity_list?: unknown } } })
+    ?.access
+  const list = access?.data?.identity_list
+  if (!Array.isArray(list)) return null
+  const ids = list.map(Number).filter(Number.isFinite)
+  return ids.length ? ids : null
+}
 
 // ── 计费倍率（display_contact_config：消费倍率 + 会员折扣 + 错峰活动） ──
 
@@ -1328,7 +1436,8 @@ async function batchLists(
       ...(list as Array<TraeCnModelEntry>).filter((m) => m?.config_name),
     ]
   }
-  return Object.keys(out).length > 0 ? out : null
+  // Global 曾对每个 function 回 200 空列表：全空等于没读到，交给逐 function 读。
+  return Object.values(out).some((l) => l.length) ? out : null
 }
 
 /** 单个 function 的模型列表（batch 拿不到时的退化）。 */
@@ -1386,6 +1495,8 @@ export async function traeCnListModels(
   apiHost: string,
   connectionId: string,
   site: TraeSite = CN,
+  /** 账号套餐（traeIdentityOf）；null 表示未知，不筛。 */
+  identity: number | null = null,
 ): Promise<Array<TraeCnListedModel>> {
   let lists = await batchLists(post, apiHost, site).catch((error: unknown) => {
     if (traeCnLapsed((error as { traeCode?: unknown })?.traeCode, "", site))
@@ -1408,6 +1519,10 @@ export async function traeCnListModels(
     got.forEach((g, i) => {
       if (g.status === "fulfilled") lists![site.functions[i]!] = g.value
     })
+    // 哪个列表都没有模型：是读失败而不是账号没模型，别让调用方清空列表。
+    if (!Object.values(lists).some((l) => l.length)) {
+      throw new Error(`${site.realm} models: no list had a model`)
+    }
   }
   // 一个 function 可能给模型别的模型的名字（chat_v3 曾把 deepseek-v4.1-flash
   // 叫成另一个的名字）：统计每个 id 各列表给的名字与票数。
@@ -1461,6 +1576,20 @@ export async function traeCnListModels(
       const was = picked.get(id)
       const w = worth(fn, m)
       if (!was || w > was.worth) picked.set(id, { m, fn, worth: w })
+    }
+  }
+  // 套餐不含的模型（条目的 identity_list 不列此账号身份）不列出，它的 Max
+  // 变体也随之不造。企业自己的模型（config_source 2）不按套餐筛。
+  if (identity !== null) {
+    for (const [id, { m }] of picked) {
+      const allowed = traeIdentitiesOf(m)
+      if (
+        Number(m.config_source) !== 2
+        && allowed
+        && !allowed.includes(identity)
+      ) {
+        picked.delete(id)
+      }
     }
   }
 
@@ -1526,10 +1655,6 @@ export async function traeCnListModels(
     } else {
       devNameByModel.delete(key)
     }
-    out.push(listedOf(id, m, fn, { name: dev?.model_name, most }))
-
-    // Max 变体：Trae 自己已单列 <id>-max 时不再造。
-    if (picked.has(id + MAX_SUFFIX)) continue
     const entries = [
       { m, fn },
       ...site.functions.flatMap((f) =>
@@ -1548,6 +1673,16 @@ export async function traeCnListModels(
         - (nameOf(b.m) === agreed.get(id) ? 0 : 1),
     )
     const max = maxModel(...entries.map((e) => e.m))
+    const own = listedOf(id, m, fn, { name: dev?.model_name, most })
+    // 实测过的模型：基础条目（仍走 __dev）就能服务超出 dev 的提示，按 Max
+    // 窗口公布，长请求也不必换成 Max 变体。
+    if (max && TRAE_WIDENED[site.id]?.has(id.toLowerCase())) {
+      own.context = Math.max(own.context ?? 0, max.window)
+    }
+    out.push(own)
+
+    // Max 变体：Trae 自己已单列 <id>-max 时不再造。
+    if (picked.has(id + MAX_SUFFIX)) continue
     const maxKey = JSON.stringify([connectionId, id + MAX_SUFFIX])
     if (max) {
       const by = entries.find((e) => e.m === max.entry)!.fn

@@ -14,7 +14,8 @@
  * 拒收 chat（4245）时标记并回退消费网关再试一次。
  */
 
-import { HTTPError } from "~/lib/error"
+import { HTTPError, UpstreamModelUnavailableError } from "~/lib/error"
+import { recordModelCooldown } from "~/lib/model-cooldown"
 import { serializeUpstreamBody } from "~/lib/upstream-performance"
 import { extractSessionIds } from "~/lib/routing/session-extract"
 import { ensureOAuthConnectionAccessToken } from "~/services/oauth/ensure-access-token"
@@ -162,12 +163,25 @@ export const traeCnNativeAdapter: ProtocolAdapter = {
     )
 
     let last: HTTPError | undefined
+    // 带 plan 的 1005：模型不在此账号套餐里。后续 function 回的 4001 不覆盖它。
+    let planRefusal:
+      | { code: string | number; plan: number | string }
+      | undefined
+    const notePlan = (code: string | number, plan?: number | string | null) => {
+      if (plan != null) planRefusal = { code, plan }
+    }
     // 企业 seat 在 console 上 chat；console 拒收（4245）则回退消费网关一次。
     for (let round = 0; round < 2; round++) {
       const host = account.apiHost
       const onConsole = host === site.hosts.console && host !== site.hosts.api
       let refused = false
       for (const { fn, modelName, most, max } of order) {
+        const sent = traeCnChatBody(payload, fn, upstreamModel, modelName, {
+          ...capabilities,
+          max,
+          most,
+          session,
+        })
         const response = await oauthFetch(
           `${host}/api/agent/v3/llm_utils_chat`,
           {
@@ -175,14 +189,7 @@ export const traeCnNativeAdapter: ProtocolAdapter = {
             headers: traeCnIdeHeaders(account, {
               Accept: "text/event-stream",
             }),
-            body: serializeUpstreamBody(
-              traeCnChatBody(payload, fn, upstreamModel, modelName, {
-                ...capabilities,
-                max,
-                most,
-                session,
-              }),
-            ),
+            body: serializeUpstreamBody(sent),
             signal,
           },
           fetchOptions,
@@ -192,6 +199,7 @@ export const traeCnNativeAdapter: ProtocolAdapter = {
           const text = await response.text()
           const e = traeCnErrorOf(text)
           last = traeCnFailure(response.status, e.code, e.message, site, text)
+          notePlan(e.code, e.plan)
           if (onConsole && traeCnConsoleRefuses(e.code)) {
             refused = true
             break
@@ -208,6 +216,7 @@ export const traeCnNativeAdapter: ProtocolAdapter = {
           const text = await response.text()
           const e = traeCnErrorOf(text)
           last = traeCnFailure(502, e.code, e.message, site, text)
+          notePlan(e.code, e.plan)
           if (onConsole && traeCnConsoleRefuses(e.code)) {
             refused = true
             break
@@ -219,16 +228,25 @@ export const traeCnNativeAdapter: ProtocolAdapter = {
         if (!response.body) {
           throw traeCnFailure(502, "", "Trae returned an empty stream", site)
         }
-        const it = traeCnParts(traeCnSse(response.body), payload.tools ?? [])[
-          Symbol.asyncIterator
-        ]()
+        const it = traeCnParts(
+          traeCnSse(response.body),
+          payload.tools ?? [],
+          Number(sent.max_tokens) || 0,
+        )[Symbol.asyncIterator]()
         const { held, done } = await traeCnFirstParts(it)
         const err = held.find(
-          (p): p is { error: string; code?: string | number } => "error" in p,
+          (
+            p,
+          ): p is {
+            error: string
+            code?: string | number
+            plan?: number | string | null
+          } => "error" in p,
         )
         if (err) {
           await it.return?.()
           last = traeCnFailure(502, err.code, err.error, site)
+          notePlan(err.code ?? "", err.plan)
           if (onConsole && traeCnConsoleRefuses(err.code)) {
             refused = true
             break
@@ -279,6 +297,21 @@ export const traeCnNativeAdapter: ProtocolAdapter = {
       account = traeCnAccount(connection, token)
     }
 
+    if (planRefusal && last?.response.status !== 401) {
+      // 只歇这个模型：账号本身健康，别的模型照常可用（不是额度用完）。
+      recordModelCooldown({
+        connectionId: connection.id,
+        credentialId: credential.id,
+        model: target.upstreamModelId,
+        untilMs: Date.now() + 30 * 60_000,
+        reason: `trae ${planRefusal.code} plan ${planRefusal.plan}`,
+      })
+      throw new UpstreamModelUnavailableError(
+        `${site.realm}: the model ${upstreamModel} is not available to this account's plan (code ${planRefusal.code}, plan ${planRefusal.plan})`,
+        new Response(null, { status: 403 }),
+        last?.responseBody ?? "",
+      )
+    }
     throw (
       last
       ?? traeCnFailure(

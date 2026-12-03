@@ -20,7 +20,7 @@ Returning malformed calls as prose hides failed work. Replacing malformed inputs
 
 ## Consequences
 
-Malformed arguments that formerly became an empty object now fail the turn. Unknown non-call prose remains visible. Recoverable JSON quoting errors are handled, but ambiguous malformed paths and the reported malformed edit are rejected rather than guessed. No automatic retry or early tool execution is introduced. Latency must still be measured separately from parser buffering and upstream generation.
+Malformed arguments that formerly became an empty object now fail the turn. Spec change 2026-12-03 (Magpie 0.2.48): a native call whose arguments are incomplete because the reply was cut (finish `length`, or completion tokens reaching the sent max_tokens without counting reasoning alone) is dropped and the reply ends `length` with its text; a malformed call in a reply that was not cut still fails. Text-call truncation is unchanged. Unknown non-call prose remains visible. Recoverable JSON quoting errors are handled, but ambiguous malformed paths and the reported malformed edit are rejected rather than guessed. No automatic retry or early tool execution is introduced. Latency must still be measured separately from parser buffering and upstream generation.
 
 ## Verification
 
@@ -36,6 +36,7 @@ Malformed arguments that formerly became an empty object now fail the turn. Unkn
 - `tests/trae-cn-conversion-regression.test.ts::Trae does not invent empty arguments for a malformed native call`
 
 - `tests/trae-cn-conversion-regression.test.ts::Trae rejects XML trailing garbage and truncated call prefixes`
+- `tests/trae-global.test.ts::a reply cut by max_tokens ends for length; reasoning past it alone keeps stop`
 - `tests/trae-cn-conversion-regression.test.ts::Trae rejects explicit null inputs in text and native calls`
 - `tests/trae-cn-conversion-regression.test.ts::Trae retains nested delta finish reasons in both client modes`
 

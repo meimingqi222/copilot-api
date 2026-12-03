@@ -9,7 +9,14 @@ import {
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 
+import { UpstreamModelUnavailableError } from "~/lib/error"
+import {
+  getModelCooldownRemainingMs,
+  resetModelCooldownsForTest,
+} from "~/lib/model-cooldown"
 import type { ProviderConnection } from "~/lib/provider-connections"
+import { initializeProviderRegistry } from "~/services/providers"
+import { getProviderRuntime } from "~/services/providers/registry"
 import {
   __resetProviderConnectionsForTest,
   getConnectionProvider,
@@ -32,6 +39,7 @@ import {
   traeCnListModels,
   traeCnParts,
   traeCnCollect,
+  traeCnSse,
   traeRateOf,
 } from "~/services/trae-cn/client"
 import {
@@ -72,6 +80,7 @@ afterEach(() => {
   __resetTraeCnFunctionStateForTest()
   __resetTraeCnReadCacheForTest()
   __resetTraeSessionSaltForTest()
+  resetModelCooldownsForTest()
 })
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -964,5 +973,135 @@ describe("Trae callback and billing boundaries", () => {
         },
       ],
     })
+  })
+})
+
+describe("Trae parity with Magpie 0.2.48–0.2.64", () => {
+  const saasJwt = (claims: Record<string, unknown>) =>
+    [
+      "x",
+      Buffer.from(JSON.stringify({ ...claims, exp: 1_900_000_000 })).toString(
+        "base64url",
+      ),
+      "sig",
+    ].join(".")
+
+  test("a bare console host and a saas-scoped token both chat on the console", () => {
+    const bare = connection("trae-cn", {
+      host: "console.enterprise.trae.cn",
+      apiHost: "console.enterprise.trae.cn",
+    })
+    expect(traeCnAccount(bare).apiHost).toBe(
+      "https://console.enterprise.trae.cn",
+    )
+    for (const bad of [
+      "trae-api-cn.evil.com",
+      "http://console.enterprise.trae.cn",
+    ]) {
+      const c = connection("trae-cn", { host: bad, apiHost: bad })
+      expect(traeCnAccount(c).apiHost).toBe(TRAE_SITES["trae-cn"].hosts.api)
+    }
+    const seat = (token: string) => {
+      const c = connection("trae-cn")
+      c.credentials[0]!.value = token
+      return traeCnAccount(c).apiHost
+    }
+    const console = TRAE_SITES["trae-cn"].hosts.console
+    expect(seat(saasJwt({ scope: "saas", tenant_id: "tob_online" }))).toBe(
+      console,
+    )
+    expect(seat(saasJwt({ data: { scope: "saas" } }))).toBe(console)
+    expect(seat(saasJwt({ scope: "personal" }))).toBe(
+      TRAE_SITES["trae-cn"].hosts.api,
+    )
+    expect(seat(saasJwt({ data: { scope: "personal" } }))).toBe(
+      TRAE_SITES["trae-cn"].hosts.api,
+    )
+    expect(seat("jwt-1")).toBe(TRAE_SITES["trae-cn"].hosts.api)
+  })
+
+  test("a plan's 1005 outlives later functions' 4001 and rests only that model", async () => {
+    const conn = connection("trae-cn")
+    globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { function: string }
+      if (body.function === "chat_v3") {
+        return new Response(
+          `event: error\ndata: ${JSON.stringify({ code: 1005, message: "", extra: '{"plan":2}' })}\n\n`,
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        )
+      }
+      return jsonResponse({ code: 4001, message: "the param is invalid" }, 400)
+    }) as unknown as typeof fetch
+    const ask = () =>
+      traeCnNativeAdapter.createChatCompletions!({
+        target: { upstreamModelId: "glm-5.2" } as never,
+        connection: conn,
+        credential: conn.credentials.at(0)!,
+        payload: {
+          model: "glm-5.2",
+          stream: false,
+          messages: [{ role: "user", content: "hi" }],
+        },
+      })
+    const error = await ask().catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(UpstreamModelUnavailableError)
+    const message = (error as Error).message
+    expect((error as UpstreamModelUnavailableError).response.status).toBe(403)
+    expect(message).toMatch(
+      /not available to this account's plan \(code 1005, plan 2\)/,
+    )
+    expect(message).not.toMatch(/\bcode[ =]4001\b|quota|credit|insufficient/i)
+    expect(getModelCooldownRemainingMs("cred", "glm-5.2")).toBeGreaterThan(0)
+    expect(getModelCooldownRemainingMs("cred", "glm-5.3")).toBe(0)
+
+    // Control: without a plan every function's refusal stays the generic one.
+    globalThis.fetch = (async () =>
+      jsonResponse(
+        { code: 4001, message: "the param is invalid" },
+        400,
+      )) as unknown as typeof fetch
+    const generic = await ask().catch((e: unknown) => e)
+    expect(generic).not.toBeInstanceOf(UpstreamModelUnavailableError)
+    expect((generic as Error).message).toMatch(/code 4001/)
+  })
+
+  test("a failed list read keeps the account's last list instead of emptying it", async () => {
+    const conn = connection("trae-global")
+    const list = [
+      {
+        publicId: "seed",
+        upstreamId: "seed",
+        enabled: true,
+        endpoints: ["chat"],
+      },
+    ] as NonNullable<ProviderConnection["models"]>
+    conn.models = list
+    globalThis.fetch = (async (url: string | URL) =>
+      String(url).endsWith("batch_get_detail_param") ?
+        new Response("bad gateway", { status: 502 })
+      : jsonResponse({ config_info_list: [] })) as unknown as typeof fetch
+    initializeProviderRegistry()
+    const runtime = getProviderRuntime("trae-global")
+    expect(await runtime.refreshModels!(conn)).toEqual(list)
+    expect(conn.models).toEqual(list)
+  })
+
+  test("a reply cut by max_tokens ends for length; reasoning past it alone keeps stop", async () => {
+    const finishOf = async (usage: Record<string, unknown>, limit: number) => {
+      const sse = `event: output\ndata: ${JSON.stringify({ response: "OK" })}\n\nevent: done\ndata: ${JSON.stringify({ finish_reason: "stop", usage })}\n\n`
+      const body = (await traeCnCollect(
+        traeCnParts(traeCnSse(new Response(sse).body!), [], limit),
+        "m",
+      )) as { choices: Array<{ finish_reason: string }> }
+      return body.choices[0]!.finish_reason
+    }
+    const u = (c: number, r: number) => ({
+      completion_tokens: c,
+      completion_tokens_details: { reasoning_tokens: r },
+    })
+    expect(await finishOf(u(55, 52), 16)).toBe("stop")
+    expect(await finishOf(u(70, 52), 16)).toBe("length")
+    expect(await finishOf(u(16, 10), 16)).toBe("length")
+    expect(await finishOf(u(16, 10), 0)).toBe("stop")
   })
 })

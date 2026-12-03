@@ -498,15 +498,31 @@ test("Trae closes the upstream iterator when the downstream stops consuming", as
 })
 
 test("Trae does not invent empty arguments for a malformed native call", async () => {
+  const malformed = {
+    response: "Editing.",
+    tool_calls: [
+      { index: 0, function: { name: "edit", arguments: '{"new_string":' } },
+    ],
+  }
   const result = await traeCnCollect(
-    upstream("output", {
-      tool_calls: [
-        { index: 0, function: { name: "edit", arguments: '{"new_string":' } },
-      ],
-    }),
+    upstream("output", malformed, "stop"),
     "glm",
   )
   expect(result.error).toMatchObject({ code: "invalid_tool_call" })
+  // Cut by the output limit: the half call is dropped, never sent as a call,
+  // and the reply ends for length with its text.
+  const cut = (await traeCnCollect(
+    upstream("output", malformed, "length"),
+    "glm",
+  )) as {
+    choices: Array<{
+      finish_reason: string
+      message: { content: string; tool_calls?: Array<unknown> }
+    }>
+  }
+  expect(cut.choices[0]!.finish_reason).toBe("length")
+  expect(cut.choices[0]!.message.content).toBe("Editing.")
+  expect(cut.choices[0]!.message.tool_calls ?? []).toEqual([])
 })
 
 test("Trae rejects XML trailing garbage and truncated call prefixes", () => {
@@ -528,11 +544,15 @@ test("Trae rejects explicit null inputs in text and native calls", async () => {
     parse('<tool_call>{"name":"edit","arguments":null}</tool_call>').error,
   ).toBeDefined()
   const result = await traeCnCollect(
-    upstream("output", {
-      tool_calls: [
-        { id: "null-input", function: { name: "edit", arguments: null } },
-      ],
-    }),
+    upstream(
+      "output",
+      {
+        tool_calls: [
+          { id: "null-input", function: { name: "edit", arguments: null } },
+        ],
+      },
+      "stop",
+    ),
     "glm",
   )
   expect(result.error).toMatchObject({ code: "invalid_tool_call" })

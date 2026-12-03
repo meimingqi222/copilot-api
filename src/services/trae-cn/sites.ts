@@ -81,6 +81,11 @@ export interface TraeSite {
   pluginVersion: string
   brand: string
   functions: ReadonlyArray<string>
+  /**
+   * 积分页权益包 product_type → 模型列表 identity_list 的身份，从高到低
+   * （Express、Ultra、Pro+、Pro、Lite、Free）。仅 CN 有；无则不按套餐筛。
+   */
+  plans?: ReadonlyArray<readonly [number, number]>
   /** 设备绑定续期（CN）；Global 无，仅旧版 /cloudide 交换。 */
   deviceExchange?: {
     path: string
@@ -105,8 +110,12 @@ const TRAE_DOMAINS = ["trae.cn", "trae.ai", "mchost.guru"]
  * 才取（origin + path，去尾斜杠）；否则 ""（不采用）。
  */
 function traeHost(h: unknown): string {
+  // 企业 console 可能只给裸 host（console.enterprise.trae.cn）：补 https://
+  // 后照常校验；写了别的协议（http://）的仍不采用。
+  const t = String(h ?? "").trim()
+  const named = t && !/^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? `https://${t}` : t
   try {
-    const u = new URL(String(h ?? "").trim())
+    const u = new URL(named)
     if (
       u.protocol !== "https:"
       || u.username
@@ -124,6 +133,9 @@ function traeHost(h: unknown): string {
     return ""
   }
 }
+
+/** 登录命名的模型/账号 host，校验同 traeHost；不采用时为 ""。 */
+export const traeNamedHost = traeHost
 
 /** 登录命名的 token host（企业的可能与消费站不同），落在本站 webHost 域才取。 */
 export function authHostOf(h: unknown, site: TraeSite): string {
@@ -188,6 +200,9 @@ export const TRAE_SITES: Record<TraeSiteId, TraeSite> = {
       "solo_agent",
       "solo_agent_lite",
       "solo_coder",
+      // Builder 列表放最后：SOLO function 也列出的模型仍用 SOLO function。
+      "builder_v3",
+      "builder",
     ],
     deviceExchange: {
       path: "/trae/api/v3/oauth/ExchangeToken",
@@ -196,6 +211,14 @@ export const TRAE_SITES: Record<TraeSiteId, TraeSite> = {
         { clientId: "ono9krqynydwx5", platform: "IDE_PC", version: "3.3.99" },
       ],
     },
+    plans: [
+      [100, 100],
+      [6, 3],
+      [4, 2],
+      [1, 1],
+      [8, 5],
+      [0, 0],
+    ],
     hidesInvisible: false,
     lapsed: [1001, "1001", 401, "401"],
     quota: [4008, "4008", 1005, "1005"],
@@ -261,6 +284,9 @@ export const TRAE_SITES: Record<TraeSiteId, TraeSite> = {
       "solo_agent",
       "solo_agent_lite",
       "solo_coder",
+      // Builder 列表放最后：SOLO function 也列出的模型仍用 SOLO function。
+      "builder_v3",
+      "builder",
     ],
     hidesInvisible: true,
     lapsed: [1001, "1001", 20101, "20101", 401, "401"],

@@ -131,10 +131,15 @@ async function discoverTraeModels(
 ): Promise<Array<ModelMapping>> {
   const site = traeCnAccount(connection).site
   // 目录刷新是 strict：缓存的登出要重读并上报，让账号被标记重新登录。
-  const { models, expired } = await readTraeCnModels(connection, {
+  const { models, expired, failed } = await readTraeCnModels(connection, {
     strict: true,
   })
   if (expired) throw expired
+  // 读失败且本进程没有上次的列表（如刚重启）：保留已落库的映射，不清空。
+  if (failed && !models?.length) {
+    if (connection.models?.length) return connection.models
+    throw failed
+  }
   return (models ?? []).map((m) => ({
     publicId: canonicalNativeModelId(m.id),
     upstreamId: m.id,

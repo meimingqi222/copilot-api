@@ -13,15 +13,24 @@ import type { ProviderConnection } from "~/lib/provider-connections"
 import { HTTPError } from "~/lib/error"
 import { ensureOAuthConnectionAccessToken } from "~/services/oauth/ensure-access-token"
 import { oauthFetch } from "~/services/oauth/fetch"
-import { traeCnAccount, traeCnLapsed } from "~/services/oauth/trae-cn"
+import {
+  traeCnAccount,
+  traeCnErrorOf,
+  traeCnLapsed,
+} from "~/services/oauth/trae-cn"
 import {
   traeCnIdeHeaders,
   traeCnListModels,
+  traeIdentityOf,
   traeRateOf,
   type TraeCnListedModel,
   type TraeCnPostResult,
 } from "~/services/trae-cn/client"
-import type { TraeSite } from "~/services/trae-cn/sites"
+import {
+  isTraeEnterprise,
+  traeUsageHost,
+  type TraeSite,
+} from "~/services/trae-cn/sites"
 
 const REREAD_MS = 5 * 60 * 1000
 
@@ -55,6 +64,30 @@ async function traeCnPostJson(
   return { status: response.status, text, v }
 }
 
+/**
+ * 账号套餐（与列表同读、同缓存）：积分页读失败即未知（null），不筛任何模型。
+ * 企业席位的模型是租户的，不读套餐；没有 plans 表的站点（Global）也不读。
+ */
+async function readPlan(
+  connection: ProviderConnection,
+  site: TraeSite,
+): Promise<number | null> {
+  const account = traeCnAccount(connection)
+  if (!site.plans || isTraeEnterprise(account, site)) return null
+  try {
+    const r = await traeCnPostJson(
+      connection,
+      `${traeUsageHost(site, account)}${site.usage.path}`,
+      site.usage.body,
+    )
+    const e = traeCnErrorOf(r.v)
+    if (r.status !== 200 || (e.code && String(e.code) !== "0")) return null
+    return traeIdentityOf(r.v, site.plans)
+  } catch {
+    return null
+  }
+}
+
 function isLapsed(error: unknown, site: TraeSite): boolean {
   if (error instanceof HTTPError && error.response.status === 401) return true
   const e = error as { traeCode?: unknown; message?: string }
@@ -66,9 +99,13 @@ interface ReadRec {
   p: Promise<ReadRec> | null
   done: Array<TraeCnListedModel> | undefined
   expired: unknown
+  /** 非登出的读取失败（含哪个列表都没模型）；done 此时是上次读到的列表。 */
+  failed: unknown
 }
 
 const readAt = new Map<string, ReadRec>()
+// 连接 → 上次读到的非空列表：一次读失败不该让账号看起来没有模型。
+const lastGood = new Map<string, Array<TraeCnListedModel>>()
 
 function runRead(
   connection: ProviderConnection,
@@ -80,21 +117,30 @@ function runRead(
     p: null,
     done: undefined,
     expired: null,
+    failed: null,
   }
   // 记录先于读取落表：在途到达的调用方找到 rec.p 并加入，而不是另起一次。
   readAt.set(who, rec)
   const account = traeCnAccount(connection)
   const body = (async () => {
     try {
-      return await traeCnListModels(
+      const plan = await readPlan(connection, site)
+      const models = await traeCnListModels(
         (url, b) => traeCnPostJson(connection, url, b),
         account.apiHost,
         connection.id,
         site,
+        plan,
       )
+      if (models.length) lastGood.set(who, models)
+      return models
     } catch (e) {
-      if (isLapsed(e, site)) rec.expired = e
-      return null
+      if (isLapsed(e, site)) {
+        rec.expired = e
+        return null
+      }
+      rec.failed = e
+      return lastGood.get(who) ?? null
     }
   })()
   body.catch(() => {})
@@ -118,6 +164,7 @@ export async function readTraeCnModels(
 ): Promise<{
   models: Array<TraeCnListedModel> | undefined
   expired: unknown
+  failed: unknown
 }> {
   const who = connection.id
   const site = traeCnAccount(connection).site
@@ -137,6 +184,7 @@ export async function readTraeCnModels(
       ...traeRateOf({ display_contact_config: model.rateConfig }),
     })),
     expired: rec.expired,
+    failed: rec.failed,
   }
 }
 
@@ -148,4 +196,5 @@ export function invalidateTraeCnRead(connectionId: string): void {
 /** 测试用：清空读取缓存。 */
 export function __resetTraeCnReadCacheForTest(): void {
   readAt.clear()
+  lastGood.clear()
 }
