@@ -39,6 +39,7 @@ import { providerConnectionApiRoutes } from "./api/provider-connections"
 import { providerApiRoutes } from "./api/providers"
 import { quotaApiRoutes } from "./api/quota"
 import { zcodeApiRoutes } from "./api/zcode"
+import { stepfunApiRoutes } from "./api/stepfun"
 import { restsApiRoutes } from "./api/rests"
 import { routingGroupsApiRoutes } from "./api/routing-groups"
 import { totpApiRoutes } from "./api/totp"
@@ -173,6 +174,7 @@ adminRoutes.route("/api/diagnostics", diagnosticsApiRoutes)
 adminRoutes.route("/api/model-aliases", modelAliasApiRoutes)
 adminRoutes.route("/api/quota", quotaApiRoutes)
 adminRoutes.route("/api/zcode", zcodeApiRoutes)
+adminRoutes.route("/api/stepfun", stepfunApiRoutes)
 adminRoutes.route("/api/rests", restsApiRoutes)
 adminRoutes.route("/api/balance", balanceApiRoutes)
 adminRoutes.route("/api/plan-quota", planQuotaApiRoutes)

@@ -5788,9 +5788,9 @@
                                       x-text="row.label"
                                     ></span>
                                     <span
-                                      class="quota-meter-reset"
-                                      x-show="row.resetText && !row.hideBar"
-                                      x-text="row.resetText + ' ' + (t('quota.refreshLabel') || '刷新')"
+                                      class="quota-meter-badge-priority"
+                                      x-show="row.priority"
+                                      x-text="t('quota.priority')"
                                     ></span>
                                   </div>
                                   <div class="quota-meter-stats">
@@ -5817,6 +5817,11 @@
                                     ></span>
                                   </div>
                                 </div>
+                                <div
+                                  class="quota-meter-reset"
+                                  x-show="row.resetText && !row.hideBar"
+                                  x-text="row.resetText + ' ' + (t('quota.refreshLabel') || '刷新')"
+                                ></div>
                                 <div
                                   class="progress-bar quota-meter-bar"
                                   :class="isCriticalQuota(row) ? 'quota-meter-bar-critical' : ''"

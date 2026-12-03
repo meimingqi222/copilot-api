@@ -36,6 +36,11 @@ export async function createOpenAICompatibleChatCompletion(
   options: {
     providerLabel: string
     parseNonStream: (raw: Record<string, unknown>) => ChatCompletionResponse
+    /**
+     * 替换默认的「POST /chat/completions」出站实现（代理、重发与排队由
+     * 调用方的 send 自己负责，如 StepCode 的 /stepcode/v1/queue 准入）。
+     */
+    send?: (url: string, init: RequestInit) => Promise<Response>
   },
 ): Promise<AdapterChatResult> {
   const { target, connection, credential, payload, signal } = params
@@ -44,15 +49,17 @@ export async function createOpenAICompatibleChatCompletion(
     model: target.upstreamModelId,
   }
 
-  const response = await fetch(
-    joinUrl(connection.baseUrl, "/chat/completions"),
-    connectionFetchInit(connection, {
-      method: "POST",
-      headers: buildBaseHeaders(connection, credential),
-      body: serializeUpstreamBody(upstreamPayload),
-      signal,
-    }),
-  )
+  const url = joinUrl(connection.baseUrl, "/chat/completions")
+  const init: RequestInit = {
+    method: "POST",
+    headers: buildBaseHeaders(connection, credential),
+    body: serializeUpstreamBody(upstreamPayload),
+    signal,
+  }
+  const response =
+    options.send !== undefined ?
+      await options.send(url, init)
+    : await fetch(url, connectionFetchInit(connection, init))
 
   if (!response.ok) {
     await handleUpstreamFailure(

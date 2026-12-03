@@ -290,6 +290,7 @@ test("Allowance-only providers render typed windows instead of Copilot quota", (
           total: 300,
           unit: "credits",
           expiresAtMs: resetAt,
+          priority: true,
         },
         { id: "credits", remaining: 42, unit: "credits", aside: true },
       ],
@@ -304,6 +305,7 @@ test("Allowance-only providers render typed windows instead of Copilot quota", (
     remainingPercent: 70,
     valueText: "210 / 300",
     hideBar: false,
+    priority: true,
   })
   expect(rows[1]).toMatchObject({
     id: "credits",
@@ -333,6 +335,22 @@ test("Allowance-only providers render typed windows instead of Copilot quota", (
     i18n.t.bind(i18n),
   )
   expect(usedOnly[0]).toMatchObject({ remainingPercent: 60, hideBar: false })
+
+  // A percent-limited window with only `used` still reports its percentage
+  // instead of an empty "--" row.
+  const percentOnly = display.buildRows(
+    {
+      provider: "stepfun",
+      quotaInfo: {
+        allowanceWindows: [{ id: "five-hour", used: 0.12, unit: "percent" }],
+      },
+    },
+    i18n.t.bind(i18n),
+  )
+  expect(percentOnly[0]).toMatchObject({
+    remainingPercent: 88,
+    valueText: "88%",
+  })
 
   // No windows must not fall back to Copilot's premium-interaction counters.
   expect(

@@ -41,6 +41,8 @@ const settingsSchema = z
       .default("default"),
     /** ZCode 限时套餐自动领取（活动赠送额度，原生 JWT 账号）。 */
     zcodeAutoClaim: z.boolean().default(false),
+    /** StepCode 活动额度自动领取（每日活动赠送积分）。 */
+    stepfunAutoClaim: z.boolean().default(true),
     accountWarmup: z
       .object({
         enabled: z.boolean(),
@@ -201,6 +203,7 @@ const safeDefaults: SystemSettings = {
   codexAutoReset: false,
   codexDefaultSpeed: "default",
   zcodeAutoClaim: false,
+  stepfunAutoClaim: true,
   accountWarmup: settingsSchema.shape.accountWarmup.parse(undefined),
   codexModelIds: null,
   quotaDisplayMode: "remaining",

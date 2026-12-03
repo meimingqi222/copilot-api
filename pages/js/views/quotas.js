@@ -347,6 +347,7 @@ function quotasView() {
       "antigravity",
       "kimi",
       "minimax",
+      "stepfun",
       "windsurf",
       "codebuddy",
       "codebuddy-cn",

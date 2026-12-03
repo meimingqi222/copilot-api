@@ -25,6 +25,7 @@ import { providerMetadata as minimaxMetadata } from "~/lib/provider-descriptors/
 import { providerMetadata as qoderMetadata } from "~/lib/provider-descriptors/qoder"
 import { providerMetadata as qoderCnMetadata } from "~/lib/provider-descriptors/qoder-cn"
 import { providerMetadata as raccoonMetadata } from "~/lib/provider-descriptors/raccoon"
+import { providerMetadata as stepfunMetadata } from "~/lib/provider-descriptors/stepfun"
 import { providerMetadata as traeCnMetadata } from "~/lib/provider-descriptors/trae-cn"
 import { providerMetadata as traeGlobalMetadata } from "~/lib/provider-descriptors/trae-global"
 import { providerMetadata as windsurfMetadata } from "~/lib/provider-descriptors/windsurf"
@@ -68,6 +69,7 @@ export const PROVIDER_METADATA_ENTRIES = [
   meooMetadata,
   raccoonMetadata,
   wpsLingxiMetadata,
+  stepfunMetadata,
 ] as const
 
 export const PROVIDER_METADATA = createProviderMetadataCatalog(

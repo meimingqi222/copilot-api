@@ -28,6 +28,7 @@ import { runAccountWarmups } from "~/lib/quota/warmup"
 import { initializeProviderRegistry } from "~/services/providers"
 import { getProviderRuntime } from "~/services/providers/registry"
 import { runZcodeClaimRound } from "~/services/zcode/claim"
+import { runStepfunClaimRound } from "~/services/stepfun/campaign"
 import { emitStateChange } from "~/lib/state-events"
 import { everyMs, runJob } from "~/lib/jobs"
 import { globalTimers } from "~/lib/timer-registry"
@@ -40,6 +41,8 @@ const QUOTA_RECHECK_INTERVAL_MS = 60 * 1000
  * 更早重试），这里只负责及时把到期账号捞起来，不用每 5 分钟打上游。
  */
 const ZCODE_CLAIM_TICK_MS = 5 * 60 * 1000
+/** StepCode 活动额度轮的节拍；每号自己按 1 小时去重。 */
+const STEPFUN_CLAIM_TICK_MS = 5 * 60 * 1000
 /** How long a vendor's wallet endpoint is given to answer. */
 const BALANCE_PROBE_TIMEOUT_MS = 15_000
 /**
@@ -86,6 +89,11 @@ export function scheduleQuotaRefresh(): void {
       label: "ZCode plan claim",
       schedule: everyMs(ZCODE_CLAIM_TICK_MS),
     })
+  const stepfunClaim = () =>
+    runJob("stepfun-claim", () => runStepfunClaimRound(), {
+      label: "StepCode activity claim",
+      schedule: everyMs(STEPFUN_CLAIM_TICK_MS),
+    })
   void quota()
   void warmup()
   globalTimers.interval(() => void warmup().catch(() => {}), 30_000)
@@ -95,6 +103,11 @@ export function scheduleQuotaRefresh(): void {
   )
   globalTimers.timeout(() => void claim().catch(() => {}), 60_000)
   globalTimers.interval(() => void claim().catch(() => {}), ZCODE_CLAIM_TICK_MS)
+  globalTimers.timeout(() => void stepfunClaim().catch(() => {}), 90_000)
+  globalTimers.interval(
+    () => void stepfunClaim().catch(() => {}),
+    STEPFUN_CLAIM_TICK_MS,
+  )
 }
 
 let refreshing = false

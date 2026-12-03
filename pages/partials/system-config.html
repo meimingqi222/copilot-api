@@ -770,6 +770,55 @@
         </div>
       </section>
 
+      <!-- Section: StepCode 活动额度 -->
+      <section
+        class="card p-0 overflow-hidden border border-[var(--apple-gray-5)] shadow-sm bg-white"
+      >
+        <div
+          class="px-5 py-3.5 border-b border-[var(--apple-gray-5)] bg-[var(--apple-gray-6)] flex items-center justify-between"
+        >
+          <div class="flex items-center gap-2">
+            <span
+              class="w-2.5 h-2.5 rounded-full bg-[var(--apple-blue)]"
+            ></span>
+            <h3
+              class="font-semibold text-sm text-[var(--apple-text)]"
+              x-text="t('system.section.stepfun')"
+            ></h3>
+          </div>
+          <span
+            class="text-xs text-[var(--apple-text-secondary)]"
+            x-text="t('system.section.stepfunHint')"
+          ></span>
+        </div>
+
+        <div class="divide-y divide-[var(--apple-gray-5)]">
+          <div
+            class="p-4 sm:p-5 flex items-center justify-between gap-4 hover:bg-[var(--apple-bg-secondary)] transition"
+          >
+            <div class="space-y-1 max-w-xl">
+              <div
+                class="text-sm font-medium text-[var(--apple-text)] flex items-center gap-2 flex-wrap"
+              >
+                <span x-text="t('system.stepfunAutoClaim')"></span>
+              </div>
+              <p
+                class="text-xs text-[var(--apple-text-secondary)] leading-relaxed"
+                x-text="t('system.stepfunAutoClaimHint')"
+              ></p>
+            </div>
+            <label class="apple-switch">
+              <input
+                type="checkbox"
+                x-model="settings.stepfunAutoClaim"
+                :disabled="saving"
+              />
+              <span class="apple-switch-slider"></span>
+            </label>
+          </div>
+        </div>
+      </section>
+
       <!-- Section 3: 日志级别与存储治理 -->
       <section
         class="card p-0 overflow-hidden border border-[var(--apple-gray-5)] shadow-sm bg-white"

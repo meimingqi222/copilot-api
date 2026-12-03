@@ -25,6 +25,7 @@ const QuotaDisplay = {
     "dumate",
     "inkstone",
     "wps-lingxi",
+    "stepfun",
   ]),
 
   displayPercent(remaining, mode = "remaining") {
@@ -85,6 +86,15 @@ const QuotaDisplay = {
 
   formatQuotaValue(value, unit) {
     if (unit === "percent") return `${Math.round(value)}%`
+    // StepCode 的积分是九位数级别；完整数字会把同一行的标签挤成省略号。
+    // 百万以上用紧凑写法（106M / 200M）。
+    const amount = this.normalizeNumber(value)
+    if (unit === "credits" && amount !== undefined && Math.abs(amount) >= 1e6) {
+      return new Intl.NumberFormat(undefined, {
+        notation: "compact",
+        maximumFractionDigits: 2,
+      }).format(amount)
+    }
     return this.formatCredits(value)
   },
 
@@ -424,7 +434,8 @@ const QuotaDisplay = {
       case "astudio":
       case "dumate":
       case "inkstone":
-      case "wps-lingxi": {
+      case "wps-lingxi":
+      case "stepfun": {
         rows = this.buildAllowanceRows(info, t)
 
         break
@@ -525,12 +536,19 @@ const QuotaDisplay = {
       const unit = typeof window.unit === "string" ? window.unit : undefined
       let remainingPercent
       if (used !== undefined) {
-        remainingPercent = Math.max(0, Math.min(100, (1 - used) * 100))
+        remainingPercent =
+          Math.round(Math.max(0, Math.min(100, (1 - used) * 100)) * 100) / 100
       } else if (total !== undefined && total > 0 && remaining !== undefined) {
-        remainingPercent = Math.max(0, Math.min(100, (remaining / total) * 100))
+        remainingPercent =
+          Math.round(
+            Math.max(0, Math.min(100, (remaining / total) * 100)) * 100,
+          ) / 100
       }
       const valueText =
-        remaining === undefined ? "--"
+        remaining === undefined ?
+          used !== undefined && unit === "percent" ?
+            `${Math.round(Math.max(0, Math.min(100, (1 - used) * 100)))}%`
+          : "--"
         : total !== undefined ?
           `${this.formatQuotaValue(remaining, unit)} / ${this.formatQuotaValue(total, unit)}`
         : this.formatQuotaValue(remaining, unit)
@@ -543,6 +561,7 @@ const QuotaDisplay = {
         remainingPercent,
         valueText,
         hideBar: remainingPercent === undefined,
+        priority: window.priority === true,
         resetText: resetAtMs ? this.formatResetTime(resetAtMs, t) : "",
       })
     }

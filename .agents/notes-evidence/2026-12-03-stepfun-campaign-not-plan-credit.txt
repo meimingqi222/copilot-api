@@ -1,0 +1,44 @@
+StepCode campaign credits vs Step Plan inference — live check
+Date: 2026-12-03 23:18–23:19 CST
+Region: CN (platform.stepfun.com / api.stepfun.com)
+Account: one live StepPlan account; secrets omitted.
+
+Baseline (read-only):
+  GET https://api.stepfun.com/step_plan/v1/usage
+    quota.state=known, quota.allowed=false, quota.reason=quota_exceeded
+    subscription total=1600000000, remaining=0, used_percent=100
+  POST Dashboard/ListMyCreditGrants
+    status=1
+    total credit_total=200000000, credit_used=106483628, credit_residual=93516372
+    grant name=第二波奖励, status=2, usable_now=true, next_usable_at=0,
+    expire_at=1796313599, usage_rule_desc="工作日 00:00-23:59、周末 00:00-23:59 可用"
+  POST Dashboard/GetCreditCampaigns
+    status=1, has_available_activity=false
+
+Exactly one minimal inference request (no retry):
+  POST https://api.stepfun.com/step_plan/v1/chat/completions
+    model=step-3.5-flash
+    messages=[{"role":"user","content":"hi"}]
+    max_tokens=1, temperature=0, stream=false
+  Response: HTTP 402
+    error.type=insufficient_credit
+    error.message="you have no left credit for step plan"
+
+After 3 seconds:
+  subscription remaining=0 (unchanged)
+  campaign grant remaining=93516372 (unchanged)
+
+Follow-up with Step 5, 2026-12-03 23:45 Beijing time:
+  Exactly one POST to the same Step Plan endpoint using model=step-5,
+  max_tokens=1, reasoning_effort=low, stream=false. No retry or paid fallback.
+  Before and after: usable_now=true, campaign remaining=93516372,
+  subscription remaining=0. HTTP 402 insufficient_credit.
+
+Official campaign card for this batch (GetCampaignPageTemplate):
+  Step 5 惊喜掉落 · 领取额度 200,000,000 credits · 使用平台 Step Code 桌面端
+  有效期至 12月3日 23:59 北京时间
+
+Conclusion: the tested domestic desktop grant did not fund either direct
+Plan API call. This does not establish the server's classifier or the terms
+of other campaigns. The proxy does not count these grants toward availability
+on its ordinary Plan API transport.

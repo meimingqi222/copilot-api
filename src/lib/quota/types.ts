@@ -22,6 +22,11 @@ export interface QuotaWindow {
   /** Legacy cache substring scope, never emitted by new providers. */
   model?: string
   aside?: boolean
+  /**
+   * The provider's UI marks this pool with a priority badge (StepCode's daily
+   * activity credits). Display-only; routing still follows `aside`.
+   */
+  priority?: boolean
   unlimited?: boolean
 }
 

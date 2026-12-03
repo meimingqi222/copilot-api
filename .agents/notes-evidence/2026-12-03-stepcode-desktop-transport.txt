@@ -1,0 +1,52 @@
+StepCode desktop 1.0.2 model-request transport — static analysis
+Date: 2026-12-04 00:05 CST
+Source: /Applications/StepCode.app (com.stepfun.stepcode 1.0.2,
+  release 6e0b41d4) → Resources/server/node_modules/@step-harness/web
+  (dist/server.js, 8.3MB bundle; Electron shell spawns it as the web host).
+
+Inference request (provider "step", STEP_DEFAULT_MODEL step-5-preview;
+login profile step_plan → STEPCODE_STEP_PLAN_API_URL):
+  POST https://api.stepfun.com/step_plan/v1/chat/completions   (CN)
+  POST https://api.stepfun.ai/step_plan/v1/chat/completions    (global)
+  Authorization: Bearer <cli-login credential.api_key>  — same key the
+    proxy already stores as credential.value.
+  x-step-client: stepcode-desktop   (STEP_CLIENT; shell sets it in
+    launchWebServer: "Step requests from this server name the desktop
+    product (x-step-client), so the server can admit client releases
+    per product"; CLI default would be stepcode-cli)
+  x-step-client-version: 1.0.2       (STEPCODE_VERSION)
+  x-session-id: <session uuid>      (isStepFirstPartyTraceUrl gate:
+    api.stepfun.com / api.stepfun.ai; high-sensitivity x-step-* fields
+    only when traceHeaderPolicy allows — the desktop runs the NOOP
+    policy, so only these three headers go out)
+  x-stepcode-queue-id: <uuid>       (one per logical request)
+
+Queue admission (createStepModelQueueFetch):
+  queue endpoint = <api origin>/stepcode/v1/queue (both CN+global and
+  plan+platform hosts). First send goes straight to chat/completions.
+  If the response is HTTP 429 + x-stepcode-queue-state: waiting, the
+  request is parked server-side; the client polls
+    GET {origin}/stepcode/v1/queue
+  with the request's non-body headers (Authorization, x-step-*,
+  x-stepcode-queue-id; body headers filtered by BODY_HEADERS). Status
+  body {state: waiting|ready|closed, position, retry_after_ms, reason};
+  the 429 response's retry-after-ms header seeds the first delay
+  (default 5s, poll timeout 10s, 30s failure budget then optimistic
+  resend, backoff 1s..8s on failed polls). On "ready" the original
+  request is resent; a re-queued response repeats the cycle. Terminal:
+  "closed" with x-stepcode-queue-reason queue_full / user_limit /
+  max_wait_exceeded, a 404 on the status poll, or a 20-minute deadline —
+  the client synthesizes a 410 {"error":{type:"queue_closed"}}. Giving
+  up POSTs /cancel best-effort.
+
+Campaign card ("GetCampaignPageTemplate") says the grant's 使用平台 is
+"Step Code 桌面端". Direct plan-API calls without the desktop identity
+returned 402 insufficient_credit while 93.5M grant credits were
+usable_now (see 2026-12-03-stepfun-campaign-not-plan-credit.txt). The
+client identity headers + queue admission are the transport the billing
+classifier admits; copilot-api now mirrors both.
+
+Not verified live: the observed grant expired 2026-12-03 23:59:59 CST
+(ListMyCreditGrants → status=4, usable_now=false at 00:03:57 server
+time) and no new campaign was claimable (has_available_activity=false),
+so a live spend check has to wait for the next claimable grant.

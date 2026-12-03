@@ -309,6 +309,7 @@ function accountsView() {
       "antigravity",
       "kimi",
       "minimax",
+      "stepfun",
       "qoder",
       "windsurf",
       "codebuff",
@@ -1016,7 +1017,11 @@ function accountsView() {
         manual,
       }
       // These accounts pick a regional authorization server before login.
-      if (provider === "minimax" || provider === "codearts") {
+      if (
+        provider === "minimax"
+        || provider === "codearts"
+        || provider === "stepfun"
+      ) {
         payload.region = settings.region || undefined
       }
       if (this.reauthAccount) {

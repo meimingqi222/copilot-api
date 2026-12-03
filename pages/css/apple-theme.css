@@ -1311,10 +1311,12 @@ select.form-input {
 }
 
 .quota-meter-reset {
+  display: block;
   font-size: 11px;
   line-height: 1.4;
   color: var(--apple-text-tertiary);
   font-weight: 400;
+  margin: -0.15rem 0 0.35rem;
 }
 
 .quota-meter-badge-critical {
@@ -1329,6 +1331,20 @@ select.form-input {
   border: 1px solid rgba(255, 59, 48, 0.2);
   color: var(--apple-red);
   font-variant-numeric: tabular-nums;
+}
+
+.quota-meter-badge-priority {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 122, 255, 0.1);
+  border: 1px solid rgba(0, 122, 255, 0.2);
+  color: var(--apple-blue);
+  white-space: nowrap;
 }
 
 .quota-meter-bar {

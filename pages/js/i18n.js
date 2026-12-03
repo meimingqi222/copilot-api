@@ -354,6 +354,11 @@ const i18n = {
       "system.zcodeAutoClaim": "自动领取 ZCode 限时套餐",
       "system.zcodeAutoClaimHint":
         "后台每小时检查一次 ZCode 账号的活动赠送套餐并自动领取；名额用完时按上游给的恢复时间退避。领取需要阿里云无痕验证码，会在本地 Chromium 里求解（未安装时自动下载 Chrome for Testing）。",
+      "system.section.stepfun": "StepCode 活动额度",
+      "system.section.stepfunHint": "每日活动额度自动领取",
+      "system.stepfunAutoClaim": "自动领取 StepCode 每日活动额度",
+      "system.stepfunAutoClaimHint":
+        "后台每小时检查一次 StepCode 账号的可领活动并自动领取；领取后立刻刷新额度卡片。使用登录时拿到的网页会话，无需额外授权或验证码。",
       "system.zcodeBrowser": "验证码浏览器（Chromium）",
       "system.zcodeBrowserHint":
         "ZCode 领取必须过阿里云无痕验证，验证码在这个本地 Chromium 里求解。安装失败时这里会显示原因。",
@@ -688,6 +693,14 @@ const i18n = {
         "两套域名不通用：国内版 account.minimax.cn + agent.minimax.cn，国际版 account.minimax.io + agent.minimax.io。换版本需要重新登录。",
       "accounts.provider.minimax.deviceHint":
         "点击「授权」后会打开浏览器确认设备码，确认完即可，无需手工粘贴 token。",
+      "accounts.provider.stepfun": "StepCode (Step Plan)",
+      "accounts.provider.stepfun.name": "StepCode (Step Plan)",
+      "accounts.provider.stepfun.oauthLogin": "浏览器登录 (OAuth)",
+      "accounts.provider.stepfun.fields.region": "版本 (国内版 / 国际版)",
+      "accounts.provider.stepfun.fields.regionHint":
+        "两套域名和凭证不通用：国内版 platform.stepfun.com + api.stepfun.com，国际版 platform.stepfun.ai + api.stepfun.ai。换版本需要重新登录。",
+      "accounts.provider.stepfun.deviceHint":
+        "点击「授权」后会打开 StepCode 登录页；登录完成后自动拿回 Step Plan API key 与网页会话（用于每日活动额度），无需手工粘贴 token。",
       "accounts.provider.qoder": "Qoder",
       "accounts.provider.qoder.name": "Qoder",
       "accounts.provider.qoder.oauthLogin": "浏览器登录 (OAuth)",
@@ -1151,6 +1164,14 @@ const i18n = {
       "quota.window.usageTokenChatMessages": "对话 Token 额度",
       "quota.window.5h": "5 小时窗口",
       "quota.window.7d": "7 天窗口",
+      "quota.window.five-hour": "5 小时窗口",
+      "quota.window.weekly": "每周窗口",
+      "quota.window.subscription-credits": "套餐积分",
+      "quota.window.topup-credits": "加油包积分",
+      "quota.window.activity-credits": "活动赠送积分",
+      "quota.window.stepfun-activity": "活动额度",
+      "quota.window.stepfun-subscription": "订阅额度",
+      "quota.window.stepfun-topup": "加油包",
       "quota.window.bonusExpiring": "即将过期的赠送积分",
       "quota.oauth.claude.fiveHour": "5 小时窗口",
       "quota.oauth.claude.sevenDay": "7 天窗口",
@@ -1184,6 +1205,7 @@ const i18n = {
       "quota.oauth.codex.hideDetails": "收起 ▴",
       "quota.oauth.codex.renewSuffix": "续期",
       "quota.refreshLabel": "刷新",
+      "quota.priority": "优先",
       "quota.status.synced": "上游配额正常同步",
       "quota.loadError": "读取配额失败，当前显示的是上一次成功获取的数据。",
       "quota.updatedJustNow": "刚刚更新",
@@ -2595,6 +2617,12 @@ const i18n = {
       "system.zcodeAutoClaim": "Automatically claim ZCode limited-time plans",
       "system.zcodeAutoClaimHint":
         "Checks each ZCode account's activity plans every hour and claims them; when a plan's quota is used up it backs off until the upstream recovery time. Claiming needs an Aliyun traceless captcha, solved in a local Chromium (Chrome for Testing is downloaded automatically when missing).",
+      "system.section.stepfun": "StepCode activity credits",
+      "system.section.stepfunHint": "Automatic daily activity claim",
+      "system.stepfunAutoClaim":
+        "Automatically claim StepCode daily activity credits",
+      "system.stepfunAutoClaimHint":
+        "Checks StepCode accounts every hour for claimable activities and claims them automatically, then refreshes the quota card. Uses the web session obtained at sign-in; no extra authorization or captcha.",
       "system.zcodeBrowser": "Captcha browser (Chromium)",
       "system.zcodeBrowserHint":
         "Claiming ZCode plans requires the Aliyun traceless captcha, solved in this local Chromium. Installation failures are shown here.",
@@ -2945,6 +2973,14 @@ const i18n = {
         "The two regions are not interchangeable: CN is account.minimax.cn + agent.minimax.cn, Global is account.minimax.io + agent.minimax.io. Switching regions requires signing in again.",
       "accounts.provider.minimax.deviceHint":
         "Clicking Authorize opens the browser to confirm a device code; no token paste needed.",
+      "accounts.provider.stepfun": "StepCode (Step Plan)",
+      "accounts.provider.stepfun.name": "StepCode (Step Plan)",
+      "accounts.provider.stepfun.oauthLogin": "Browser login (OAuth)",
+      "accounts.provider.stepfun.fields.region": "Region (CN / Global)",
+      "accounts.provider.stepfun.fields.regionHint":
+        "The two regions use separate hosts and credentials: CN is platform.stepfun.com + api.stepfun.com, Global is platform.stepfun.ai + api.stepfun.ai. Switching regions requires signing in again.",
+      "accounts.provider.stepfun.deviceHint":
+        "Clicking Authorize opens the StepCode sign-in page; the Step Plan API key and the web session used for daily activity credits are returned automatically. No token paste needed.",
       "accounts.provider.qoder": "Qoder",
       "accounts.provider.qoder.name": "Qoder",
       "accounts.provider.qoder.oauthLogin": "Browser login (OAuth)",
@@ -3424,6 +3460,14 @@ const i18n = {
       "quota.window.usageTokenChatMessages": "Chat token allowance",
       "quota.window.5h": "5-hour window",
       "quota.window.7d": "7-day window",
+      "quota.window.five-hour": "5-hour window",
+      "quota.window.weekly": "Weekly window",
+      "quota.window.subscription-credits": "Plan credits",
+      "quota.window.topup-credits": "Top-up credits",
+      "quota.window.activity-credits": "Activity credits",
+      "quota.window.stepfun-activity": "Activity credits",
+      "quota.window.stepfun-subscription": "Subscription credits",
+      "quota.window.stepfun-topup": "Top-up credits",
       "quota.window.bonusExpiring": "Expiring bonus credits",
       "quota.oauth.claude.fiveHour": "5-hour window",
       "quota.oauth.claude.sevenDay": "7-day window",
@@ -3457,6 +3501,7 @@ const i18n = {
       "quota.oauth.codex.hideDetails": "Collapse ▴",
       "quota.oauth.codex.renewSuffix": "renewal",
       "quota.refreshLabel": "refresh",
+      "quota.priority": "Priority",
       "quota.status.synced": "Quota synced",
       "quota.loadError":
         "Could not refresh quotas; showing the last successful data.",

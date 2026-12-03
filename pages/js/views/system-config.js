@@ -282,6 +282,7 @@ function systemConfigView() {
     accept(data) {
       this.settings = data.settings
       this.settings.zcodeAutoClaim ??= false
+      this.settings.stepfunAutoClaim ??= true
       this.settings.codexDefaultSpeed ??= "default"
       this.settings.codexModelIds ??= null
       this.settings.concurrencyQueueLimit ??= 100
@@ -352,6 +353,7 @@ function systemConfigView() {
         codexAutoReset: false,
         codexDefaultSpeed: "default",
         zcodeAutoClaim: false,
+        stepfunAutoClaim: true,
         accountWarmup: { ...this.settings.accountWarmup, enabled: false },
         codexModelIds: this.settings?.codexModelIds ?? null,
         quotaDisplayMode: "remaining",

@@ -44,6 +44,7 @@ export function normalizeQuotaWindow(value: unknown): QuotaWindow | undefined {
   }
   if (typeof value.model === "string") out.model = value.model
   if (value.aside === true) out.aside = true
+  if (value.priority === true) out.priority = true
   if (value.unlimited === true) out.unlimited = true
   if (
     out.used === undefined
@@ -170,6 +171,7 @@ export function publicQuotaWindows(
   resetsAtMs?: number
   expiresAtMs?: number
   aside?: boolean
+  priority?: boolean
 }> {
   return (snapshot?.allowance?.windows ?? []).flatMap((window, index) => {
     const id = window.id?.trim() || `window-${index + 1}`
@@ -187,6 +189,7 @@ export function publicQuotaWindows(
           expiresAtMs: window.expiresAtMs,
         }),
         ...(window.aside === true && { aside: true }),
+        ...(window.priority === true && { priority: true }),
       },
     ]
   })
