@@ -8,6 +8,12 @@ import { snapshotFromCopilotUsage } from "~/lib/quota/fetchers/copilot"
 import { sanitizeReasoningEffortForCopilot } from "~/services/copilot/create-chat-completions-once"
 import { copilotProviderRuntime } from "~/services/providers/copilot"
 
+// A passed reset marks a stale reading, so the cycle boundary must stay in
+// the future for these windows to count as current measurements.
+const QUOTA_RESET_ISO = new Date(
+  Date.now() + 30 * 24 * 60 * 60 * 1000,
+).toISOString()
+
 test("Copilot premium exhaustion is reporting-only without proven model billing scopes", () => {
   const connection = managedConnectionFromInput({
     provider: "copilot",
@@ -28,7 +34,7 @@ test("Copilot premium exhaustion is reporting-only without proven model billing 
     plan = "individual",
   ): Parameters<typeof snapshotFromCopilotUsage>[0] => ({
     copilot_plan: plan,
-    quota_reset_date_utc: "2026-12-01T00:00:00Z",
+    quota_reset_date_utc: QUOTA_RESET_ISO,
     quota_snapshots: {
       premium_interactions: {
         remaining: 0,
@@ -45,7 +51,7 @@ test("Copilot premium exhaustion is reporting-only without proven model billing 
   expect(snapshot.allowance?.windows[0]).toMatchObject({
     used: 1,
     unlimited: false,
-    resetsAtMs: Date.parse("2026-12-01T00:00:00Z"),
+    resetsAtMs: Date.parse(QUOTA_RESET_ISO),
   })
   expect(snapshot.allowance?.windows[0]?.aside).toBe(true)
   expect(quotaAvailability(snapshot, "native")).toBe("available")

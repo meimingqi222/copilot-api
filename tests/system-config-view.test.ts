@@ -386,6 +386,7 @@ test("system settings render translated labels and titles in English", () => {
             pool: "antigravityClaude",
             zcodeBrowser: { state: "ready" },
             zcodeBrowserDownloadText: () => "",
+            warmupModelMissing: () => "",
           })
         : ""
       return `>${String(value)}`
