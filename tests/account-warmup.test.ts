@@ -504,7 +504,7 @@ test("model changes during quota refresh or persistence prevent sending the old 
     expect(connection("claude").metadata?.accountWarmup).toMatchObject({
       lastSkip: {
         reason: expect.stringMatching(
-          /model selection changed|no enabled messages model matched the claude pool/,
+          /model selection changed|no enabled low-cost messages model matched the claude pool/,
         ),
       },
     })
@@ -728,7 +728,7 @@ test("a resting credential, a disabled account and a missing model each name the
     await runAccountWarmups()
     expect(connection("codex").metadata?.accountWarmup).toMatchObject({
       lastSkip: {
-        reason: "no enabled responses model matched the codex pool",
+        reason: "no enabled low-cost responses model matched the codex pool",
       },
     })
   } finally {
@@ -881,4 +881,53 @@ test("a model list replaced during the quota read does not abort the warmup", as
   } finally {
     info.mockRestore()
   }
+})
+
+test("auto mode warms the newest model of the cheapest family, and names a missing configured model", async () => {
+  enable()
+  connection("claude").models = [
+    "claude-haiku-4-5",
+    "claude-3-5-haiku-20241022",
+    "claude-haiku-4-6",
+    "claude-opus-5-5",
+  ].map((upstreamId) => ({
+    publicId: upstreamId,
+    upstreamId,
+    enabled: true,
+    endpoints: ["messages"],
+  }))
+  const response = await systemConfigApiRoutes.request("/warmup-models")
+  const { models } = (await response.json()) as {
+    models: Record<string, Array<{ id: string }>>
+  }
+  expect(models.claude.map((model) => model.id)).toEqual([
+    "claude-haiku-4-6",
+    "claude-haiku-4-5",
+    "claude-3-5-haiku-20241022",
+    "claude-opus-5-5",
+  ])
+  await runAccountWarmups()
+  expect(requests).toContain("claude/claude-haiku-4-6")
+
+  resetWarmupReportingForTest()
+  requests = []
+  now += 86_400_000
+  snapshots.claude.fetchedAt = snapshots.codex.fetchedAt = now
+  updateSystemConfig({
+    ...normal,
+    accountWarmup: {
+      enabled: true,
+      times: ["07:00"],
+      timeZone: "Asia/Shanghai",
+      models: { claude: "claude-sonnet-4-6", codex: "" },
+    },
+  })
+  await runAccountWarmups()
+  expect(requests).toEqual(["codex/gpt-6-luna"])
+  expect(connection("claude").metadata?.accountWarmup).toMatchObject({
+    lastSkip: {
+      reason:
+        "configured warmup model claude-sonnet-4-6 is not an enabled messages model on this account",
+    },
+  })
 })

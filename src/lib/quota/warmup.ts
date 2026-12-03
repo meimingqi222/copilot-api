@@ -47,6 +47,25 @@ function warmupCandidates(
   )
 }
 
+/**
+ * Version numbers in a model ID, ignoring 8-digit snapshot dates:
+ * `claude-3-5-haiku-20241022` → [3, 5], `claude-haiku-4-5` → [4, 5].
+ */
+function modelVersion(id: string): Array<number> {
+  return (id.match(/\d+/g) ?? []).filter((run) => run.length <= 4).map(Number)
+}
+
+/** Newest first: compares version numbers, then the full ID (snapshot date). */
+function newerModelFirst(a: string, b: string): number {
+  const left = modelVersion(a)
+  const right = modelVersion(b)
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const diff = (right[index] ?? 0) - (left[index] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return b.localeCompare(a, undefined, { numeric: true })
+}
+
 export function getAccountWarmupModels() {
   const catalog = {} as Record<
     WarmupPool,
@@ -77,7 +96,11 @@ export function getAccountWarmupModels() {
       return index < 0 ? families.length : index
     }
     catalog[target.pool] = [...models.values()].sort(
-      (a, b) => rank(a.id) - rank(b.id) || a.id.localeCompare(b.id),
+      (a, b) =>
+        rank(a.id) - rank(b.id)
+        || (rank(a.id) < families.length ?
+          newerModelFirst(a.id, b.id)
+        : a.id.localeCompare(b.id)),
     )
   }
   return catalog
@@ -88,11 +111,22 @@ function selectModel(connection: ProviderConnection, target: WarmupTarget) {
   const candidates = warmupCandidates(connection, target)
   if (configured)
     return candidates.find((model) => model.upstreamId === configured)
+  // The account's model list is in upstream order, not version order, so the
+  // first match could be an older generation of the family.
   for (const family of target.lowCostFamilies) {
-    const model = candidates.find((entry) => family.test(entry.upstreamId))
+    const model = candidates
+      .filter((entry) => family.test(entry.upstreamId))
+      .sort((a, b) => newerModelFirst(a.upstreamId, b.upstreamId))[0]
     if (model) return model
   }
   return undefined
+}
+
+function noModelReason(target: WarmupTarget) {
+  const configured = getSystemSettings().accountWarmup.models[target.pool]
+  return configured ?
+      `configured warmup model ${configured} is not an enabled ${target.endpoint} model on this account`
+    : `no enabled low-cost ${target.endpoint} model matched the ${target.pool} pool`
 }
 
 function idleWindowReason(
@@ -218,13 +252,7 @@ async function warmConnection(
   const ineligible = ineligibleReason(connection)
   if (ineligible) return reportSkip(connection, slot, pool, ineligible)
   const model = selectModel(connection, target)
-  if (!model)
-    return reportSkip(
-      connection,
-      slot,
-      pool,
-      `no enabled ${target.endpoint} model matched the ${pool} pool`,
-    )
+  if (!model) return reportSkip(connection, slot, pool, noModelReason(target))
   // Discovery and models-stale listeners can rebuild equivalent model objects.
   // Capture the wire identity so replacements pass and in-place changes do not.
   const upstreamId = model.upstreamId

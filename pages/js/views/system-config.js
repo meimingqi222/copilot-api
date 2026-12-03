@@ -156,6 +156,15 @@ function systemConfigView() {
       return [...options, { id: selected, name: selected, unavailable: true }]
     },
 
+    /** The configured model no account offers anymore, or "" when it is fine. */
+    warmupModelMissing(pool) {
+      if (this.warmupModelsLoading || this.warmupModelsError) return ""
+      return (
+        this.warmupModelOptions(pool).find((model) => model.unavailable)?.id
+        ?? ""
+      )
+    },
+
     warmupModelLabel(model) {
       const name =
         model.name === model.id ? model.id : `${model.name} (${model.id})`

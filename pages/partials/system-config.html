@@ -358,6 +358,12 @@
                   </template>
                 </select>
                 <span
+                  class="block text-xs text-[var(--apple-red)]"
+                  role="alert"
+                  x-show="warmupModelMissing(pool)"
+                  x-text="t('system.warmupModelMissing', { model: warmupModelMissing(pool) })"
+                ></span>
+                <span
                   class="block text-xs text-[var(--apple-text-secondary)]"
                   x-show="!warmupModelsLoading && !(warmupModels[pool] || []).some(model => model.recommended)"
                   x-text="t('system.warmupModelNoRecommendation')"

@@ -377,6 +377,8 @@ const i18n = {
       "system.warmupModelRecommended": "推荐 · 低消耗",
       "system.warmupModelOther": "非推荐 · 注意消耗",
       "system.warmupModelUnavailable": "已不可用，预热时跳过",
+      "system.warmupModelMissing":
+        "已选的 {model} 已不在任何已启用账号上，此池的预热会一直跳过。请改选其他模型，或选「自动」。",
       "system.warmupModelNoRecommendation":
         "暂无可用推荐模型；自动模式将跳过此类账号。",
       "system.warmupModelHint":
@@ -2616,6 +2618,8 @@ const i18n = {
       "system.warmupModelRecommended": "Recommended · low cost",
       "system.warmupModelOther": "Not recommended · higher usage possible",
       "system.warmupModelUnavailable": "Unavailable; warmup will skip",
+      "system.warmupModelMissing":
+        "{model} is no longer offered by any enabled account, so this pool's warmups keep skipping. Pick another model or Auto.",
       "system.warmupModelNoRecommendation":
         "No recommended model available; auto mode will skip these accounts.",
       "system.warmupModelHint":
