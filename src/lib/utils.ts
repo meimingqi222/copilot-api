@@ -193,7 +193,12 @@ function mappingLimits(model: ModelMapping, provider: string): ModelLimits {
   }
 }
 
-/** Publish the smallest known limit, never the first or largest channel's. */
+/**
+ * Publish the largest known limit across channels serving one public id.
+ * A channel with a smaller default window must cope itself (Trae switches to
+ * its Max variant); reporting the smallest made one channel's default tier
+ * shrink the whole model, e.g. a 1M model listed at 116k.
+ */
 function mergeModelLimits(
   current: ModelLimits = {},
   next: ModelLimits = {},
@@ -206,7 +211,7 @@ function mergeModelLimits(
   ] as const) {
     const value = next[key]
     if (value !== undefined)
-      merged[key] = Math.min(current[key] ?? value, value)
+      merged[key] = Math.max(current[key] ?? value, value)
   }
   const maximums = [current, next].flatMap((limits) => {
     const maximum =
@@ -215,7 +220,7 @@ function mergeModelLimits(
     return maximum === undefined ? [] : [maximum]
   })
   if (maximums.length) {
-    const maximum = Math.min(...maximums)
+    const maximum = Math.max(...maximums)
     if (maximum > (merged.max_context_window_tokens ?? 0)) {
       merged.max_context_window_tokens_extended = maximum
     } else {
@@ -224,10 +229,12 @@ function mergeModelLimits(
   }
   const windows = next.supported_context_window_tokens
   if (windows) {
-    merged.supported_context_window_tokens =
-      current.supported_context_window_tokens?.filter((value) =>
-        windows.includes(value),
-      ) ?? [...windows]
+    merged.supported_context_window_tokens = [
+      ...new Set([
+        ...(current.supported_context_window_tokens ?? []),
+        ...windows,
+      ]),
+    ].sort((a, b) => a - b)
   }
   return merged
 }

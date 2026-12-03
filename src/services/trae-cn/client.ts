@@ -20,7 +20,9 @@
  */
 
 import { randomBytes, randomUUID } from "node:crypto"
+import type { Model } from "~/lib/model-catalog"
 import { iterateLines } from "~/lib/stream-lines"
+import { getTokenCount } from "~/lib/tokenizer"
 import { TraeCnTextTools } from "~/services/trae-cn/text-tools"
 import { normalizeTraeToolSchema } from "~/services/trae-cn/tool-schema"
 
@@ -242,6 +244,35 @@ export function traeCnFunctionOrder(
       max: serving?.max,
     }
   })
+}
+
+/**
+ * 基础模型的请求放不进 dev 窗口时改走它的 Max 变体（<id>-max，窗口更大）。
+ * 合并后的 /v1/models 对同名模型报各 provider 中较大的窗口，路由到 Trae
+ * 的长请求不能因 dev 档窗口小而失败。无 Max 变体或未知窗口时原样返回。
+ */
+export async function traeCnLongContextModel(
+  model: string,
+  payload: ChatCompletionsPayload,
+  models: ReadonlyArray<ModelMapping> = [],
+): Promise<string> {
+  if (model.endsWith(MAX_SUFFIX)) return model
+  const window = models.find((m) => m.upstreamId === model)?.metadata
+    ?.contextWindow
+  const maxId = model + MAX_SUFFIX
+  if (
+    typeof window !== "number"
+    || !models.some((m) => m.upstreamId === maxId)
+  ) {
+    return model
+  }
+  const output =
+    (payload as { max_completion_tokens?: number }).max_completion_tokens
+    ?? payload.max_tokens
+    ?? 0
+  // 只用到 id（选 tokenizer 常量），不依赖全局模型列表。
+  const { input } = await getTokenCount(payload, { id: model } as Model)
+  return input + output > window ? maxId : model
 }
 
 export function traeCnNoteFunction(connectionId: string, fn: string): void {

@@ -638,6 +638,55 @@ describe("Trae catalog reads", () => {
       user_message_context: { model_info: { prompt_max_tokens: 968000 } },
     })
   })
+
+  test("a base-model request too long for the dev window switches to its Max variant", async () => {
+    const conn = connection("trae-global")
+    conn.models = [
+      {
+        publicId: "m",
+        upstreamId: "m",
+        enabled: true,
+        endpoints: ["chat"],
+        metadata: {
+          traeFunction: "solo_coder",
+          devModelName: "m__dev",
+          contextWindow: 1000,
+        },
+      },
+      {
+        publicId: "m-max",
+        upstreamId: "m-max",
+        enabled: true,
+        endpoints: ["chat"],
+        metadata: {
+          traeFunction: "solo_coder",
+          devModelName: "m__max",
+          maxBase: "m",
+          maxWindow: 1000000,
+        },
+      },
+    ]
+    const sent: Array<Record<string, unknown>> = []
+    globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)))
+      return sseResponse(['{"response":"ok"}', "[DONE]"])
+    }) as unknown as typeof fetch
+    const ask = (content: string) =>
+      traeCnNativeAdapter.createChatCompletions!({
+        target: { upstreamModelId: "m" } as never,
+        connection: conn,
+        credential: conn.credentials.at(0)!,
+        payload: {
+          model: "m",
+          stream: false,
+          messages: [{ role: "user", content }],
+        },
+      })
+    await ask("a".repeat(3000))
+    await ask("a".repeat(5000))
+    expect(sent[0]).toMatchObject({ config_name: "m", model_name: "m__dev" })
+    expect(sent[1]).toMatchObject({ config_name: "m", model_name: "m__max" })
+  })
 })
 
 describe("Trae callback and billing boundaries", () => {

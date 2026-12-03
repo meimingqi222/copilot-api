@@ -218,7 +218,7 @@ test("public model context falls back to the catalog without mutating upstream m
   ).toBeUndefined()
 })
 
-test("public discovery retains native default windows and input-only limits conservatively", () => {
+test("public discovery publishes the largest native windows across channels", () => {
   const first = managedConnectionFromInput({
     id: "native-limits-first",
     name: "Native limits",
@@ -288,10 +288,10 @@ test("public discovery retains native default windows and input-only limits cons
     state.models!.data.map((model) => [model.id, getPublicModelData(model)]),
   )
   expect(rows.get("shared-window")).toMatchObject({
-    context_length: 200_000,
-    max_context_length: 500_000,
-    supported_context_lengths: [500_000],
-    limits: { max_output_tokens: 32_000 },
+    context_length: 272_000,
+    max_context_length: 872_000,
+    supported_context_lengths: [200_000, 272_000, 500_000, 872_000],
+    limits: { max_output_tokens: 64_000 },
   })
   expect(rows.get("deepseek-v4.1-flash")?.context_length).toBeUndefined()
   expect(rows.get("deepseek-v4.1-flash")?.limits).toEqual({

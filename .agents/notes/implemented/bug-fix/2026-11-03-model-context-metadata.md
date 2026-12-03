@@ -33,11 +33,16 @@ Do not sum input and output, promote a supported maximum to the default, or use
 CodeBuddy maxAllowedSize as a total window. Native metadata is passed internally
 through AccountModel without adding fields to the frozen Admin account JSON.
 
-For multiple connections sharing a public ID, publish the minimum known numeric
-limits and intersection of declared supported sizes. An optional maximum is
-bounded by another connection's default when it declares no larger maximum.
-Missing connection values do not erase known values; this is metadata about
-known limits, not a guarantee for connections whose limits are unknown.
+For multiple connections sharing a public ID, publish the maximum known numeric
+limits and the union of declared supported sizes (spec change 2026-12-03; it was
+the minimum and intersection). The minimum let one channel's small default tier
+shrink the whole model: Trae's deepseek-v4.1-flash dev window (116k) hid every
+other provider's 1M. A channel with a smaller window must handle long requests
+itself: `traeCnLongContextModel` in `src/services/trae-cn/client.ts` sends a
+base-model request whose estimated input plus requested output exceeds the
+dev `contextWindow` to its `<id>-max` variant, when one is listed. Missing
+connection values do not erase known values; this is metadata about known
+limits, not a guarantee for every connection.
 
 ## Alternatives considered
 
@@ -62,7 +67,8 @@ account-specific limits. Unknown aliases and proprietary products stay unknown.
 - `tests/models-dev-pricing.test.ts::matches context-only spellings and provider variants without borrowing prices`
 - `tests/models-dev-pricing.test.ts::lab-only context fills gaps without overriding providers or supplying prices`
 - `tests/models-dev-pricing.test.ts::lab metadata survives cache reload and failed refreshes without blocking provider updates`
-- `tests/public-model-catalog.test.ts::public discovery retains native default windows and input-only limits conservatively`
+- `tests/public-model-catalog.test.ts::public discovery publishes the largest native windows across channels`
+- `tests/trae-global.test.ts::a base-model request too long for the dev window switches to its Max variant`
 - `tests/codex-client-models.test.ts::Codex discovery retains only valid explicit capacity fields`
 - `tests/xai-model-discovery.test.ts::capacity metadata filters invalid values without inferring output or defaults`
 - `tests/codebuddy-channel-fallback.test.ts::discovery ignores invalid capacity values without inventing a default`

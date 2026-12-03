@@ -36,6 +36,7 @@ import {
   traeCnFirstParts,
   traeCnFunctionOrder,
   traeCnIdeHeaders,
+  traeCnLongContextModel,
   traeCnModelCapabilities,
   traeCnNoteFunction,
   traeCnParts,
@@ -93,7 +94,12 @@ export const traeCnNativeAdapter: ProtocolAdapter = {
     signal,
     ctx,
   }) {
-    const upstreamModel = target.upstreamModelId
+    // 超过 dev 窗口的长请求自动换成该模型的 Max 变体。
+    const upstreamModel = await traeCnLongContextModel(
+      target.upstreamModelId,
+      payload,
+      connection.models,
+    )
     const token = await ensureOAuthConnectionAccessToken(connection, credential)
     let account = traeCnAccount(connection, token)
     const site = account.site
