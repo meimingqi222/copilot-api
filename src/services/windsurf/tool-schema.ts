@@ -162,6 +162,8 @@ function normalizeEnum(out: Schema): void {
 }
 
 function geminiSchema(schema: unknown, depth = 0): unknown {
+  // Gemini rejects boolean subschemas; `false` keeps its meaning as omp's Google cleaner does.
+  if (typeof schema === "boolean") return schema ? {} : { not: {} }
   if (!isObject(schema) || depth > 32) return schema
   let out = { ...schema }
   const sub = (value: unknown) => geminiSchema(value, depth + 1)
@@ -189,6 +191,15 @@ function geminiSchema(schema: unknown, depth = 0): unknown {
     if (isObject(out[key])) out[key] = sub(out[key])
   normalizeTypeList(out)
   if (depth > 0) out = normalizeTypedAnyOf(out)
+  // Gemini rejects a required name missing from the same node's properties.
+  if (Array.isArray(out.required)) {
+    const declared = isObject(out.properties) ? out.properties : {}
+    const required = requiredFields(out).filter((field) =>
+      Object.hasOwn(declared, field),
+    )
+    if (required.length) out.required = required
+    else delete out.required
+  }
   normalizeEnum(out)
   if (out.type === undefined && isObject(out.properties)) out.type = "object"
   if (

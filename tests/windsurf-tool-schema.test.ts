@@ -237,6 +237,45 @@ describe("Windsurf tool schemas", () => {
     })
   })
 
+  test("drops Gemini's undeclared required names and replaces boolean subschemas", () => {
+    // Each shape below made Devin's Gemini models answer invalid_argument live.
+    const schema = {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        any: true,
+        never: false,
+        union: { anyOf: [false, { type: "string" }] },
+        options: {
+          type: "object",
+          properties: { mode: { type: "string" } },
+          required: ["mode", "ghost"],
+        },
+        bare: { type: "object", required: ["ghost"] },
+      },
+      required: ["path", "missing"],
+    }
+    const before = structuredClone(schema)
+    expect(normalize(schema, "gemini-4-neon")).toEqual({
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        any: {},
+        never: { not: {} },
+        union: { anyOf: [{ not: {} }, { type: "string" }] },
+        options: {
+          type: "object",
+          properties: { mode: { type: "string" } },
+          required: ["mode"],
+        },
+        bare: { type: "object" },
+      },
+      required: ["path"],
+    })
+    expect(normalize(schema, "claude-sonnet")).toEqual(before)
+    expect(schema).toEqual(before)
+  })
+
   test("falls back to an object for invalid parameter roots", () => {
     for (const value of [null, undefined, true, [], "bad", 1])
       expect(normalize(value)).toEqual({ type: "object", properties: {} })
