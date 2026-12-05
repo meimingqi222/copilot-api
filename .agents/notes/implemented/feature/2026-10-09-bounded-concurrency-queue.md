@@ -25,13 +25,15 @@ without upstream cooldown. Revalidate live connections/credentials after waiting
 preserve group overrides and keep leases through streaming completion. Busy-only
 candidate visits do not exclude them from later upstream-failure rotation.
 
-Local saturation (this gate, an adapter's own cap such as Windsurf's two
-requests per account, or a full pacing queue) moves only the request, not the
+Local saturation (this gate, an adapter's own cap such as an operator-set
+`WINDSURF_MAX_CONCURRENT_REQUESTS`, or a full pacing queue) moves only the request, not the
 session: failover selects another account without committing affinity, so the
 next turn returns to the account holding the conversation's prompt cache.
 Rebinding, as an upstream failure does, made concurrent agents bounce between
 accounts and reread their whole history after each move (observed: Neon turns
 dropping from about 95% to 20-80% cache reads). Upstream failures still rebind.
+Windsurf itself has no default local cap (it was 2): like magpie's Devin
+plugin, the proxy does not limit an account's concurrency unless configured.
 
 ## Alternatives considered
 

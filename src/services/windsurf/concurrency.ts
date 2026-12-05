@@ -26,8 +26,10 @@ interface WindsurfConcurrencySnapshot {
 }
 
 const activeByAccount = new Map<string, Map<string, ActiveWindsurfRequest>>()
-const DEFAULT_MAX_CONCURRENT_PER_ACCOUNT = 2
-const MAX_CONCURRENT_PER_ACCOUNT = readConcurrencyLimit()
+// No local cap by default, as magpie's Devin plugin has none: a cap of 2 made
+// concurrent agents fail over off the account holding their prompt cache.
+// WINDSURF_MAX_CONCURRENT_REQUESTS still sets one when an account needs it.
+const DEFAULT_MAX_CONCURRENT_PER_ACCOUNT = 0
 
 function readConcurrencyLimit(): number {
   const raw = process.env.WINDSURF_MAX_CONCURRENT_REQUESTS?.trim()
@@ -75,22 +77,16 @@ export function beginWindsurfAccountRequest(
   options: BeginWindsurfRequestOptions,
 ): () => void {
   let active = activeByAccount.get(options.accountId)
-  if (
-    MAX_CONCURRENT_PER_ACCOUNT > 0
-    && active
-    && active.size >= MAX_CONCURRENT_PER_ACCOUNT
-  ) {
+  const limit = readConcurrencyLimit()
+  if (limit > 0 && active && active.size >= limit) {
     logger.warn("[windsurf] rejecting request at account concurrency limit", {
       accountId: options.accountId,
       accountLabel: options.accountLabel,
       model: options.model,
       active: active.size,
-      limit: MAX_CONCURRENT_PER_ACCOUNT,
+      limit,
     })
-    throw new WindsurfConcurrencyLimitError(
-      options.accountId,
-      MAX_CONCURRENT_PER_ACCOUNT,
-    )
+    throw new WindsurfConcurrencyLimitError(options.accountId, limit)
   }
   if (!active) {
     active = new Map()

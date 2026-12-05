@@ -7,7 +7,10 @@ import {
   WindsurfConcurrencyLimitError,
 } from "~/services/windsurf/concurrency"
 
-afterEach(() => resetWindsurfConcurrencyForTest())
+afterEach(() => {
+  resetWindsurfConcurrencyForTest()
+  delete process.env.WINDSURF_MAX_CONCURRENT_REQUESTS
+})
 
 describe("Windsurf per-account concurrency", () => {
   test("tracks streaming and non-streaming overlap independently", () => {
@@ -39,6 +42,19 @@ describe("Windsurf per-account concurrency", () => {
     expect(getWindsurfConcurrencySnapshot("account-1").active).toBe(0)
   })
 
+  test("sets no local cap by default, so concurrent agents stay on their account", () => {
+    const releases = Array.from({ length: 6 }, () =>
+      beginWindsurfAccountRequest({
+        accountId: "account-uncapped",
+        accountLabel: "test",
+        model: "swe-test",
+        streaming: true,
+      }),
+    )
+    expect(getWindsurfConcurrencySnapshot("account-uncapped").active).toBe(6)
+    for (const release of releases) release()
+  })
+
   test("release is idempotent", () => {
     const release = beginWindsurfAccountRequest({
       accountId: "account-2",
@@ -52,6 +68,7 @@ describe("Windsurf per-account concurrency", () => {
   })
 
   test("rejects requests above the account limit and preserves active requests", () => {
+    process.env.WINDSURF_MAX_CONCURRENT_REQUESTS = "2"
     const releaseFirst = beginWindsurfAccountRequest({
       accountId: "account-3",
       accountLabel: "test",
@@ -92,6 +109,7 @@ describe("Windsurf per-account concurrency", () => {
   })
 
   test("includes retry headers on limit errors", () => {
+    process.env.WINDSURF_MAX_CONCURRENT_REQUESTS = "2"
     const releaseFirst = beginWindsurfAccountRequest({
       accountId: "account-4",
       accountLabel: "test",
