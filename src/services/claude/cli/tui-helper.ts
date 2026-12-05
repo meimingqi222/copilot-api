@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
+import os from "node:os"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { createInterface } from "node:readline"
@@ -34,6 +35,40 @@ const emit = (value: unknown): void => {
 
 class ClaudeTuiStartupError extends Error {}
 class ClaudeTuiSignInError extends Error {}
+class ClaudeTuiInputCutError extends Error {}
+
+function samePastedText(expected: string, actual: string): boolean {
+  const normalize = (value: string) => value.replace(/\s+/gu, " ").trim()
+  const wanted = normalize(expected)
+  if (wanted === normalize(actual)) return true
+  // Only unwrap a matched native boundary (including Claude's HTML-escaped spelling).
+  return (
+    wanted
+    === normalize(
+      actual
+        .replace(
+          /\n\n<pasted_content id="([\w-]+)">\n([\s\S]*?)\n<\/pasted_content id="\1">\n\n/g,
+          "$2",
+        )
+        .replace(
+          /\n\n&lt;pasted_content id=&quot;([\w-]+)&quot;&gt;\n([\s\S]*?)\n&lt;\/pasted_content id=&quot;\1&quot;&gt;\n\n/g,
+          "$2",
+        ),
+    )
+  )
+}
+
+function safeScreen(text: string, maxLength: number): string {
+  const token = process.env.CLAUDE_CODE_OAUTH_TOKEN
+  const safe = text.replace(
+    /\/_internal\/claude-mcp\/[\da-f-]{36}/gi,
+    "/_internal/claude-mcp/[REDACTED]",
+  )
+  return redactAndTruncate(
+    token ? safe.replaceAll(token, "[REDACTED:oauth]") : safe,
+    maxLength,
+  )
+}
 
 /** An isolated helper keeps PTY native handles outside the server's event loop. */
 class ClaudeTuiHelper {
@@ -55,6 +90,8 @@ class ClaudeTuiHelper {
   private terminalPid: number | undefined
   private bytesRead = 0
   private lastPaint = 0
+  private screenSaved = 0
+  private screenDirty = false
   private cancelled = false
   private stopping: Promise<void> | undefined
   private transcript: string | undefined
@@ -70,6 +107,10 @@ class ClaudeTuiHelper {
   private readonly config: ClaudeTuiConfig
   private readonly images: ClaudeTuiImages
   private readonly cancellation = new AbortController()
+  private expectedInput?: { words: string; images: number }
+  private readonly verifyInput =
+    (process.platform === "win32" && Number(os.release().split(".")[2]) < 22000)
+    || process.env.COPILOT_API_CLAUDE_VERIFY_TUI_INPUT === "1"
   constructor(config: ClaudeTuiConfig) {
     this.config = config
     const resume = config.args.indexOf("--resume")
@@ -101,7 +142,14 @@ class ClaudeTuiHelper {
             "The interactive safeguards tap is unavailable; refusing to send reduced safeguards",
           )
       } catch (error) {
-        throw new ClaudeTuiStartupError(String(error))
+        if (error instanceof ClaudeTuiSignInError) throw error
+        const message = safeScreen(String(error), 2000)
+        process.stderr.write(`claude-tui: ${message}\n`)
+        throw new ClaudeTuiStartupError(
+          this.config.resumeFile ?
+            "Claude Code could not open the saved session"
+          : message,
+        )
       }
       emit({ type: "system", subtype: "init", session_id: this.sessionId })
       const input = createInterface({
@@ -238,7 +286,9 @@ class ClaudeTuiHelper {
     this.bytesRead +=
       typeof data === "string" ? Buffer.byteLength(data) : data.byteLength
     this.lastPaint = Date.now()
-    this.screen.write(data)
+    this.screen.write(data, () => {
+      this.screenDirty = true
+    })
     this.updates.write(data)
   }
 
@@ -259,12 +309,37 @@ class ClaudeTuiHelper {
     this.ended = true
   }
 
-  private plain(screen = this.screen): string {
+  private plain(screen = this.screen, joinWrapped = false): string {
     const buffer = screen.buffer.active
     const lines: Array<string> = []
-    for (let i = buffer.viewportY; i < buffer.viewportY + screen.rows; i++)
-      lines.push(buffer.getLine(i)?.translateToString(true) ?? "")
+    for (let i = buffer.viewportY; i < buffer.viewportY + screen.rows; i++) {
+      const line = buffer.getLine(i)
+      const text = line?.translateToString(true) ?? ""
+      // Redact complete credentials even when the terminal wrapped them across rows.
+      if (joinWrapped && line?.isWrapped && lines.length)
+        lines[lines.length - 1] += text
+      else lines.push(text)
+    }
     return lines.join("\n")
+  }
+
+  private async saveScreen(): Promise<void> {
+    if (!this.screenDirty || Date.now() - this.screenSaved < 500) return
+    this.screenSaved = Date.now()
+    this.screenDirty = false
+    const file = path.join(this.config.tmpDir, "screen.txt")
+    try {
+      await fs.writeFile(
+        file + ".tmp",
+        safeScreen(this.plain(this.screen, true).trimEnd(), 12_000),
+        { mode: 0o600 },
+      )
+      await fs.rename(file + ".tmp", file)
+    } catch (error) {
+      process.stderr.write(
+        `claude-tui: screen snapshot failed: ${redactAndTruncate(String(error))}\n`,
+      )
+    }
   }
 
   private prompt(): string {
@@ -288,6 +363,7 @@ class ClaudeTuiHelper {
     let dialogSince = 0
     let presses = 0
     while (!this.ended && Date.now() < deadline) {
+      await this.saveScreen()
       const screen = this.plain()
       const words = screen.replace(/\s+/g, " ")
       if (
@@ -352,7 +428,7 @@ class ClaudeTuiHelper {
       }
       await Bun.sleep(100)
     }
-    const screen = this.plain().trim()
+    const screen = this.plain(this.screen, true).trim()
     const reason =
       this.ended ? "ended before its prompt" : "showed no prompt in 45s"
     throw new Error(
@@ -499,6 +575,11 @@ class ClaudeTuiHelper {
         await this.typeText(typed)
       }
     }
+    if (this.verifyInput)
+      this.expectedInput = {
+        words,
+        images: pieces.filter((piece) => piece.image).length,
+      }
     await Bun.sleep(150)
     for (let attempt = 0; attempt < 4 && !this.ended; attempt++) {
       this.terminal?.write("\r")
@@ -581,8 +662,7 @@ class ClaudeTuiHelper {
   }
 
   private async poll(): Promise<void> {
-    for (const row of await this.tapTail.read(this.tapFile))
-      this.events.tap(row)
+    await this.saveScreen()
     if (!this.transcript) {
       const projects = path.join(this.config.configDir, "projects")
       let dirs: Array<string> = []
@@ -599,26 +679,66 @@ class ClaudeTuiHelper {
         }
       }
     }
-    let completedTurn = false
-    if (this.transcript)
-      for (const row of await this.transcriptTail.read(this.transcript)) {
-        const value = jsonObject(row)
-        if (value?.type === "system" && value.subtype === "turn_duration")
-          completedTurn = true
-        if (
-          (value?.type === "user" && !value.isMeta && !value.toolUseResult)
-          || (value?.type === "queue-operation"
-            && value.operation === "enqueue")
+    const rows =
+      this.transcript ? await this.transcriptTail.read(this.transcript) : []
+    if (this.expectedInput) {
+      const user = rows
+        .map(jsonObject)
+        .find(
+          (row) =>
+            row?.type === "user"
+            && !row.isMeta
+            && !row.toolUseResult
+            && !row.isSidechain,
         )
-          this.rows++
-        this.events.transcript(row)
-      }
+      if (!user) return
+      this.verifyUserRow(user.message)
+    }
+    for (const row of await this.tapTail.read(this.tapFile))
+      this.events.tap(row)
+    let completedTurn = false
+    for (const row of rows) {
+      const value = jsonObject(row)
+      if (
+        this.config.resumeFile
+        && this.rows === 0
+        && isResumePlaceholder(value)
+      )
+        continue
+      if (value?.type === "system" && value.subtype === "turn_duration")
+        completedTurn = true
+      if (
+        (value?.type === "user" && !value.isMeta && !value.toolUseResult)
+        || (value?.type === "queue-operation" && value.operation === "enqueue")
+      )
+        this.rows++
+      this.events.transcript(row)
+    }
     // The transcript may finish after the first tap read hit EOF. Read the
     // reply's headers before settling, without introducing a timing delay.
     if (completedTurn)
       for (const row of await this.tapTail.read(this.tapFile))
         this.events.tap(row)
     this.events.tick()
+  }
+
+  private verifyUserRow(message: unknown): void {
+    const expected = this.expectedInput!
+    const content = jsonObject(message)?.content
+    const blocks = Array.isArray(content) ? content.map(jsonObject) : []
+    const words =
+      typeof content === "string" ? content : (
+        blocks
+          .filter((block) => block?.type === "text")
+          .map((block) => block?.text)
+          .join("")
+      )
+    const images = blocks.filter((block) => block?.type === "image").length
+    this.expectedInput = undefined
+    if (images !== expected.images || !samePastedText(expected.words, words))
+      throw new ClaudeTuiInputCutError(
+        "The console did not deliver the complete Claude Code message; select Print mode or update ConPTY",
+      )
   }
 
   private stop(): Promise<void> {
@@ -666,6 +786,8 @@ export async function runClaudeTuiHelper(args: Array<string>): Promise<number> {
       result:
         (
           error instanceof ClaudeTuiSignInError
+          || error instanceof ClaudeTuiStartupError
+          || error instanceof ClaudeTuiInputCutError
         ) ?
           error.message
         : "Claude Code interactive bridge failed; select -p mode or check the server installation",

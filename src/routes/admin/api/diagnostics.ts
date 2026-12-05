@@ -9,12 +9,18 @@ import {
 } from "~/lib/diagnostics/bundle"
 import { readJsonBody } from "~/lib/request-body"
 import { systemStatus } from "~/lib/system-status"
+import { runRegistry } from "~/services/claude/cli/run-registry"
 
 export const diagnosticsApiRoutes = new Hono()
 
 diagnosticsApiRoutes.get("/status", async (c) => {
   c.header("Cache-Control", "no-store")
   return c.json(await systemStatus())
+})
+
+diagnosticsApiRoutes.get("/claude-screens", async (c) => {
+  c.header("Cache-Control", "no-store")
+  return c.json({ screens: await runRegistry.screens() })
 })
 
 const bundleSchema = z

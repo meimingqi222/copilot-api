@@ -520,6 +520,7 @@ export class ClaudeCliRun implements BridgeRun {
   private readonly awaitingResult = new Set<string>()
   private readonly proc: Bun.Subprocess<"pipe", "pipe", "pipe">
   private readonly tmpDir: string
+  private readonly screenId = randomUUID()
   private readonly configDir: string
   private readonly keepCheckpoints: boolean
   private sessionId?: string
@@ -883,6 +884,22 @@ export class ClaudeCliRun implements BridgeRun {
 
   hasPending(toolUseId: string): boolean {
     return this.waiters.has(toolUseId)
+  }
+
+  async screen(): Promise<
+    { id: string; connectionId: string; text: string } | undefined
+  > {
+    try {
+      const text = await fs.readFile(
+        path.join(this.tmpDir, "screen.txt"),
+        "utf8",
+      )
+      if (!this.finished)
+        return { id: this.screenId, connectionId: this.connectionId, text }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    }
+    return undefined
   }
 
   toolDefinitions() {

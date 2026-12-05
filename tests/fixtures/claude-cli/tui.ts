@@ -66,7 +66,9 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
     process.stdout.write("UNSAFE_ACCEPTED")
   })
 } else if (process.env.FAKE_TUI_SCENARIO === "startup-fail") {
-  process.stdout.write("startup explanation from Claude Code\r\n")
+  process.stdout.write(
+    `startup explanation from Claude Code ${process.env.CLAUDE_CODE_OAUTH_TOKEN ?? ""}\r\n`,
+  )
   if (!args.includes("-p")) process.exit(1)
   await import("./run")
 } else {
@@ -92,6 +94,10 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
     : trusted ? "❯ "
     : "\x1b[2J\x1b[Htrust this folder\r\n❯ No, exit\r\n  Yes, I trust this folder",
   )
+  if (process.env.FAKE_TUI_SCENARIO === "screen")
+    process.stdout.write(
+      `\r\nLive screen with ${process.env.CLAUDE_CODE_OAUTH_TOKEN}\r\n`,
+    )
   let buffer = ""
   let pasted = ""
   let pastes: Array<string> = []

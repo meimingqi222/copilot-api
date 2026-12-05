@@ -41,6 +41,9 @@ export interface BridgeRun {
   awaitWaitRequest(toolUseId: string): Promise<McpToolResult>
   toolDefinitions?(): Array<BridgeTool>
   availableForResume?(): boolean
+  screen?(): Promise<
+    { id: string; connectionId: string; text: string } | undefined
+  >
 }
 
 interface ParkedMatch {
@@ -117,6 +120,15 @@ export class RunRegistry {
 
   find(token: string): BridgeRun | undefined {
     return this.byToken.get(token)
+  }
+
+  async screens(): Promise<
+    Array<{ id: string; connectionId: string; text: string }>
+  > {
+    const screens = await Promise.all(
+      [...this.byToken.values()].map((run) => run.screen?.()),
+    )
+    return screens.filter((screen) => screen !== undefined)
   }
 
   park(toolUseId: string, run: BridgeRun): void {

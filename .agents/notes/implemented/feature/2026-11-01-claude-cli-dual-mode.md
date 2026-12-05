@@ -136,6 +136,26 @@ changes the selected mode and prompt cache; startup failure cannot authorize it.
 
 ## Consequences
 
+The admin diagnostics endpoint reads bounded, redacted snapshots of live
+interactive runs, not process arguments or MCP callback tokens. Startup
+failures keep the final terminal text after queued screen parsing. On Windows
+10 (or with verification explicitly enabled), hold tapped output until the
+native user row confirms the pasted words and image count; account for native
+escaped paste delimiters without unescaping the user's actual text. A failed
+check aborts the turn without changing transport mode. See
+`tests/claude-cli-tui.test.ts::console transcript verification handles %s input before exposing any reply`
+and `tests/claude-cli-tui.test.ts::live terminal snapshots redact the account token and are denied to non-admin requests`.
+
+The follow-up binds to `tests/claude-cli-tui.test.ts::interactive attaches a system prompt file and types bounded text without an image-path paste`,
+`tests/claude-cli-tui.test.ts::the oversized paste keeps the head and tail typed in order`
+and `tests/claude-cli-tui.test.ts::an interactive authentication failure from the transcript becomes a 401`.
+The existing tap fixture additionally checks full safeguard restoration and
+that unrelated background bodies remain unchanged.
+With real Claude Code 2.1.332 on a PTY against a loopback mock, the short
+multipart request arrived verbatim; a 295,448-character request matched
+after removing only Claude Code's middle paste wrapper. Both wire requests
+carried the full safeguards and the appended prompt, with no real credentials.
+
 Existing accounts keep print mode. Interactive mode needs persistence while a
 run lives and cannot use `--no-session-persistence`. Its main-stream tap is
 version-dependent, with complete-block transcript output as the fallback.

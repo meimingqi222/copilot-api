@@ -3,6 +3,8 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Hono } from "hono"
+import { adminRoutes } from "~/routes/admin/route"
+import { state } from "~/lib/state"
 import { claudeLimitHeaders } from "~/services/claude/limit-headers"
 import { claudeMcpRoutes } from "~/routes/claude-mcp/route"
 import {
@@ -89,6 +91,7 @@ afterEach(async () => {
   setClaudeCliTestHooks({})
   delete process.env.FAKE_TUI_SCENARIO
   delete process.env.FAKE_TUI_PID_FILE
+  delete process.env.COPILOT_API_CLAUDE_VERIFY_TUI_INPUT
   await fs.rm(launcherDir, { recursive: true, force: true })
 })
 function payload(): AnthropicMessagesPayload {
@@ -272,6 +275,57 @@ test("the interactive cold resume tails only new rows and sends only the new tur
   expect(resumed.args).not.toContain("--session-id")
   expect(resumed.input).toBe("second turn")
 }, 20_000)
+
+test.each(["cut", "wrapped"])(
+  "console transcript verification handles %s input before exposing any reply",
+  async (scenario) => {
+    process.env.COPILOT_API_CLAUDE_VERIFY_TUI_INPUT = "1"
+    process.env.FAKE_TUI_SCENARIO = scenario
+    if (scenario === "cut") {
+      await expect(streamClaudeCliMessages(context, payload())).rejects.toThrow(
+        "did not deliver the complete Claude Code message",
+      )
+    } else {
+      expect(
+        JSON.parse(text(await collectClaudeCliMessages(context, payload())))
+          .input,
+      ).toBe("hi 中文")
+    }
+  },
+  15_000,
+)
+
+test("live terminal snapshots redact the account token and are denied to non-admin requests", async () => {
+  process.env.FAKE_TUI_SCENARIO = "screen"
+  await collectClaudeCliMessages(context, payload())
+  const screens = await runRegistry.screens()
+  expect(screens).toHaveLength(1)
+  expect(screens[0].text).toContain("Live screen with [REDACTED:oauth]")
+  expect(screens[0].text).not.toContain(context.accessToken)
+  expect(
+    (await adminRoutes.request("/api/diagnostics/claude-screens")).status,
+  ).toBe(403)
+  const priorToken = state.adminSessionToken
+  const priorExpiry = state.adminSessionExpiresAt
+  try {
+    state.adminSessionToken = "screen-admin-fixture"
+    state.adminSessionExpiresAt = Date.now() + 60_000
+    const response = await adminRoutes.request(
+      "/api/diagnostics/claude-screens",
+      { headers: { cookie: "copilot_api_admin=screen-admin-fixture" } },
+    )
+    expect(response.status).toBe(200)
+    expect(response.headers.get("Cache-Control")).toBe("no-store")
+    expect(await response.json()).toMatchObject({
+      screens: [{ connectionId: context.connection.id }],
+    })
+  } finally {
+    state.adminSessionToken = priorToken
+    state.adminSessionExpiresAt = priorExpiry
+  }
+  runRegistry.clear()
+  expect(await runRegistry.screens()).toEqual([])
+})
 
 test.each([false, true])(
   "a successful interactive response updates the credential allowance (stream=%s)",
@@ -1089,8 +1143,10 @@ test.each(["bypass", "startup-fail", "undrawn"])(
       expect(stdout).not.toContain('"subtype":"init"')
       expect(stdout).not.toContain("UNSAFE_ACCEPTED")
       if (scenario === "bypass") expect(stderr).toContain("Bypass Permissions")
-      if (scenario === "startup-fail")
+      if (scenario === "startup-fail") {
         expect(stderr).toContain("startup explanation from Claude Code")
+        expect(stdout).toContain("startup explanation from Claude Code")
+      }
       if (scenario === "undrawn") {
         expect(stderr).toContain("0 bytes read")
         if (process.platform === "darwin")
