@@ -237,7 +237,7 @@ describe("Windsurf tool schemas", () => {
     })
   })
 
-  test("drops Gemini's undeclared required names and replaces boolean subschemas", () => {
+  test("drops Gemini's undeclared required names, empty enum members and boolean subschemas", () => {
     // Each shape below made Devin's Gemini models answer invalid_argument live.
     const schema = {
       type: "object",
@@ -252,6 +252,9 @@ describe("Windsurf tool schemas", () => {
           required: ["mode", "ghost"],
         },
         bare: { type: "object", required: ["ghost"] },
+        sandbox: { type: "string", enum: ["", "full-access"] },
+        blank: { type: "string", enum: [""] },
+        untyped: { enum: ["", "a", null] },
       },
       required: ["path", "missing"],
     }
@@ -269,6 +272,9 @@ describe("Windsurf tool schemas", () => {
           required: ["mode"],
         },
         bare: { type: "object" },
+        sandbox: { type: "string", enum: ["full-access"] },
+        blank: { type: "string" },
+        untyped: { type: "string", enum: ["a"], nullable: true },
       },
       required: ["path"],
     })

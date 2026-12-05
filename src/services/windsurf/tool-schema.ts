@@ -145,9 +145,17 @@ function normalizeTypedAnyOf(out: Schema): Schema {
 }
 
 function normalizeEnum(out: Schema): void {
-  if (out.type !== undefined || !Array.isArray(out.enum)) return
-  const values = out.enum.filter((value) => value !== null)
-  if (values.length < out.enum.length) out.nullable = true
+  if (!Array.isArray(out.enum)) return
+  // Gemini rejects an empty-string member; the value cannot be offered at all.
+  const members: Array<unknown> = out.enum.filter((value) => value !== "")
+  if (!members.length) {
+    delete out.enum
+    return
+  }
+  out.enum = members
+  if (out.type !== undefined) return
+  const values = members.filter((value) => value !== null)
+  if (values.length < members.length) out.nullable = true
   const kinds = new Set(
     values.map((v) => (Number.isInteger(v) ? "integer" : typeof v)),
   )
