@@ -213,71 +213,186 @@ function extractClaudeSessionFromPayload(
 }
 
 /**
- * Hash system + first user (+ optional first assistant) for sticky routing
- * when the client sends no session id.
+ * Hash system + conversation opening (+ optional first assistant) for sticky
+ * routing when the client sends no session id.
+ *
+ * The opening is the first user message in full, as magpie's conversationID
+ * reads it: a 100-character prefix made every conversation that opens on the
+ * same boilerplate one session, which pinned them to one account and one
+ * Windsurf cascade. When the agent wrote that message itself (an environment
+ * or reminder block), the opening runs on to the first user message that has
+ * the user's own words.
  */
 function extractMessageHashIds(
   payload: Record<string, unknown>,
 ): ExtractedSessionIds {
-  let systemPrompt = readTopLevelSystemPrompt(payload)
-  let firstUser = ""
-  let firstAssistant = ""
+  const turns = conversationTurns(payload)
+  const systemTurn = turns.find(
+    (turn) =>
+      (turn.role === "system" || turn.role === "developer") && turn.text,
+  )
+  const systemPrompt =
+    readTopLevelSystemPrompt(payload)
+    || truncate(systemTurn?.text ?? "", 100)
+    || truncate(readTrimmedString(payload.instructions) ?? "", 100)
+  const opening = conversationOpening(turns)
+  const firstAssistant = truncate(
+    turns.find((turn) => turn.role === "assistant" && turn.text)?.text ?? "",
+    100,
+  )
 
-  // OpenAI/Claude messages array
-  const messages = payload.messages
-  if (Array.isArray(messages)) {
-    for (const raw of messages) {
-      const msg = asRecord(raw)
-      if (!msg) continue
-      const role = readTrimmedString(msg.role)
-      const content = extractMessageContent(msg.content)
-      if (!role || !content) continue
-      if (role === "system" && !systemPrompt) {
-        systemPrompt = truncate(content, 100)
-      } else if (role === "user" && !firstUser) {
-        firstUser = truncate(content, 100)
-      } else if (role === "assistant" && !firstAssistant) {
-        firstAssistant = truncate(content, 100)
-      }
-      if (systemPrompt && firstUser && firstAssistant) break
-    }
-  }
-
-  // Responses API: instructions + input
-  if (!systemPrompt) {
-    const instructions = readTrimmedString(payload.instructions)
-    if (instructions) systemPrompt = truncate(instructions, 100)
-  }
-  if (!firstUser || !firstAssistant) {
-    const fromInput = extractRolesFromResponsesInput(payload.input, {
-      systemPrompt,
-      firstUser,
-      firstAssistant,
-    })
-    systemPrompt = fromInput.systemPrompt
-    firstUser = fromInput.firstUser
-    firstAssistant = fromInput.firstAssistant
-  }
-
-  // Antigravity / Gemini-shaped contents
-  if (!firstUser) {
-    const fromGemini = extractRolesFromGeminiContents(payload, firstAssistant)
-    firstUser = fromGemini.firstUser
-    firstAssistant = fromGemini.firstAssistant
-  }
-
-  if (!systemPrompt && !firstUser) {
+  if (!systemPrompt && !opening) {
     return { primaryId: "", fallbackId: "" }
   }
 
-  const shortHash = computeSessionHash(systemPrompt, firstUser, "")
+  const shortHash = computeSessionHash(systemPrompt, opening, "")
   if (!firstAssistant) {
     return { primaryId: shortHash, fallbackId: "" }
   }
   return {
-    primaryId: computeSessionHash(systemPrompt, firstUser, firstAssistant),
+    primaryId: computeSessionHash(systemPrompt, opening, firstAssistant),
     fallbackId: shortHash,
   }
+}
+
+interface ConversationTurn {
+  role: string
+  text: string
+  /** The message answers a tool call rather than saying anything new. */
+  toolResult: boolean
+}
+
+/** The request's turns in order, from Chat/Messages, Responses or Gemini. */
+function conversationTurns(
+  payload: Record<string, unknown>,
+): Array<ConversationTurn> {
+  const sources: Array<() => Array<ConversationTurn>> = [
+    () => chatTurns(payload.messages),
+    () => responsesTurns(payload.input),
+    () => geminiTurns(payload.contents ?? asRecord(payload.request)?.contents),
+  ]
+  for (const source of sources) {
+    const turns = source()
+    if (turns.some((turn) => turn.role === "user" && turn.text)) return turns
+  }
+  return chatTurns(payload.messages)
+}
+
+function chatTurns(messages: unknown): Array<ConversationTurn> {
+  if (!Array.isArray(messages)) return []
+  return messages.flatMap((raw) => {
+    const msg = asRecord(raw)
+    if (!msg) return []
+    return [
+      {
+        role: readTrimmedString(msg.role) ?? "",
+        text: extractMessageContent(msg.content),
+        toolResult: classifyUserContent(msg.content).hasToolResult,
+      },
+    ]
+  })
+}
+
+function responsesTurns(input: unknown): Array<ConversationTurn> {
+  if (typeof input === "string")
+    return [{ role: "user", text: input, toolResult: false }]
+  if (!Array.isArray(input)) return []
+  return input.flatMap((raw): Array<ConversationTurn> => {
+    const item = asRecord(raw)
+    if (!item) return []
+    const type = readTrimmedString(item.type)
+    if (type === "reasoning") return []
+    // A call or its output ends the opening like a tool message does.
+    if (type && type !== "message")
+      return [{ role: "", text: "", toolResult: true }]
+    return [
+      {
+        role: readTrimmedString(item.role) ?? "",
+        text: extractMessageContent(item.content),
+        toolResult: false,
+      },
+    ]
+  })
+}
+
+function geminiTurns(contents: unknown): Array<ConversationTurn> {
+  if (!Array.isArray(contents)) return []
+  return contents.flatMap((raw) => {
+    const item = asRecord(raw)
+    if (!item) return []
+    const role = readTrimmedString(item.role)
+    const parts = Array.isArray(item.parts) ? item.parts : []
+    return [
+      {
+        role:
+          role === "model" || role === "assistant" ? "assistant"
+          : !role || role === "human" ? "user"
+          : role,
+        text: extractGeminiPartsText(item.parts),
+        toolResult: parts.some((part) =>
+          Boolean(asRecord(part)?.functionResponse),
+        ),
+      },
+    ]
+  })
+}
+
+/** The first user message, through the first one with the user's own words. */
+function conversationOpening(turns: Array<ConversationTurn>): string {
+  const first = turns.findIndex(
+    (turn) => turn.role === "user" && turn.text && !turn.toolResult,
+  )
+  if (first < 0) return ""
+  const opening = [turns[first].text]
+  if (userWords(opening[0])) return opening[0]
+  for (const turn of turns.slice(first + 1)) {
+    if (turn.role === "system" || turn.role === "developer") continue
+    if (turn.role !== "user" || turn.toolResult || !turn.text) break
+    opening.push(turn.text)
+    if (userWords(turn.text)) return opening.join("\n")
+  }
+  return opening[0]
+}
+
+const SYSTEM_REMINDERS =
+  /<system-reminder(?:\s[^>]*)?>[\s\S]*?<\/system-reminder>/g
+const AGENT_INSTRUCTIONS = /^# (\S+\.md) instructions for (\S.*?)[ \t]*\n/
+/** Text agents put in a user message themselves (magpie's `injected`). */
+const INJECTED_PREFIXES = [
+  "<system-reminder",
+  "<environment_context>",
+  "<user_instructions>",
+  "<turn_aborted>",
+  "<user_shell_command>",
+  "<subagent_notification>",
+  "<in-app-browser-context",
+  "<external_codex_apps_open_page>",
+  "<session-context",
+  "<task-notification>",
+  "<subagent-notification>",
+  "<plugin_reference>",
+  "Available agent types for the Agent tool:",
+  "Available agent types and the tools they have access to:",
+  "New agent types are now available for the Agent tool:",
+  "The TodoWrite tool hasn't been used recently.",
+  "The task tools haven't been used recently.",
+  "Conversation rewind applied.",
+  "Workspace rewind applied.",
+  "The following deferred tools are",
+  "# MCP Server Instructions",
+  "The following MCP servers",
+]
+
+/** What the user said in a text: "" for one the agent wrote itself. */
+function userWords(text: string): string {
+  const words = text.replace(SYSTEM_REMINDERS, "").trim()
+  if (
+    !words
+    || AGENT_INSTRUCTIONS.test(words)
+    || INJECTED_PREFIXES.some((prefix) => words.startsWith(prefix))
+  )
+    return ""
+  return words
 }
 
 function readTopLevelSystemPrompt(payload: Record<string, unknown>): string {
@@ -289,63 +404,6 @@ function readTopLevelSystemPrompt(payload: Record<string, unknown>): string {
     if (text) return truncate(text, 100)
   }
   return ""
-}
-
-function extractRolesFromResponsesInput(
-  input: unknown,
-  seed: { systemPrompt: string; firstUser: string; firstAssistant: string },
-): { systemPrompt: string; firstUser: string; firstAssistant: string } {
-  let { systemPrompt, firstUser, firstAssistant } = seed
-  if (typeof input === "string" && !firstUser) {
-    return { systemPrompt, firstUser: truncate(input, 100), firstAssistant }
-  }
-  if (!Array.isArray(input)) {
-    return { systemPrompt, firstUser, firstAssistant }
-  }
-  for (const raw of input) {
-    const item = asRecord(raw)
-    if (!item) continue
-    const type = readTrimmedString(item.type)
-    if (type === "reasoning") continue
-    if (type && type !== "message") continue
-    const role = readTrimmedString(item.role)
-    if (!role) continue
-    const content = extractMessageContent(item.content)
-    if (!content) continue
-    if ((role === "developer" || role === "system") && !systemPrompt) {
-      systemPrompt = truncate(content, 100)
-    } else if (role === "user" && !firstUser) {
-      firstUser = truncate(content, 100)
-    } else if (role === "assistant" && !firstAssistant) {
-      firstAssistant = truncate(content, 100)
-    }
-    if (firstUser && firstAssistant) break
-  }
-  return { systemPrompt, firstUser, firstAssistant }
-}
-
-function extractRolesFromGeminiContents(
-  payload: Record<string, unknown>,
-  firstAssistantSeed: string,
-): { firstUser: string; firstAssistant: string } {
-  let firstUser = ""
-  let firstAssistant = firstAssistantSeed
-  const contents = payload.contents ?? asRecord(payload.request)?.contents
-  if (!Array.isArray(contents)) return { firstUser, firstAssistant }
-  for (const raw of contents) {
-    const item = asRecord(raw)
-    if (!item) continue
-    const role = readTrimmedString(item.role)
-    const text = extractGeminiPartsText(item.parts)
-    if (!text) continue
-    if ((role === "user" || role === "human") && !firstUser) {
-      firstUser = truncate(text, 100)
-    } else if ((role === "model" || role === "assistant") && !firstAssistant) {
-      firstAssistant = truncate(text, 100)
-    }
-    if (firstUser && firstAssistant) break
-  }
-  return { firstUser, firstAssistant }
 }
 
 /**

@@ -130,6 +130,50 @@ describe("extractSessionIds", () => {
     expect(turn2.fallbackId).toBe(turn1.primaryId)
   })
 
+  test("hashes the whole opening, past agent-written context, and keeps it across turns", () => {
+    const ids = (...messages: Array<Record<string, unknown>>) =>
+      extractSessionIds({
+        payload: {
+          messages: [
+            { role: "system", content: "You are helpful" },
+            ...messages,
+          ],
+        },
+      })
+    // Conversations sharing a long first message used to be one session.
+    const preamble = "Workspace: /repo. Follow the house rules. ".repeat(4)
+    const fix = ids({ role: "user", content: `${preamble}Fix the login bug` })
+    const docs = ids({ role: "user", content: `${preamble}Write the docs` })
+    expect(fix.primaryId).not.toBe(docs.primaryId)
+
+    // An agent-written opening reaches the first message of the user's own.
+    const env = {
+      role: "user",
+      content: "<environment_context>cwd=/repo</environment_context>",
+    }
+    const a = ids(env, { role: "user", content: "Task A" })
+    const b = ids(env, { role: "user", content: "Task B" })
+    expect(a.primaryId).not.toBe(b.primaryId)
+    const aLater = ids(
+      env,
+      { role: "user", content: "Task A" },
+      { role: "assistant", content: "Done" },
+      { role: "user", content: "Next" },
+    )
+    expect(aLater.fallbackId).toBe(a.primaryId)
+    // A reminder-only first message still counts as the agent's.
+    const reminded = ids(
+      { role: "user", content: "<system-reminder>x</system-reminder>" },
+      { role: "user", content: "Task A" },
+    )
+    expect(reminded.primaryId).not.toBe(
+      ids(
+        { role: "user", content: "<system-reminder>x</system-reminder>" },
+        { role: "user", content: "Task B" },
+      ).primaryId,
+    )
+  })
+
   test("ignores per-request x-client-request-id for affinity", () => {
     const ids = extractSessionIds({
       headers: { "x-client-request-id": "unique-per-request-uuid" },
