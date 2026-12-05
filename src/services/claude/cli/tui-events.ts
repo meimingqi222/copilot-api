@@ -41,6 +41,12 @@ function replyLimits(value: unknown): JsonObject | undefined {
     unifiedWindows[key] = {
       utilization: Number(used),
       resetsAt: Math.round(Number(reset)),
+      ...((
+        typeof headers[`anthropic-ratelimit-unified-${name}-status`]
+        === "string"
+      ) ?
+        { status: headers[`anthropic-ratelimit-unified-${name}-status`] }
+      : {}),
     }
   }
   if (!Object.keys(unifiedWindows).length) return

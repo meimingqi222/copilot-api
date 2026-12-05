@@ -32,6 +32,15 @@ const WINDOWS = [
 interface StoredWindow {
   utilization?: unknown
   resets_at?: unknown
+  status?: unknown
+}
+
+function windowStatus(value: unknown): string | undefined {
+  return (
+      value === "allowed" || value === "allowed_warning" || value === "rejected"
+    ) ?
+      value
+    : undefined
 }
 
 /** 按账号已知的额度给出这些头；没有可用的窗口就是空对象。 */
@@ -42,7 +51,12 @@ export function claudeLimitHeaders(
   if (!details) return headers
   for (const [name, key] of WINDOWS) {
     const window = details[key] as StoredWindow | null | undefined
-    if (!window || typeof window.utilization !== "number") continue
+    if (
+      !window
+      || typeof window.utilization !== "number"
+      || !Number.isFinite(window.utilization)
+    )
+      continue
     const reset =
       typeof window.resets_at === "string" ? Date.parse(window.resets_at) : NaN
     if (!Number.isFinite(reset)) continue
@@ -51,6 +65,8 @@ export function claudeLimitHeaders(
     headers[`anthropic-ratelimit-unified-${name}-reset`] = String(
       Math.floor(reset / 1000),
     )
+    const status = windowStatus(window.status)
+    if (status) headers[`anthropic-ratelimit-unified-${name}-status`] = status
   }
   return headers
 }
@@ -73,9 +89,13 @@ export function applyClaudeLimitHeaders(
 
 /** Claude Code `rate_limit_event` 的 `rate_limit_info`（宽松类型）。 */
 export interface ClaudeRateLimitInfo {
+  status?: unknown
+  rateLimitType?: unknown
+  utilization?: unknown
+  resetsAt?: unknown
   unifiedWindows?: Record<
     string,
-    { utilization?: unknown; resetsAt?: unknown } | undefined
+    { utilization?: unknown; resetsAt?: unknown; status?: unknown } | undefined
   >
 }
 
@@ -89,8 +109,7 @@ export function recordClaudeRateLimit(
   credentialId: string,
   info: ClaudeRateLimitInfo | undefined,
 ): void {
-  const windows = info?.unifiedWindows
-  if (!windows) return
+  if (!info) return
   const connection = getMutableProviderConnection(connectionId)
   const credential =
     connection?.credentials.find((item) => item.id === credentialId)
@@ -101,7 +120,8 @@ export function recordClaudeRateLimit(
   }
   const measured: ClaudeUsagePayload = {}
   for (const [, key] of WINDOWS) {
-    const window = windows[key]
+    const representative = info.rateLimitType === key ? info : undefined
+    const window = info.unifiedWindows?.[key] ?? representative
     if (!window) continue
     const utilization =
       (
@@ -126,6 +146,8 @@ export function recordClaudeRateLimit(
     details[key] = {
       ...(details[key] as object | undefined),
       ...measured[key],
+      // A fresh reading for this window supersedes its previous status, even when omitted.
+      status: windowStatus(window.status ?? representative?.status),
     }
   }
   if (Object.keys(measured).length === 0) return

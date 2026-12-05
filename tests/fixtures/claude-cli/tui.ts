@@ -119,6 +119,7 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
         h: {
           "anthropic-ratelimit-unified-5h-utilization": "0.42",
           "anthropic-ratelimit-unified-5h-reset": "1800000000",
+          "anthropic-ratelimit-unified-5h-status": "allowed_warning",
         },
       })
       tap({

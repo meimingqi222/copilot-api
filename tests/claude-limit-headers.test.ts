@@ -149,20 +149,35 @@ test("Claude Code's rate_limit_event updates the account's windows for the next 
   const connection = connectionWithQuota()
   const next = FIVE + 3600
   recordClaudeRateLimit(connection.id, connection.credentials[0].id, {
+    rateLimitType: "five_hour",
+    status: "allowed_warning",
     unifiedWindows: {
       five_hour: { utilization: 0.63, resetsAt: next },
-      seven_day: { utilization: 0.2, resetsAt: WEEK },
+      seven_day: { utilization: 0.2, resetsAt: WEEK, status: "allowed" },
     },
   })
   const details = getProviderConnection(connection.id)?.credentials[0].quota
     ?.details
   expect(claudeLimitHeaders(details)).toMatchObject({
+    "anthropic-ratelimit-unified-5h-status": "allowed_warning",
+    "anthropic-ratelimit-unified-7d-status": "allowed",
     "anthropic-ratelimit-unified-5h-utilization": "0.63",
     "anthropic-ratelimit-unified-5h-reset": String(next),
     "anthropic-ratelimit-unified-7d-utilization": "0.2",
   })
   // Windows the event does not carry are kept.
   expect(details?.seven_day_opus).toMatchObject({ utilization: 0.9 })
+  recordClaudeRateLimit(connection.id, connection.credentials[0].id, {
+    rateLimitType: "five_hour",
+    status: "unrecognized",
+    utilization: 0.64,
+    resetsAt: next,
+  })
+  const updated = claudeLimitHeaders(
+    getProviderConnection(connection.id)?.credentials[0].quota?.details,
+  )
+  expect(updated["anthropic-ratelimit-unified-5h-status"]).toBeUndefined()
+  expect(updated["anthropic-ratelimit-unified-7d-status"]).toBe("allowed")
 })
 
 test("CLI events apply exhaustion but leave recovery, waits and the poll clock to the poll", () => {

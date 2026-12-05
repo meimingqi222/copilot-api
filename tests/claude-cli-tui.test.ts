@@ -3,6 +3,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Hono } from "hono"
+import { claudeLimitHeaders } from "~/services/claude/limit-headers"
 import { claudeMcpRoutes } from "~/routes/claude-mcp/route"
 import {
   collectClaudeCliMessages,
@@ -285,6 +286,12 @@ test.each([false, true])(
           resetsAtMs: 1800000000000,
         }),
       )
+      expect(
+        claudeLimitHeaders(
+          getProviderConnection(context.connection.id)?.credentials[0].quota
+            ?.details,
+        )["anthropic-ratelimit-unified-5h-status"],
+      ).toBe("allowed_warning")
     } finally {
       __resetProviderConnectionsForTest()
     }
