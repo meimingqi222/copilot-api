@@ -10,16 +10,14 @@
  *
  * ## 前缀稳定性（必须保持）
  *
- * 这个函数是**纯顺序拼接、无头无尾**：`render(msgs[0..N])` 必须是
- * `render(msgs[0..N+1])` 的字符串前缀。Anthropic 的 prompt cache 是前缀
- * 缓存，一旦这里引入了消息总数、时间戳、随机 id 之类的东西，跨回合缓存
- * 就会全量 miss。见 `docs/todo-claude-cli-transport.md` §6.1。
+ * 第一轮按原文发送，有历史时才加角色标签。进入历史重放后，渲染须保持
+ * 顺序与前缀稳定；正常续用直接追加新一轮，不重放首轮。系统指令独立传入，
+ * 不随追加消息变动。见 `docs/todo-claude-cli-transport.md` §6.1。
  */
 
 import type {
   AnthropicAssistantContentBlock,
   AnthropicImageSource,
-  AnthropicMessage,
   AnthropicMessagesPayload,
   AnthropicToolResultBlock,
   AnthropicUserContentBlock,
@@ -34,38 +32,118 @@ export type ClaudePromptBlock =
 type AnyContentBlock =
   | AnthropicAssistantContentBlock
   | AnthropicUserContentBlock
+type ClaudeMessage =
+  | AnthropicMessagesPayload["messages"][number]
+  | {
+      role: "system" | "developer"
+      content: string | Array<Extract<AnyContentBlock, { type: "text" }>>
+    }
+type PromptPayload = Omit<AnthropicMessagesPayload, "messages"> & {
+  messages: ReadonlyArray<ClaudeMessage>
+}
 
 /** system 字段既可以是字符串，也可以是 text 块数组。 */
 function systemText(system: AnthropicMessagesPayload["system"]): string {
-  if (!system) return ""
-  if (typeof system === "string") return system
-  return system.map((block) => block.text).join("\n")
+  const text =
+    typeof system === "string" ? system : (
+      (system ?? []).map((block) => block.text).join("\n")
+    )
+  // Claude Code may send the header as a separate block or inline before its identity.
+  return text.replace(
+    /^x-anthropic-billing-header:(?:[ \t]*[a-z_]+=[^;\s]*;)+\s*|^x-anthropic-billing-header:[^\r\n]*(?:\r?\n\s*|$)/i,
+    "",
+  )
 }
 
-/**
- * tool_choice 的强制语义只能用自然语言表达：CLI 不接受 tool_choice 参数，
- * 而我们又不该把它塞进 system（那会踩到内容分类器）。
- */
+/** Claude Code does not accept a native tool_choice argument. */
 function toolChoiceNote(
   toolChoice: AnthropicMessagesPayload["tool_choice"],
   names: ReadonlyMap<string, string>,
 ): string {
   if (!toolChoice) return ""
   if (toolChoice.type === "any") {
-    return "\nYou must call at least one available tool before answering."
+    return "You must call at least one available tool before answering."
   }
   if (toolChoice.type === "tool" && toolChoice.name) {
-    return `\nYou must call the ${names.get(toolChoice.name) ?? toolChoice.name} tool.`
+    return `You must call the ${names.get(toolChoice.name) ?? toolChoice.name} tool.`
   }
   return ""
 }
 
-function contentBlocks(
-  message: AnthropicMessage,
-): ReadonlyArray<AnyContentBlock> {
+function contentBlocks(message: ClaudeMessage): ReadonlyArray<AnyContentBlock> {
   return typeof message.content === "string" ?
       [{ type: "text", text: message.content }]
     : message.content
+}
+
+function hasReply(message: ClaudeMessage): boolean {
+  return (
+    message.role === "assistant"
+    || contentBlocks(message).some(
+      (block) => block.type !== "text" && block.type !== "image",
+    )
+  )
+}
+
+function callerContext(
+  message: ClaudeMessage,
+  block: AnyContentBlock,
+): string | undefined {
+  if (block.type !== "text") return undefined
+  const text = block.text.trim()
+  if (message.role === "system" || message.role === "developer") return text
+  const reminder =
+    /^<system-reminder>\s*(# Environment(?: update)?\r?\n[\s\S]*?)\s*<\/system-reminder>$/.exec(
+      text,
+    )?.[1]
+  if (reminder && !/<\/?system-reminder>/.test(reminder)) return reminder
+  return undefined
+}
+
+const IDENTITIES = [
+  "You are Claude Code, Anthropic's official CLI for Claude.",
+  "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.",
+  "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+]
+const OPENINGS = [
+  "You are an agent working with the user toward their goals, using your own judgment along the way.",
+  'You are an interactive agent that helps users according to your "Output Style", which describes how you should respond to user queries.',
+  "You're an interactive agent with a wide variety of powerful capabilities and tools. Please use these abilities as well as your best judgement to help the user accomplish their goals!",
+]
+const OPENING_TAIL =
+  " Use the instructions below and the tools available to you to assist the user."
+const SECURITY =
+  "IMPORTANT: Assist with authorized security testing, defensive security, CTF challenges, and educational contexts. "
+  + "Refuse requests for destructive techniques, DoS attacks, mass targeting, supply chain compromise, or detection evasion for malicious purposes. "
+  + "Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: "
+  + "pentesting engagements, CTF competitions, security research, or defensive use cases."
+
+export function claudeSystemPrompt(
+  payload: PromptPayload,
+  userAgent?: string,
+): { text: string; replace: boolean } {
+  const system = systemText(payload.system)
+  const [identity, opening, blank, security, ...sections] =
+    system.split(/\r?\n/)
+  const replace =
+    /^claude-cli\//i.test(userAgent ?? "")
+    && IDENTITIES.includes(identity)
+    && OPENINGS.some(
+      (line) => opening === line || opening === line + OPENING_TAIL,
+    )
+    && blank === ""
+    && security === SECURITY
+    && sections.slice(1).some((line) => line.startsWith("# "))
+  const parts = [system.trimEnd()]
+  for (const message of payload.messages) {
+    if (hasReply(message)) break
+    for (const block of contentBlocks(message)) {
+      const context = callerContext(message, block)
+      if (context) parts.push(context)
+    }
+  }
+  parts.push(toolChoiceNote(payload.tool_choice, bridgeToolNames(payload)))
+  return { text: parts.filter(Boolean).join("\n\n"), replace }
 }
 
 /** tool_result 的内容既可以是字符串，也可以是 text/image 块数组。 */
@@ -82,7 +160,8 @@ function toolResultBlocks(
  * 图片被"提起"成独立的 image 块（CLI 原生支持），其余全部走文本。
  */
 export function renderClaudePrompt(
-  payload: AnthropicMessagesPayload,
+  payload: PromptPayload,
+  messages = payload.messages,
 ): Array<ClaudePromptBlock> {
   const blocks: Array<ClaudePromptBlock> = []
   let text = ""
@@ -93,19 +172,22 @@ export function renderClaudePrompt(
     text = ""
   }
 
-  const system = systemText(payload.system)
   // The model sees the tools under the names Claude Code lists them by.
   const names = bridgeToolNames(payload)
-  const note = toolChoiceNote(payload.tool_choice, names)
-  if (system || note) {
-    // 调用方的 system 不能进 CLI 的 system 字段：那正是 Anthropic 内容
-    // 分类器读的地方。包成 user 内容，指令仍然是上下文的一部分。
-    text += `<external_system_instructions>\n${system}${note}\n</external_system_instructions>\n\n`
-  }
-
-  for (const message of payload.messages) {
-    text += `${message.role === "assistant" ? "Assistant" : "Human"}: `
-    for (const block of contentBlocks(message)) {
+  const labeled = messages.some(hasReply)
+  let beforeReply = messages === payload.messages
+  let seenMessage = false
+  for (const message of messages) {
+    beforeReply &&= !hasReply(message)
+    const content = contentBlocks(message).filter(
+      (block) => !beforeReply || callerContext(message, block) === undefined,
+    )
+    if (!content.length) continue
+    if (!labeled && seenMessage) text += "\n\n"
+    seenMessage = true
+    if (labeled)
+      text += `${{ user: "Human", assistant: "Assistant", system: "System", developer: "Developer" }[message.role]}: `
+    for (const block of content) {
       switch (block.type) {
         case "text": {
           text += block.text
@@ -143,7 +225,7 @@ export function renderClaudePrompt(
         }
       }
     }
-    text += "\n\n"
+    if (labeled) text += "\n\n"
   }
 
   flush()

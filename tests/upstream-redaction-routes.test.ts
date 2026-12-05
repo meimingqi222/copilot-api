@@ -655,7 +655,7 @@ test("signed messages round-trip verifies exact upstream bytes through the actua
   expect(second.status).toBe(200)
 })
 
-test("Claude CLI receives masked stdin and MCP definitions, then returns restored content", async () => {
+test("Claude CLI receives masked stdin, system instructions and MCP definitions, then returns restored content", async () => {
   const oldScenario = process.env.FAKE_CLAUDE_SCENARIO
   const oldTransport = process.env.COPILOT_API_CLAUDE_TRANSPORT
   process.env.FAKE_CLAUDE_SCENARIO = "redaction-echo"
@@ -709,6 +709,9 @@ test("Claude CLI receives masked stdin and MCP definitions, then returns restore
     expect(raw).toContain("{{HOME_")
     expect(raw).toContain("{{SECRET_")
     expect(raw).toContain("read_file")
+    const echoed = JSON.parse(JSON.parse(raw).content[0].text)
+    expect(echoed.system).toMatch(/^\{\{HOME_[^}]+\}\}\/config$/)
+    expect(JSON.stringify(echoed.input)).not.toContain("/config")
   } finally {
     runRegistry.clear()
     setClaudeCliTestHooks({})

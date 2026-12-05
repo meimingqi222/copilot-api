@@ -137,7 +137,7 @@ const WAIT_TOOL: BridgeTool = {
  * 按 payload 里的顺序确定，同一份工具表每轮得到同样的名字（prompt cache）。
  */
 export function bridgeToolNames(
-  payload: AnthropicMessagesPayload,
+  payload: Pick<AnthropicMessagesPayload, "tools">,
 ): Map<string, string> {
   const names = new Map<string, string>()
   const taken = new Set<string>([CLAUDE_WAIT_TOOL_NAME])

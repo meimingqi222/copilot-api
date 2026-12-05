@@ -229,12 +229,21 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
       fs.existsSync(effortFile) ?
         JSON.parse(fs.readFileSync(effortFile, "utf8")).effort
       : undefined
+    const systemFlag = args.find(
+      (value) =>
+        value === "--system-prompt-file"
+        || value === "--append-system-prompt-file",
+    )
     await reply(
       JSON.stringify({
         pid: process.pid,
         turn,
         input,
         pastes: parts,
+        system:
+          systemFlag ?
+            { flag: systemFlag, text: fs.readFileSync(arg(systemFlag), "utf8") }
+          : undefined,
         args,
         oauth: process.env.CLAUDE_CODE_OAUTH_TOKEN,
         proxy: process.env.HTTPS_PROXY,

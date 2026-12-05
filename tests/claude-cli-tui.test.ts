@@ -159,6 +159,52 @@ test("mode selection preserves -p defaults and SDK-only contracts", () => {
   expect(cleanClaudePaste("ex\u200bit", true)).toBe("[user message]\nexit")
 })
 
+test("interactive attaches a system prompt file and types bounded text without an image-path paste", async () => {
+  const input = `${"a".repeat(779)}e\u0301\n${"界".repeat(490)}\na.png\nb.JPEG\n${"\t".repeat(220)}end of the user request`
+  const request = {
+    ...payload(),
+    system: "Keep it short",
+    messages: [{ role: "user" as const, content: input }],
+  }
+  const reply = await collectClaudeCliMessages(context, request)
+  const detail = JSON.parse(text(reply)) as {
+    input: string
+    pastes: string[]
+    system: unknown
+  }
+  expect(detail.system).toEqual({
+    flag: "--append-system-prompt-file",
+    text: "Keep it short",
+  })
+  expect(detail.input).toBe(input)
+  expect(detail.pastes.length).toBeGreaterThan(1)
+  expect(detail.pastes[0]).toBe("a".repeat(779))
+  for (const part of detail.pastes) {
+    expect(part.replaceAll("\t", "    ").length).toBeLessThanOrEqual(780)
+    expect(Buffer.byteLength(part) + 12).toBeLessThanOrEqual(1000)
+    expect(part.split("\n").length).toBeLessThanOrEqual(3)
+    expect(part).not.toMatch(/\.(?:png|jpe?g|gif|webp)["']?[ \t]*$/im)
+  }
+})
+
+test("the oversized paste keeps the head and tail typed in order", () => {
+  const input = "begin!\n" + "中文alpha βeta\n".repeat(19_000) + "end!"
+  const [head, middle, tail] = claudePasteGroups(input)
+  expect(head.parts.length).toBe(500)
+  expect(middle.collapsed).toBe(true)
+  expect(middle.parts).toHaveLength(1)
+  expect(tail.parts.length).toBe(1500)
+  expect([...head.parts, ...middle.parts, ...tail.parts].join("")).toBe(input)
+  const withImageName =
+    input.slice(0, 40_000) + "\nexample.jpg\n" + input.slice(40_000)
+  const middlePastes = claudePasteGroups(withImageName)
+    .slice(1, -1)
+    .flatMap((group) => group.parts)
+  expect(middlePastes).toHaveLength(2)
+  expect(middlePastes[0].endsWith("example.")).toBe(true)
+  expect(middlePastes[1].startsWith("jpg\n")).toBe(true)
+})
+
 test.each(["tap", "transcript", "trust", "chrome"])(
   "real PTY %s output keeps text, usage and a persistent second turn",
   async (scenario) => {

@@ -85,11 +85,58 @@ function detail(reply: AnthropicResponse): {
   turn: number
   input: unknown
   args: Array<string>
+  system?: { flag: string; text: string }
 } {
   const block = reply.content.find((item) => item.type === "text")
   if (!block || block.type !== "text") throw new Error("no text")
   return JSON.parse(block.text)
 }
+
+test("a complete Claude Code prompt replaces rather than appends, and that mode scopes reuse", async () => {
+  const system = [
+    "You are Claude Code, Anthropic's official CLI for Claude.",
+    "You are an agent working with the user toward their goals, using your own judgment along the way.",
+    "",
+    "IMPORTANT: Assist with authorized security testing, defensive security, CTF challenges, and educational contexts. Refuse requests for destructive techniques, DoS attacks, mass targeting, supply chain compromise, or detection evasion for malicious purposes. Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.",
+    "",
+    "# Instructions",
+    "Answer concisely.",
+  ].join("\n")
+  const first = {
+    ...payload(),
+    system: `x-anthropic-billing-header: cch=12345;\n${system}`,
+  }
+  const cli = { ...context, userAgent: "claude-cli/2.1.332" }
+  const answer = await collectClaudeCliMessages(cli, first)
+  expect(detail(answer)).toMatchObject({
+    input: [{ type: "text", text: "first question" }],
+    system: { flag: "--system-prompt-file", text: system },
+  })
+  const follow = {
+    ...nextPayload(first, answer),
+    system: first.system.replace("12345", "67890"),
+  }
+  const sdkAnswer = await collectClaudeCliMessages(
+    { ...context, userAgent: "another-client/1" },
+    follow,
+  )
+  expect(detail(sdkAnswer).pid).not.toBe(detail(answer).pid)
+  expect(detail(sdkAnswer).system).toEqual({
+    flag: "--append-system-prompt-file",
+    text: system,
+  })
+  const again = await collectClaudeCliMessages(cli, follow)
+  expect(detail(again)).toMatchObject({
+    pid: detail(answer).pid,
+    turn: 2,
+    input: [{ type: "text", text: "second question" }],
+  })
+  const incomplete = await collectClaudeCliMessages(cli, {
+    ...first,
+    system: system.split("\n\n# Instructions")[0],
+  })
+  expect(detail(incomplete).system?.flag).toBe("--append-system-prompt-file")
+}, 20_000)
 async function rejection(promise: Promise<unknown>): Promise<unknown> {
   try {
     await promise

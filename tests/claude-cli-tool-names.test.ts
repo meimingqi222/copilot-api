@@ -2,7 +2,10 @@ import { expect, test } from "bun:test"
 
 import type { AnthropicMessagesPayload } from "~/services/protocols/anthropic/types"
 
-import { renderClaudePrompt } from "~/services/claude/cli/prompt"
+import {
+  claudeSystemPrompt,
+  renderClaudePrompt,
+} from "~/services/claude/cli/prompt"
 import {
   bridgeToolNames,
   bridgeTools,
@@ -224,30 +227,30 @@ test("a tool call comes back under the name the client declared", async () => {
 })
 
 test("the prompt names tools as Claude Code lists them", () => {
-  const blocks = renderClaudePrompt(
-    payload({
-      tool_choice: { type: "tool", name: "read:file" },
-      messages: [
-        { role: "user", content: "go" },
-        {
-          role: "assistant",
-          content: [
-            { type: "tool_use", id: "toolu_0", name: "spawn.agent", input: {} },
-          ],
-        },
-        {
-          role: "user",
-          content: [
-            { type: "tool_result", tool_use_id: "toolu_0", content: "ok" },
-          ],
-        },
-      ],
-    }),
-  )
-  const text = blocks
+  const request = payload({
+    tool_choice: { type: "tool", name: "read:file" },
+    messages: [
+      { role: "user", content: "go" },
+      {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "toolu_0", name: "spawn.agent", input: {} },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "toolu_0", content: "ok" },
+        ],
+      },
+    ],
+  })
+  const text = renderClaudePrompt(request)
     .map((block) => (block.type === "text" ? block.text : ""))
     .join("")
-  expect(text).toContain("You must call the read_file tool.")
+  expect(claudeSystemPrompt(request).text).toContain(
+    "You must call the read_file tool.",
+  )
   expect(text).toContain("[tool call spawn_agent id=toolu_0")
   expect(text).not.toContain("spawn.agent")
 })

@@ -74,6 +74,7 @@ export async function handleCompletion(c: Context) {
     "anthropic-beta": anthropicBeta,
     "anthropic-version": anthropicVersion,
     "x-claude-code-session-id": claudeSessionId,
+    "user-agent": c.req.header("user-agent"),
     session_id: c.req.header("session_id") ?? c.req.header("session-id"),
     "x-session-id": c.req.header("x-session-id"),
     prompt_cache_key: c.req.header("prompt_cache_key"),

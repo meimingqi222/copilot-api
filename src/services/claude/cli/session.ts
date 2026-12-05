@@ -23,7 +23,13 @@ export function sessionKey(
   payload: AnthropicMessagesPayload,
   messages = payload.messages,
 ): string {
-  const { messages: _messages, stream: _stream, ...config } = payload
+  // The owner already includes the effective system file, not its billing header.
+  const {
+    messages: _messages,
+    stream: _stream,
+    system: _system,
+    ...config
+  } = payload
   delete config.reasoning_effort
   if (config.output_config) {
     const { effort: _effort, ...output } = config.output_config

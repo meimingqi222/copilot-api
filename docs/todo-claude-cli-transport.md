@@ -332,9 +332,9 @@ bun run typecheck
 - `src/services/claude/cli/prompt.ts`
   - `renderClaudePrompt(payload): Array<ContentBlock>`
     渲染规则：
-    - `payload.system` 非空，或 `tool_choice` 是 `required` / `name:X` 时，
-      包成 `<external_system_instructions>…</external_system_instructions>` 放在最前；
-    - 逐条 message 拼 `Human: ` / `Assistant: ` 标签，Text / Thinking 直接写文本，
+    - `payload.system`、首个回复之前的调用方上下文和强制 `tool_choice` 写入 system prompt 文件，
+      不再夹在用户正文里。仅当 `claude-cli/` User-Agent 和完整 Claude Code 主提示词同时匹配时替换默认 prompt，其余一律追加；
+    - 首轮和复用进程的增量输入不加标签；重放已有回复的对话时拼 `Human: ` / `Assistant: ` 标签。Text / Thinking 直接写文本，
       ToolCall 写 `\n[tool call <name> id=<id> args=<json>]`，
       ToolResult 写 `\n[tool result id=<id>[ error]]\n<text>`；
     - Image 切开：把已累积的文本 flush 成一个 text block，再追加 image block
@@ -381,11 +381,10 @@ bun run typecheck
 **测试**
 
 - `tests/claude-cli-prompt.test.ts`
-  - system 包进 `<external_system_instructions>`（**不得**进入 CLI 的 system 字段）
+  - system 指令与用户输入分开；只替换识别出的完整 Claude Code 主提示词
   - tool_call / tool_result 的文本形态
   - 图片切开后 block 顺序正确
-  - **前缀稳定性**：`render(msgs[0..N])` 必须是 `render(msgs[0..N+1])` 的字符串前缀
-    （这条测试是防 §6.1 回归的，必须写）
+  - **前缀稳定性**：有回复的重放历史按顺序增长；复用已有进程时不重写无标签的首轮
 - `tests/claude-cli-stream-json.test.ts`
   - 用真实抓取的 stream-json 行做 fixture（实跑一次
     `claude -p --output-format stream-json` 取）
@@ -592,9 +591,10 @@ bun run typecheck && bun run lint:all && bun run format:check
 
 Anthropic 的 prompt cache 是**前缀缓存**：token 流从第一个 token 开始比对。
 
-- `renderClaudePrompt` 必须是**纯顺序拼接、无头无尾**，
-  这样 `render(msgs[0..N])` 才是 `render(msgs[0..N+1])` 的字符串前缀。
-  **不要**在渲染里加入消息总数、时间戳、随机 id 之类的东西。
+- 首轮原样输入；复用进程时只送增量，不重写这段首轮。在全量重放下，
+  从已有回复开始，`render(msgs[0..N])` 是 `render(msgs[0..N+1])` 的前缀。
+  **不要**在渲染里加入消息总数、时间戳、随机 id 之类的东西。系统文件的实际内容
+  和追加／替换模式都参与会话身份判定。
 - **cwd 会进 system prompt。** 若每回合换一个随机临时目录，
   system prompt 的第一个 token 就变了 → 全量 miss。
   → 必须用持久化的 `claudeHome`（Phase 1 / Phase 5）。

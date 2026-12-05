@@ -361,7 +361,14 @@ export async function createClaudeMessagesOnce(
   if (transport === "cli") {
     // Protect the caller payload before rendering stdin, MCP definitions or resumed tool results.
     payload = maskUpstream(payload)
-    const runContext = { connection, credential, model, accessToken, signal }
+    const runContext = {
+      connection,
+      credential,
+      model,
+      accessToken,
+      signal,
+      userAgent: getForwardedHeader(ctx?.forwardedHeaders, "user-agent"),
+    }
     if (isStream) {
       // 流式契约是 `{ data, event }` 帧;CLI 产出的是类型化 Anthropic 事件,
       // 必须在这里转帧,否则路由层会把每一个事件都丢掉(见 cliEventsAsSseFrames)。

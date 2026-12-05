@@ -58,7 +58,10 @@ import {
   CLAUDE_WAIT_TOOL_NAME,
   mcpToolNamePrefix,
 } from "~/services/claude/cli/mcp-names"
-import { renderClaudePrompt } from "~/services/claude/cli/prompt"
+import {
+  claudeSystemPrompt,
+  renderClaudePrompt,
+} from "~/services/claude/cli/prompt"
 import { terminateClaudeProcess } from "~/services/claude/cli/process"
 import { maxClaudeProcesses } from "~/services/claude/cli/room"
 import { recordClaudeRateLimit } from "~/services/claude/limit-headers"
@@ -157,6 +160,7 @@ export interface ClaudeCliRunContext {
   model: string
   /** 该 connection 的 OAuth access token。 */
   accessToken: string
+  userAgent?: string
   /** Cancellation belongs to this HTTP segment, not to a completed tool turn. */
   signal?: AbortSignal
 }
@@ -243,6 +247,7 @@ function sessionOwner(
         configuredClaudeCliMode(context.connection),
         selectClaudeCliMode(context.connection, payload).mode,
         getConnectionProxyUrl(context.connection),
+        claudeSystemPrompt(payload, context.userAgent),
       ]),
     )
     .digest("hex")
@@ -721,11 +726,7 @@ export class ClaudeCliRun implements BridgeRun {
         type: "user",
         message: {
           role: "user",
-          content: renderClaudePrompt({
-            ...payload,
-            system: messages === payload.messages ? payload.system : undefined,
-            messages,
-          }),
+          content: renderClaudePrompt(payload, messages),
         },
       }) + "\n",
     )
@@ -1019,6 +1020,15 @@ async function spawnRun(
       webSearch: !!claudeSearchDeclaration(payload),
       jsonSchema: payload.output_config?.format?.schema,
     })
+    const system = claudeSystemPrompt(payload, context.userAgent)
+    if (system.text) {
+      const file = path.join(tmpDir, "system-prompt.txt")
+      await fs.writeFile(file, system.text, { mode: 0o600 })
+      args.push(
+        system.replace ? "--system-prompt-file" : "--append-system-prompt-file",
+        file,
+      )
+    }
     const mode = selectClaudeCliMode(context.connection, payload)
     let command = [...claudeLaunchCommand(binary), ...args]
     if (mode.mode === "interactive") {

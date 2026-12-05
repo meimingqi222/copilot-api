@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test"
 import type { AnthropicMessagesPayload } from "~/services/protocols/anthropic/types"
 
 import {
+  claudeSystemPrompt,
   renderClaudePrompt,
   type ClaudePromptBlock,
 } from "~/services/claude/cli/prompt"
@@ -73,17 +74,50 @@ describe("renderClaudePrompt", () => {
     expect(textOf(blocks)).toBe("Human: hello\n\nAssistant: hi there\n\n")
   })
 
-  test("wraps the caller's system prompt in user content, not the system field", () => {
-    const blocks = renderClaudePrompt(
-      payload([{ role: "user", content: "hi" }], { system: "BE TERSE" }),
+  test("moves leading caller context but not quoted or later reminders into system", () => {
+    const reminder =
+      "<system-reminder>\n# Environment update\nworkdir = /project\n</system-reminder>"
+    const request: Parameters<typeof claudeSystemPrompt>[0] = {
+      ...payload([], {
+        system: [
+          { type: "text", text: "BE TERSE" },
+          { type: "text", text: "Stay precise" },
+        ],
+      }),
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "hi" },
+            { type: "text", text: reminder },
+          ],
+        },
+        { role: "system", content: "Leading system" },
+        { role: "developer", content: "Leading developer" },
+        { role: "user", content: `Quote: ${reminder}` },
+        { role: "assistant", content: "Acknowledged" },
+        { role: "user", content: reminder },
+      ],
+    }
+    expect(claudeSystemPrompt(request)).toEqual({
+      text: "BE TERSE\nStay precise\n\n# Environment update\nworkdir = /project\n\nLeading system\n\nLeading developer",
+      replace: false,
+    })
+    expect(textOf(renderClaudePrompt(request))).toBe(
+      `Human: hi\n\nHuman: Quote: ${reminder}\n\nAssistant: Acknowledged\n\nHuman: ${reminder}\n\n`,
     )
-    const text = textOf(blocks)
-    expect(text).toContain("<external_system_instructions>\nBE TERSE\n")
-    expect(text).toContain("</external_system_instructions>")
+    expect(
+      textOf(
+        renderClaudePrompt({
+          ...request,
+          messages: request.messages.slice(0, 3),
+        }),
+      ),
+    ).toBe("hi")
   })
 
   test("joins an array system prompt", () => {
-    const blocks = renderClaudePrompt(
+    const system = claudeSystemPrompt(
       payload([{ role: "user", content: "hi" }], {
         system: [
           { type: "text", text: "one" },
@@ -91,30 +125,29 @@ describe("renderClaudePrompt", () => {
         ],
       }),
     )
-    expect(textOf(blocks)).toContain("one\ntwo")
+    expect(system.text).toBe("one\ntwo")
   })
 
   test("states a forced tool choice in the system note", () => {
-    const any = renderClaudePrompt(
+    const any = claudeSystemPrompt(
       payload([{ role: "user", content: "hi" }], {
         tool_choice: { type: "any" },
       }),
     )
-    expect(textOf(any)).toContain("You must call at least one available tool")
+    expect(any.text).toContain("You must call at least one available tool")
 
-    const named = renderClaudePrompt(
+    const named = claudeSystemPrompt(
       payload([{ role: "user", content: "hi" }], {
         tool_choice: { type: "tool", name: "search" },
       }),
     )
-    expect(textOf(named)).toContain("You must call the search tool.")
+    expect(named.text).toBe("You must call the search tool.")
   })
 
   test("omits the system block when there is nothing to say", () => {
-    const blocks = renderClaudePrompt(
-      payload([{ role: "user", content: "hi" }]),
-    )
-    expect(textOf(blocks)).not.toContain("<external_system_instructions>")
+    const request = payload([{ role: "user", content: "hi" }])
+    expect(claudeSystemPrompt(request).text).toBe("")
+    expect(textOf(renderClaudePrompt(request))).toBe("hi")
   })
 
   test("renders tool calls and results in the text form", () => {
@@ -201,12 +234,12 @@ describe("renderClaudePrompt", () => {
     // The image splits the turn into two text blocks; the model sees them as
     // separate blocks with the image in between, which is what we want.
     expect(blocks.map((block) => block.type)).toEqual(["text", "image", "text"])
-    expect(blocks[0]).toEqual({ type: "text", text: "Human: before" })
+    expect(blocks[0]).toEqual({ type: "text", text: "before" })
     expect(blocks[1]).toEqual({
       type: "image",
       source: { type: "base64", media_type: "image/png", data: "AAA" },
     })
-    expect(blocks[2]).toEqual({ type: "text", text: "after\n\n" })
+    expect(blocks[2]).toEqual({ type: "text", text: "after" })
   })
 
   test("hoists an image inside a tool result", () => {
@@ -269,9 +302,8 @@ describe("renderClaudePrompt", () => {
 })
 
 /**
- * Prefix stability is what makes the cross-turn prompt cache work: the renderer
- * must be a pure sequential concatenation with no header/footer that depends on
- * the message count. See docs/todo-claude-cli-transport.md §6.1.
+ * Replayed history stays stable after the first reply. The unlabeled first
+ * turn is preserved by a live session, not by replaying a labeled transcript.
  */
 describe("renderClaudePrompt prefix stability", () => {
   const conversation: AnthropicMessagesPayload["messages"] = [
@@ -298,7 +330,7 @@ describe("renderClaudePrompt prefix stability", () => {
   ]
 
   test("each longer transcript starts with the shorter one", () => {
-    for (let n = 1; n < conversation.length; n += 1) {
+    for (let n = 2; n < conversation.length; n += 1) {
       const shorter = textOf(
         renderClaudePrompt(
           payload(conversation.slice(0, n), { system: "BE TERSE" }),
