@@ -7,8 +7,10 @@ import type { IPty } from "node-pty"
 import { Terminal } from "@xterm/headless"
 
 import {
+  bracketClaudePaste,
+  claudePasteGroups,
+  cleanClaudePaste,
   interactiveClaudeArgs,
-  pasteClaudeText,
 } from "~/services/claude/cli/tui-args"
 import { ClaudeTuiEvents, jsonObject } from "~/services/claude/cli/tui-events"
 import { JsonlTail } from "~/services/claude/cli/tui-tail"
@@ -111,6 +113,7 @@ class ClaudeTuiHelper {
         await this.poll()
         if (inputError && !this.cancelled) throw inputError
       } finally {
+        this.ended = true
         input.close()
         process.stdin.destroy()
         await readInput
@@ -463,14 +466,19 @@ class ClaudeTuiHelper {
     }
     const before = this.rows
     let image = 0
-    for (const piece of pieces) {
+    let words = ""
+    for (const [index, piece] of pieces.entries()) {
       if (piece.image) {
-        this.paste(piece.image)
+        await this.beginPaste()
+        this.terminal?.write(
+          bracketClaudePaste(cleanClaudePaste(piece.image, true)),
+        )
         image = await this.imageShown(image)
       } else {
-        const text = piece.text ?? ""
-        this.paste(text.trim() ? text : ".")
-        await this.textShown(text)
+        const text = cleanClaudePaste(piece.text ?? "", index === 0)
+        const typed = !text.trim() && pieces.length === 1 ? "." : text
+        words += typed
+        await this.typeText(typed)
       }
     }
     await Bun.sleep(150)
@@ -488,11 +496,23 @@ class ClaudeTuiHelper {
     throw new Error("Claude Code did not accept the interactive message")
   }
 
-  private paste(text: string): void {
+  private async beginPaste(): Promise<void> {
     // Retain cells the TUI reuses, but do not accept a prior paste's marker.
+    // xterm applies writes asynchronously; wait for the clear before reading updates.
+    await new Promise<void>((resolve) => this.updates.write("\x1b[2J", resolve))
     this.beforePaste = this.prompt()
-    this.updates.write("\x1b[2J")
-    this.terminal?.write(pasteClaudeText(text))
+  }
+
+  private async typeText(text: string): Promise<void> {
+    for (const { parts, collapsed } of claudePasteGroups(text)) {
+      for (const [index, part] of parts.entries()) {
+        if (this.ended)
+          throw new Error("Claude Code ended while accepting interactive text")
+        if (index === parts.length - 1) await this.beginPaste()
+        this.terminal?.write(bracketClaudePaste(part))
+      }
+      await this.textShown(parts.join(""), collapsed === true)
+    }
   }
 
   private async imageShown(after: number): Promise<number> {
@@ -511,17 +531,30 @@ class ClaudeTuiHelper {
     throw new Error("Claude Code did not accept the interactive image")
   }
 
-  private async textShown(text: string): Promise<void> {
-    const tail = text.trim().slice(-16).replace(/\s+/g, " ")
-    const deadline = Date.now() + 10_000
+  private async textShown(text: string, collapsed: boolean): Promise<void> {
+    const tail = Array.from(text.trim().split("\n").at(-1) ?? "")
+      .slice(-16)
+      .join("")
+      .replace(/\s+/g, " ")
+    const deadline =
+      Date.now()
+      + 10_000
+      + Math.floor(Buffer.byteLength(text) / (16 * 1024)) * 1000
+    const markers = (screen: string) =>
+      [...screen.matchAll(/\[Pasted text #(\d+)/g)].map((match) => match[1])
+    const previous = new Set(markers(this.plain()))
     while (!this.ended && Date.now() < deadline) {
       const plain = this.plain(this.updates).replace(/\s+/g, " ")
-      if (!tail || plain.includes(tail) || plain.includes("Pasted text")) return
       const prompt = this.prompt()
       if (
-        prompt !== this.beforePaste
-        && (prompt.endsWith(tail)
-          || /\[Pasted text #\d+ \+\d+ lines\]$/.test(prompt))
+        !tail
+        || plain.includes(tail)
+        || (prompt !== this.beforePaste && prompt.endsWith(tail))
+      )
+        return
+      if (
+        collapsed
+        && markers(prompt || plain).some((marker) => !previous.has(marker))
       )
         return
       await Bun.sleep(50)

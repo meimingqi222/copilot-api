@@ -86,6 +86,8 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
   )
   let buffer = ""
   let pasted = ""
+  let pastes: Array<string> = []
+  const decoder = new TextDecoder()
   let image = 0
   let images: Array<{ file: string; bytes: string }> = []
   let turn = 0
@@ -182,7 +184,23 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
   const send = async () => {
     const input = pasted
     pasted = ""
-    row({ type: "user", message: { content: input } })
+    const parts = pastes
+    pastes = []
+    row({
+      type: "user",
+      message: {
+        content:
+          process.env.FAKE_TUI_SCENARIO === "cut" ? input.slice(1)
+          : process.env.FAKE_TUI_SCENARIO === "wrapped" ?
+            `\n\n&lt;pasted_content id=&quot;01a2&quot;&gt;\n${input}\n&lt;/pasted_content id=&quot;01a2&quot;&gt;\n\n`
+          : images.length ?
+            [
+              { type: "text", text: input.replace(/\[Image #\d+\]/g, "") },
+              ...images.map(() => ({ type: "image" })),
+            ]
+          : input,
+      },
+    })
     turn++
     if (process.env.FAKE_TUI_SCENARIO === "hang") {
       fs.writeFileSync(process.env.FAKE_TUI_PID_FILE!, String(process.pid))
@@ -204,6 +222,7 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
         pid: process.pid,
         turn,
         input,
+        pastes: parts,
         args,
         oauth: process.env.CLAUDE_CODE_OAUTH_TOKEN,
         proxy: process.env.HTTPS_PROXY,
@@ -244,7 +263,7 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
       }
       return
     }
-    buffer += chunk.toString()
+    buffer += decoder.decode(chunk, { stream: true })
     for (;;) {
       const start = buffer.indexOf("\x1b[200~")
       if (start >= 0) {
@@ -282,13 +301,15 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
           if (process.env.FAKE_TUI_SCENARIO?.startsWith("images"))
             setTimeout(acceptImage, 250)
           else acceptImage()
-        } else pasted += part
+        } else {
+          pasted += part
+          pastes.push(part)
+          const echo = Array.from(pasted.trim().split("\n").at(-1) ?? "")
+            .slice(-40)
+            .join("")
+          process.stdout.write(`\x1b[35;1H\x1b[K${echo}`)
+        }
         buffer = buffer.slice(end + 6)
-        process.stdout.write(
-          process.env.FAKE_TUI_SCENARIO === "images-partial" ?
-            "\x1b[35;1H[Pasted text]"
-          : "[Pasted text]",
-        )
       } else if (buffer.includes("\r")) {
         buffer = buffer.slice(buffer.indexOf("\r") + 1)
         if (pasted) void send()
