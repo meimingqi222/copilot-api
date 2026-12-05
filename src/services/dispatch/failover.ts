@@ -198,7 +198,11 @@ export async function executeWithFailover<
   const tried = new Set<string>()
   let current: RequestAdmission = admission
 
-  const advanceToNextTarget = (): boolean => {
+  // Local saturation (our own concurrency or pacing caps) is momentary: serve
+  // this request elsewhere but keep the session bound to the account holding
+  // its prompt cache. Rebinding made concurrent conversations bounce between
+  // accounts and reread their whole history on each move.
+  const advanceToNextTarget = (keepAffinity = false): boolean => {
     const next = switchToNextRouteTarget(
       current.target,
       payload.model,
@@ -213,6 +217,7 @@ export async function executeWithFailover<
         groupRouting: current.group?.routing,
         groupId: current.group?.groupId,
         compact: current.compact,
+        commitAffinity: keepAffinity ? false : undefined,
       },
     )
     if (!next) return false
@@ -269,7 +274,7 @@ export async function executeWithFailover<
       if (!lease) {
         saturated.set(targetKey(current.target), current)
         tried.add(targetKey(current.target))
-        if (advanceToNextTarget()) continue
+        if (advanceToNextTarget(true)) continue
         const granted = await waitForAdmissionLease(
           [...saturated.values()],
           signal,
@@ -339,7 +344,7 @@ export async function executeWithFailover<
         logger.warn(
           `${logPrefix} pacing queue full for connection "${current.connection.name}", rotating to next target`,
         )
-        if (advanceToNextTarget()) continue
+        if (advanceToNextTarget(true)) continue
         throw localRateLimitError("Rate limiter queue is full")
       }
       if (signal?.aborted || isAbortError(error)) throw error
@@ -404,7 +409,7 @@ export async function executeWithFailover<
       }
 
       upstreamFailure = { error, admission: current, rest }
-      if (!advanceToNextTarget()) {
+      if (!advanceToNextTarget(error instanceof LocalConcurrencyLimitError)) {
         throw withRetryAdvice(error, current, rest, {
           model: requestedModel,
           endpoint: routeKind,

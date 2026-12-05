@@ -25,6 +25,14 @@ without upstream cooldown. Revalidate live connections/credentials after waiting
 preserve group overrides and keep leases through streaming completion. Busy-only
 candidate visits do not exclude them from later upstream-failure rotation.
 
+Local saturation (this gate, an adapter's own cap such as Windsurf's two
+requests per account, or a full pacing queue) moves only the request, not the
+session: failover selects another account without committing affinity, so the
+next turn returns to the account holding the conversation's prompt cache.
+Rebinding, as an upstream failure does, made concurrent agents bounce between
+accounts and reread their whole history after each move (observed: Neon turns
+dropping from about 95% to 20-80% cache reads). Upstream failures still rebind.
+
 ## Alternatives considered
 
 Unlimited waiting hides overload and retains arbitrary request bodies. Immediate
@@ -45,5 +53,6 @@ Queue fairness, bounds, cancellation races, timeout, persistence and a 100-reque
 burst are covered in `tests/dispatch-concurrency-queue.test.ts`. HTTP stream
 lifetime/cancellation and WS resume are covered in
 `tests/dispatch-credential-lease.test.ts` and
-`tests/responses-ws-concurrency.test.ts`. Settings submission/default reset are
+`tests/responses-ws-concurrency.test.ts`. The kept binding is
+`tests/dispatch-credential-lease.test.ts::a local concurrency refusal serves elsewhere but keeps the session on its cached account`. Settings submission/default reset are
 covered in `tests/system-config-view.test.ts`.

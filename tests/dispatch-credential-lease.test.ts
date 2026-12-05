@@ -39,6 +39,8 @@ import {
   type CredentialLease,
 } from "~/services/dispatch/concurrency"
 import { executeWithFailover } from "~/services/dispatch/failover"
+import { clearSessionAffinityForTest } from "~/lib/routing/session-affinity"
+import { state } from "~/lib/state"
 
 import { setTestConnections } from "./helpers/set-connections"
 
@@ -463,6 +465,50 @@ describe("per-credential lease across a streaming turn", () => {
     expect(connection?.credentials[0]?.cooldownUntil).toBeUndefined()
 
     for (const lease of held) lease.release()
+  })
+
+  test("a local concurrency refusal serves elsewhere but keeps the session on its cached account", async () => {
+    const saved = { ...state.routing }
+    state.routing.sessionAffinity = true
+    state.routing.affinity = "session"
+    try {
+      // One tier, so a binding to either account is honoured.
+      await setupConnection("conn")
+      await setupConnection("acc")
+      const targets = () =>
+        buildRouteTargets({ publicModelId: "model-x", endpoint: "chat" })
+      const bound = selectRouteTarget(targets(), { sessionId: "conv-1" })
+      if (!bound) throw new Error("no route target")
+      const connection = getProviderConnection(bound.connectionId)
+      if (!connection) throw new Error("no connection")
+
+      const result = await executeWithFailover({
+        payload: { model: "model-x" },
+        admission: {
+          target: bound,
+          connection,
+          credential: connection.credentials[0],
+          initiator: "user",
+          sessionId: "conv-1",
+        },
+        routeKind: "chat",
+        execute: (_adapter, target) => {
+          // An adapter's own per-account cap (Windsurf's) rejects inside execute.
+          if (target.connectionId === bound.connectionId)
+            throw new CredentialConcurrencyLimitError(bound.connectionId)
+          return Promise.resolve(target.connectionId)
+        },
+      })
+
+      expect(result).not.toBe(bound.connectionId)
+      for (let i = 0; i < 3; i += 1)
+        expect(
+          selectRouteTarget(targets(), { sessionId: "conv-1" })?.connectionId,
+        ).toBe(bound.connectionId)
+    } finally {
+      Object.assign(state.routing, saved)
+      clearSessionAffinityForTest()
+    }
   })
 })
 

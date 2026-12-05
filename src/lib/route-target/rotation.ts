@@ -49,6 +49,8 @@ export function switchToNextRouteTarget(
     groupRouting?: GroupRoutingMode
     groupId?: string
     compact?: boolean
+    /** false: serve this request elsewhere but keep the session's binding. */
+    commitAffinity?: boolean
   },
 ): RouteTarget | null {
   const sessionOptions = {
@@ -56,6 +58,7 @@ export function switchToNextRouteTarget(
     fallbackSessionId: session?.fallbackSessionId,
     turnKey: session?.turnKey,
     rebindAffinity: true,
+    commitAffinity: session?.commitAffinity,
     affinityMode: session?.affinityMode,
   }
   if (session?.groupMembers && session.groupMembers.length > 0) {
