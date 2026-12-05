@@ -11,10 +11,12 @@ import fs from "node:fs"
   const file = process.env.COPILOT_API_CLAUDE_TAP
   if (!file) return
   const effortFile = process.env.COPILOT_API_CLAUDE_EFFORT
+  const guardFile = process.env.COPILOT_API_CLAUDE_GUARD
   // none of it is handed on to what Claude Code runs, nor says it is here
   delete process.env.COPILOT_API_CLAUDE_TAP
   delete process.env.COPILOT_API_CLAUDE_PRELOAD
   delete process.env.COPILOT_API_CLAUDE_EFFORT
+  delete process.env.COPILOT_API_CLAUDE_GUARD
   const ours = /(^|\s)--preload(=|\s+)\S*\.copilot-tui-\S*/
   const opts = (process.env.BUN_OPTIONS || "").replace(ours, "").trim()
   if (opts) process.env.BUN_OPTIONS = opts
@@ -42,6 +44,7 @@ import fs from "node:fs"
     put({ tap: "none" })
     return
   }
+  const guard = guardFile && JSON.parse(fs.readFileSync(guardFile, "utf8"))
   let streams = 0
   // read tells each event of stream s, then its end: cut when it broke
   // off, as a dropped connection or Claude Code's own Esc ends it
@@ -87,28 +90,39 @@ import fs from "node:fs"
       const headers = new Headers(
         (init && init.headers) || (input && input.headers) || undefined,
       )
+      const messages = /\/v1\/messages(\?|$)/.test(url)
       const main =
-        headers.get("x-claude-code-request-class") === "main"
-        && /\/v1\/messages(\?|$)/.test(url)
-      if (main && effortFile) {
-        const { effort } = JSON.parse(fs.readFileSync(effortFile, "utf8"))
-        if (typeof effort === "string" && effort) {
-          const body =
-            typeof init?.body === "string" ? init.body
-            : input instanceof Request && !init?.body ?
-              await input.clone().text()
-            : undefined
-          if (body === undefined)
-            throw new Error("Interactive effort requires a JSON request body")
-          const payload = JSON.parse(body)
+        messages && headers.get("x-claude-code-request-class") === "main"
+      const effort =
+        main && effortFile ?
+          JSON.parse(fs.readFileSync(effortFile, "utf8")).effort
+        : undefined
+      if ((messages && guard) || effort) {
+        const body =
+          typeof init?.body === "string" ? init.body
+          : input instanceof Request && !init?.body ? await input.clone().text()
+          : undefined
+        if (body === undefined)
+          throw new Error(
+            "Interactive safeguards or effort require a JSON request body",
+          )
+        const payload = JSON.parse(body)
+        const restore = guard && (main || Object.hasOwn(payload, "safeguards"))
+        if (restore || effort) {
           init = {
             ...init,
             body: JSON.stringify({
               ...payload,
-              output_config: { ...payload.output_config, effort },
+              ...(restore ? { safeguards: guard.safeguards } : {}),
+              ...(effort ?
+                { output_config: { ...payload.output_config, effort } }
+              : {}),
             }),
           }
         }
+        if (restore) fs.writeFileSync(guardFile + ".live", "", { mode: 0o600 })
+      }
+      if (main && effortFile) {
         fs.writeFileSync(effortFile + ".live", "", { mode: 0o600 })
       }
       const res = await super.fetch(input, init)

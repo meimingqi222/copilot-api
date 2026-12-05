@@ -12,7 +12,29 @@ Keep stdin open and reuse an idle process only when credential identity, token, 
 
 Enable only the built-in WebSearch tool when declared and tool choice permits it. Fold CLI-owned tool rounds into one API message, remap content indices, report search queries/results as server-tool blocks and retain accumulated usage. Use manual permission mode with stdio control messages to enforce caller domain restrictions and max_uses. Replace model-supplied filters and deduplicate permission replies by request ID. Reject malformed constraints before spawning.
 
-Pass output_config.format.schema using --json-schema. Hide intermediate prose and StructuredOutput calls; emit only validated structured_output from the final result. A missing or failed result yields an error. Carry JSON schemas through the existing Messages/Chat IR codec rather than adding a provider-specific translator. Disable transcript persistence with --no-session-persistence.
+Pass output_config.format.schema using --json-schema up to 16 KiB encoded;
+above that it goes in the acknowledged SDK `initialize` request. Oversized
+Print safeguards go in an acknowledged `apply_flag_settings` after initialize.
+Do not send the first user message ahead of these acknowledgments. Hide
+intermediate prose and StructuredOutput calls; emit only validated
+structured_output from the final result. A missing or failed result yields an
+error. Carry JSON schemas through the existing Messages/Chat IR codec rather
+than adding a provider-specific translator. Disable transcript persistence
+with --no-session-persistence when there is no authenticated caller identity.
+
+The caller's instructions, leading environment context and forced tool choice
+belong to a system prompt file, not the user's utterance. Matching both the
+Claude Code User-Agent and the complete main-prompt signature permits replacing
+the default prompt instead of duplicating it; otherwise append. The session
+owner hashes the effective instructions and append/replace choice, not the
+changing caller billing attestation. A new first turn and live continuation are
+sent without transcript labels; a full replay with replies keeps those labels.
+
+For a failed turn, the final result may omit the authentication kind and the
+synthetic assistant envelope may be the only place it appears. Carry that
+diagnostic through the result and surface permanent sign-in failures as 401,
+not a retryable generic bridge error. Temporary notices and a plain typed 403
+are not evidence that the connection's login is gone.
 
 ## Alternatives considered
 

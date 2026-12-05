@@ -13,6 +13,8 @@
  *    里的凭证 —— refresh token 的唯一持有者仍然是 copilot-api 的刷新链路。
  */
 
+import { CLAUDE_START_VALUE_MAX } from "~/services/claude/cli/args"
+
 /** 必须从子进程环境里剔除的变量。 */
 const BLOCKED_ENV_KEYS: ReadonlyArray<string> = [
   "ANTHROPIC_BASE_URL",
@@ -29,6 +31,7 @@ const BLOCKED_ENV_KEYS: ReadonlyArray<string> = [
   "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_SECURESTORAGE_CONFIG_DIR",
   "CLAUDE_CODE_EXTRA_BODY",
+  "COPILOT_API_CLAUDE_GUARD",
   "DISABLE_PROMPT_CACHING",
   "DISABLE_PROMPT_CACHING_HAIKU",
   "DISABLE_PROMPT_CACHING_SONNET",
@@ -100,4 +103,44 @@ export function cleanClaudeEnv(
     out[key] = value
   }
   return out
+}
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  if (value && typeof value === "object" && !Array.isArray(value))
+    return value as Record<string, unknown>
+  return undefined
+}
+
+/** Bound the interactive startup stand-in; the tap restores the full context. */
+export function startClaudeSafeguards(
+  safeguards: Array<Record<string, unknown>>,
+): string {
+  const kept = structuredClone(safeguards)
+  for (const entry of kept) {
+    const context =
+      object(entry?.classifier_context)
+      ?? object(object(entry?.dangerous_tool_use)?.classifier_context)
+    if (!context) continue
+    for (const key of [
+      "prior_turn_context",
+      "system_reminders",
+      "artifacts",
+      "text_provenance",
+      "shed",
+    ])
+      delete context[key]
+    const navigation = object(context.chrome_navigation)
+    if (navigation) delete navigation.tabs
+    const git = object(context.git_state)
+    if (git) {
+      for (const key of Object.keys(git)) {
+        if (!["cwd", "root", "branch", "default_branch"].includes(key))
+          delete git[key]
+      }
+    }
+  }
+  const body = JSON.stringify({ safeguards: kept })
+  return Buffer.byteLength(body) <= CLAUDE_START_VALUE_MAX ?
+      body
+    : '{"safeguards":[]}'
 }

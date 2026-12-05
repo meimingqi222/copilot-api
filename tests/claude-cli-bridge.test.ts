@@ -593,3 +593,41 @@ describe("claude cli bridge failures", () => {
     }
   })
 })
+
+test("Print acknowledges oversized JSON schema and safeguards before sending the user turn", async () => {
+  process.env.FAKE_CLAUDE_SCENARIO = "startup-values"
+  const schema = {
+    type: "object",
+    description: "界".repeat(6500),
+    properties: { nested: { type: "string" } },
+  }
+  const safeguards = [
+    {
+      classifier_context: {
+        artifacts: ["界".repeat(6100)],
+        purpose: "fixture",
+      },
+    },
+  ]
+  const reply = await collectClaudeCliMessages(context, {
+    ...userPayload("hi", false),
+    output_config: {
+      format: {
+        type: "json_schema",
+        schema: { ...schema, $schema: "unused dialect" },
+      },
+    },
+    safeguards,
+  })
+  expect(reply.content).toEqual([
+    {
+      type: "text",
+      text: JSON.stringify({
+        schema,
+        extraBody: { safeguards },
+        startupHadSchema: false,
+        startupHadBody: false,
+      }),
+    },
+  ])
+}, 20_000)

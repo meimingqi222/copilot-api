@@ -36,8 +36,20 @@ export class ClaudeCliControls {
     signal?: AbortSignal,
     timeoutMs = 5000,
   ): Promise<void> {
+    return this.request(
+      { subtype: "apply_flag_settings", settings: { effortLevel: effort } },
+      signal,
+      timeoutMs,
+    )
+  }
+
+  request(
+    request: Record<string, unknown> & { subtype: string },
+    signal?: AbortSignal,
+    timeoutMs = 10_000,
+  ): Promise<void> {
     signal?.throwIfAborted()
-    const id = `effort-${randomUUID()}`
+    const id = randomUUID()
     return new Promise((resolve, reject) => {
       const finish = (error?: Error) => {
         clearTimeout(timer)
@@ -56,7 +68,7 @@ export class ClaudeCliControls {
         () =>
           finish(
             new ClaudeCliError(
-              "Claude CLI did not acknowledge the effort update",
+              `Claude CLI did not acknowledge ${request.subtype}`,
             ),
           ),
         timeoutMs,
@@ -68,10 +80,7 @@ export class ClaudeCliControls {
         this.write({
           type: "control_request",
           request_id: id,
-          request: {
-            subtype: "apply_flag_settings",
-            settings: { effortLevel: effort },
-          },
+          request,
         })
       } catch (error) {
         finish(error instanceof Error ? error : new Error(String(error)))
@@ -91,7 +100,7 @@ export class ClaudeCliControls {
           new ClaudeCliError(
             typeof response.error === "string" ?
               response.error
-            : "Claude CLI rejected the effort update",
+            : "Claude CLI rejected a control request",
           ),
         )
       return true

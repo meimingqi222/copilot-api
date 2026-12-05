@@ -11,6 +11,7 @@ import {
 } from "~/services/claude/cli/bridge"
 import { setClaudeCliTestHooks } from "~/services/claude/cli/binary"
 import { claudeCliArgs } from "~/services/claude/cli/args"
+import { startClaudeSafeguards } from "~/services/claude/cli/env"
 import { selectClaudeCliMode } from "~/services/claude/cli/mode"
 import { ClaudeCliUnavailableError } from "~/services/claude/cli/errors"
 import {
@@ -480,6 +481,37 @@ test("interactive safeguards reach the child and changed safety context starts a
   expect(second.extraBody).toEqual({ safeguards: [] })
 }, 30_000)
 
+test("an oversized interactive safeguard gets only a bounded startup stand-in", () => {
+  const large = "界".repeat(6500)
+  const safeguards = [
+    {
+      classifier_context: {
+        mode: "fixture",
+        artifacts: [large],
+        chrome_navigation: { tabs: [large], state: "open" },
+        git_state: { branch: "example", status: large },
+      },
+    },
+  ]
+  expect(JSON.parse(startClaudeSafeguards(safeguards))).toEqual({
+    safeguards: [
+      {
+        classifier_context: {
+          mode: "fixture",
+          chrome_navigation: { state: "open" },
+          git_state: { branch: "example" },
+        },
+      },
+    ],
+  })
+  expect(safeguards[0].classifier_context.artifacts).toEqual([large])
+  expect(
+    JSON.parse(
+      startClaudeSafeguards([{ classifier_context: { rules: large } }]),
+    ),
+  ).toEqual({ safeguards: [] })
+})
+
 test("transcript fallback preserves separate signed thinking rows and suppresses late tapped duplicates", async () => {
   const lines: Array<string> = []
   const events = new ClaudeTuiEvents((value) =>
@@ -858,6 +890,42 @@ test("tap tees only main SSE and leaves the actual request and response bytes in
     input: "https://example.com/v1/messages",
     init: original,
   })
+  const guard = {
+    safeguards: [{ classifier_context: { artifacts: ["界".repeat(6500)] } }],
+  }
+  env.COPILOT_API_CLAUDE_TAP = "tap.jsonl"
+  env.COPILOT_API_CLAUDE_GUARD = "guard.json"
+  sandbox.Bun.FetchSession = FetchSession
+  sandbox.fs.readFileSync = () => JSON.stringify(guard)
+  const touched: Array<string> = []
+  sandbox.fs = {
+    ...sandbox.fs,
+    writeFileSync: (...paths: string[]) => {
+      touched.push(paths[0])
+    },
+  }
+  runInNewContext(source, sandbox)
+  const guarded = new sandbox.Bun.FetchSession()
+  for (const requestInit of [original, backgroundInit]) {
+    await new Response(
+      (
+        await guarded.fetch("https://example.com/v1/messages", requestInit)
+      ).body,
+    ).text()
+    expect(
+      JSON.parse((calls.at(-1) as { init: RequestInit }).init.body as string),
+    ).toEqual({
+      output_config: { effort: "medium", format: { type: "json_schema" } },
+      ...guard,
+    })
+  }
+  const unrelated = { ...backgroundInit, body: '{"model":"other"}' }
+  await new Response(
+    (await guarded.fetch("https://example.com/v1/messages", unrelated)).body,
+  ).text()
+  expect(calls.at(-1)).toMatchObject({ init: unrelated })
+  expect(touched).toEqual(["guard.json.live", "guard.json.live"])
+  expect(env.COPILOT_API_CLAUDE_GUARD).toBeUndefined()
 })
 
 loopbackTest(

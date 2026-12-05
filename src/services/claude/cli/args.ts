@@ -13,6 +13,8 @@
  * - 搜索通过 stdio 权限协议执行调用方限制；其他请求跳过权限交互。
  */
 
+export const CLAUDE_START_VALUE_MAX = 16_384
+
 interface ClaudeCliArgsOptions {
   /** 上游模型 id（已规范化）。 */
   model: string
@@ -21,7 +23,7 @@ interface ClaudeCliArgsOptions {
   /** 推理强度；空值表示不传。 */
   effort?: string
   webSearch?: boolean
-  jsonSchema?: Record<string, unknown>
+  jsonSchema?: string
 }
 
 export function claudeCliArgs(options: ClaudeCliArgsOptions): Array<string> {
@@ -56,11 +58,19 @@ export function claudeCliArgs(options: ClaudeCliArgsOptions): Array<string> {
   if (effort) {
     args.push("--effort", effort, "--thinking-display", "summarized")
   }
-  if (options.jsonSchema) {
-    // Claude Code exits on a root "$schema" it cannot resolve (zod emits the
-    // draft 2020-12 URI); the dialect adds nothing to validation here.
-    const { $schema: _dialect, ...schema } = options.jsonSchema
-    args.push("--json-schema", JSON.stringify(schema))
-  }
+  if (options.jsonSchema) args.push("--json-schema", options.jsonSchema)
   return args
+}
+
+export function claudeJsonSchema(value?: Record<string, unknown>): {
+  arg?: string
+  initialize?: Record<string, unknown>
+} {
+  if (!value) return {}
+  // Claude Code exits on a root "$schema" it cannot resolve, such as Zod's draft 2020-12 URI.
+  const { $schema: _dialect, ...schema } = value
+  const json = JSON.stringify(schema)
+  return Buffer.byteLength(json) <= CLAUDE_START_VALUE_MAX ?
+      { arg: json }
+    : { initialize: schema }
 }

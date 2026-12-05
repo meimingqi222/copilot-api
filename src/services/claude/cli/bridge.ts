@@ -33,7 +33,11 @@ import type {
   AnthropicStreamEventData,
 } from "~/services/protocols/anthropic/types"
 
-import { claudeCliArgs } from "~/services/claude/cli/args"
+import {
+  CLAUDE_START_VALUE_MAX,
+  claudeCliArgs,
+  claudeJsonSchema,
+} from "~/services/claude/cli/args"
 import {
   configuredClaudeCliMode,
   selectClaudeCliMode,
@@ -44,7 +48,10 @@ import {
   claudeLaunchCommand,
   findClaudeBinary,
 } from "~/services/claude/cli/binary"
-import { cleanClaudeEnv } from "~/services/claude/cli/env"
+import {
+  cleanClaudeEnv,
+  startClaudeSafeguards,
+} from "~/services/claude/cli/env"
 import {
   ClaudeCliConcurrencyLimitError,
   ClaudeCliError,
@@ -570,6 +577,28 @@ export class ClaudeCliRun implements BridgeRun {
     }
   }
 
+  async initialize(
+    schema: Record<string, unknown> | undefined,
+    extraBody: string | undefined,
+    signal?: AbortSignal,
+    resume = false,
+  ): Promise<void> {
+    if (!schema && !extraBody && !resume) return
+    await this.controls.request(
+      { subtype: "initialize", jsonSchema: schema },
+      signal,
+      resume ? 55_000 : undefined,
+    )
+    if (extraBody)
+      await this.controls.request(
+        {
+          subtype: "apply_flag_settings",
+          settings: { env: { CLAUDE_CODE_EXTRA_BODY: extraBody } },
+        },
+        signal,
+      )
+  }
+
   async configure(
     payload: AnthropicMessagesPayload,
     signal?: AbortSignal,
@@ -1013,12 +1042,13 @@ async function spawnRun(
     )
 
     context.signal?.throwIfAborted()
+    const schema = claudeJsonSchema(payload.output_config?.format?.schema)
     const args = claudeCliArgs({
       model: context.model,
       mcpConfigPath,
       effort: claudeEffort(payload),
       webSearch: !!claudeSearchDeclaration(payload),
-      jsonSchema: payload.output_config?.format?.schema,
+      jsonSchema: schema.arg,
     })
     const system = claudeSystemPrompt(payload, context.userAgent)
     if (system.text) {
@@ -1030,6 +1060,22 @@ async function spawnRun(
       )
     }
     const mode = selectClaudeCliMode(context.connection, payload)
+    let extraBody =
+      payload.safeguards === undefined ?
+        undefined
+      : JSON.stringify({ safeguards: payload.safeguards })
+    let guardPath: string | undefined
+    let printExtraBody: string | undefined
+    if (extraBody && Buffer.byteLength(extraBody) > CLAUDE_START_VALUE_MAX) {
+      if (mode.mode === "interactive") {
+        guardPath = path.join(tmpDir, "guard.json")
+        await fs.writeFile(guardPath, extraBody, { mode: 0o600 })
+        extraBody = startClaudeSafeguards(payload.safeguards!)
+      } else {
+        printExtraBody = extraBody
+        extraBody = undefined
+      }
+    }
     let command = [...claudeLaunchCommand(binary), ...args]
     if (mode.mode === "interactive") {
       const configPath = path.join(tmpDir, "tui.json")
@@ -1059,10 +1105,8 @@ async function spawnRun(
         // 而不是用户的 ~/.claude。已实测确认不影响 token 认证。
         overrides: {
           CLAUDE_CONFIG_DIR: configDir,
-          CLAUDE_CODE_EXTRA_BODY:
-            payload.safeguards === undefined ?
-              undefined
-            : JSON.stringify({ safeguards: payload.safeguards }),
+          CLAUDE_CODE_EXTRA_BODY: extraBody,
+          COPILOT_API_CLAUDE_GUARD: guardPath,
         },
       }),
       stdin: "pipe",
@@ -1071,17 +1115,24 @@ async function spawnRun(
     })
 
     const run = new ClaudeCliRun({ token, context, proc, tmpDir, payload })
-    runRegistry.register(run)
+    ownedByRun = true
     run.startPump(context.model)
 
     try {
-      run.send(payload)
+      await run.initialize(
+        schema.initialize,
+        printExtraBody,
+        context.signal,
+        !!cold,
+      )
+      run.send(payload, cold?.messages)
+      // Until initialization completes, the startup reservation already counts this process.
+      runRegistry.register(run)
     } catch (error) {
       run.abort()
       throw error
     }
 
-    ownedByRun = true
     return run
   } finally {
     if (!ownedByRun) await fs.rm(tmpDir, { recursive: true, force: true })

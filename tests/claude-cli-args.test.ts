@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { claudeCliArgs } from "~/services/claude/cli/args"
+import { claudeCliArgs, claudeJsonSchema } from "~/services/claude/cli/args"
 
 describe("claudeCliArgs", () => {
   test("builds the headless stream-json invocation", () => {
@@ -82,11 +82,11 @@ describe("Claude effort arguments", () => {
     const args = claudeCliArgs({
       model: "m",
       mcpConfigPath: "/tmp/m.json",
-      jsonSchema: {
+      jsonSchema: claudeJsonSchema({
         $schema: "https://json-schema.org/draft/2020-12/schema",
         type: "object",
         properties: { nested: { $schema: "kept", type: "string" } },
-      },
+      }).arg,
     })
     expect(JSON.parse(args[args.indexOf("--json-schema") + 1])).toEqual({
       type: "object",

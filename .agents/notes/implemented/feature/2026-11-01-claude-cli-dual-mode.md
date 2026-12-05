@@ -34,8 +34,20 @@ domain and max-use constraints cannot disappear. Missing PTY support or failed
 interactive startup is a local unavailable error, without credential cooldown,
 except a confirmed sign-in failure, which is an account 401.
 Print remains an explicit account choice and is still the default.
-Claude-native safeguards are passed through the isolated `CLAUDE_CODE_EXTRA_BODY`;
-the complete payload session key forces a fresh run when that context changes.
+Claude-native safeguards are passed through the isolated `CLAUDE_CODE_EXTRA_BODY`
+when they fit. Oversized context gets a bounded startup stand-in, restored in
+outgoing requests by the tap from the private guard file. Do not submit the CLI
+turn if the tap did not load: the stand-in is not equivalent to the complete
+context. The full payload session key still forces a fresh run when it changes.
+
+Short bracketed pastes keep the user's text out of Claude Code's pasted-content
+classifier, without sending raw terminal keys. Bound UTF-16 units, bytes and
+line breaks; preserve Unicode joins and cut after image-extension dots so title
+text does not become a local file attachment. On oversized turns, type the head
+and tail and let Claude Code mark only the middle as pasted. Typed text must
+appear as text; only an intentionally collapsed paste may acknowledge with a
+new paste marker. Wait for the fresh-screen clear to apply before checking for a
+marker, so the previous image cannot acknowledge the current paste.
 
 `src/services/claude/cli/tui-images.ts` accepts inline and public URL images,
 validates actual image bytes, pins checked DNS addresses at the socket and

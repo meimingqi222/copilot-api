@@ -468,7 +468,7 @@ describe("Claude CLI native capabilities", () => {
       model: context.model,
       mcpConfigPath: "config.json",
       webSearch: true,
-      jsonSchema: { type: "object" },
+      jsonSchema: '{"type":"object"}',
     })
     expect(args[args.indexOf("--tools") + 1]).toBe("WebSearch")
     expect(JSON.parse(args[args.indexOf("--json-schema") + 1])).toEqual({

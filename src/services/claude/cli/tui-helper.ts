@@ -89,6 +89,13 @@ class ClaudeTuiHelper {
       try {
         await this.start()
         await this.ready()
+        if (
+          process.env.COPILOT_API_CLAUDE_GUARD
+          && !(await Bun.file(this.tapFile).text()).startsWith('{"tap":"on"}\n')
+        )
+          throw new Error(
+            "The interactive safeguards tap is unavailable; refusing to send reduced safeguards",
+          )
       } catch (error) {
         throw new ClaudeTuiStartupError(String(error))
       }
