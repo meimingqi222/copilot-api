@@ -107,6 +107,15 @@ export interface OAuthProviderStrategy {
   readonly flowType: OAuthFlowType
   /** Start the OAuth flow (generate auth URL or device code) */
   start(input: OAuthStartInput): Promise<OAuthStartResult>
+  /**
+   * Multi-hop sign-in (Amazon Quick): a pasted intermediate address moves
+   * the flow to its next authorization URL instead of finishing it.
+   * Returns undefined when the input is the final callback.
+   */
+  advance?(input: {
+    flow: OAuthPendingFlow
+    callback: string
+  }): Promise<{ authUrl: string; deviceCode?: string } | undefined>
   /** Return a detached connection; the host registers and persists it. */
   exchange(input: OAuthExchangeInput): Promise<ProviderConnection>
 }

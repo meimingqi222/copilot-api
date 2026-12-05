@@ -1085,6 +1085,14 @@ function accountsView() {
           await this.finishOAuthAccount(res)
           return
         }
+        // Multi-hop sign-in: open the next page, keep waiting.
+        if (res.status === "pending" && res.authUrl) {
+          this.oauthFlowData = { ...this.oauthFlowData, authUrl: res.authUrl }
+          this.oauthCallbackInput = ""
+          globalThis.open(res.authUrl, "_blank", "noopener,noreferrer")
+          this.showToast(I18n.t("accounts.oauth.nextStepOpened"), "info")
+          return
+        }
         throw new Error(res.error || "OAuth completion failed")
       } catch (error) {
         const message =

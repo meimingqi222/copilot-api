@@ -879,6 +879,8 @@ const i18n = {
         "http://127.0.0.1:14556/oauth/callback?code=...&state=...",
       "accounts.oauth.meooCallbackHint":
         "请粘贴完整回调地址，单独复制授权码会丢失 state。",
+      "accounts.oauth.nextStepOpened":
+        "已打开下一步授权页，完成后粘贴新的地址。",
       "accounts.provider.astudio.cookie": "AStudio 网页 Cookie（可选）",
       "accounts.provider.astudio.remoteHint":
         "在自己的浏览器登录 agent.xfyun.cn，从开发者工具 → 网络中复制该网站请求的 Cookie 请求头；需要 account_id 和 token 或 ssoSessionId。也可只填 modelBearerToken 用于推理。远程部署时无需勾选桌面导入。",
@@ -3165,6 +3167,8 @@ const i18n = {
         "http://127.0.0.1:14556/oauth/callback?code=...&state=...",
       "accounts.oauth.meooCallbackHint":
         "Paste the full callback URL; the authorization code alone does not carry the state.",
+      "accounts.oauth.nextStepOpened":
+        "Opened the next authorization page; paste the new address when it finishes.",
       "accounts.provider.astudio.cookie": "AStudio web Cookie (optional)",
       "accounts.provider.astudio.remoteHint":
         "Sign in at agent.xfyun.cn in your own browser. In Developer Tools → Network, copy that site's Cookie request header with account_id and either token or ssoSessionId. For inference only, paste modelBearerToken instead. Leave desktop import unchecked on a remote server.",

@@ -482,6 +482,34 @@ oauthApiRoutes.post("/:provider/complete", async (c) => {
     return c.json({ error: "flowId and code (or callback) are required." }, 400)
   }
 
+  // Multi-hop sign-in: an intermediate address yields the next page to open.
+  const multiHop = getOAuthStrategy(provider)
+  const pendingFlow = getOAuthFlow(flowId)
+  if (
+    multiHop?.advance
+    && pendingFlow?.provider === provider
+    && pendingFlow.status === "pending"
+  ) {
+    try {
+      const next = await multiHop.advance({
+        flow: pendingFlow,
+        callback: callbackInput,
+      })
+      if (next) {
+        updateOAuthFlow(flowId, {
+          authUrl: next.authUrl,
+          ...(next.deviceCode && { deviceCode: next.deviceCode }),
+        })
+        return c.json({ status: "pending", authUrl: next.authUrl })
+      }
+    } catch (error: unknown) {
+      return c.json(
+        { error: error instanceof Error ? error.message : String(error) },
+        400,
+      )
+    }
+  }
+
   // 回调参数不一定是标准 code/state：先按该 provider 的回调配置解析
   // （Trae CN 的 userJwt/userInfo + combineIntoCode），再回退通用解析。
   const callbackConfig = getBuiltinProviderModule(provider)?.callback
