@@ -31,7 +31,8 @@ an interactive account never falls back to print, including before user input.
 Native search, JSON Schema and text exceeding 400 KB are rejected before run
 checkout or startup. Search retains its existing Print permission protocol so
 domain and max-use constraints cannot disappear. Missing PTY support or failed
-interactive startup is a local unavailable error, without credential cooldown.
+interactive startup is a local unavailable error, without credential cooldown,
+except a confirmed sign-in failure, which is an account 401.
 Print remains an explicit account choice and is still the default.
 Claude-native safeguards are passed through the isolated `CLAUDE_CODE_EXTRA_BODY`;
 the complete payload session key forces a fresh run when that context changes.

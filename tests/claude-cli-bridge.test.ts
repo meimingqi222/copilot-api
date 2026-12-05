@@ -480,6 +480,36 @@ describe("claude cli run lifecycle", () => {
 // ── failure paths ───────────────────────────────────────────────────────────
 
 describe("claude cli bridge failures", () => {
+  test.each([
+    ["auth-expired", 401],
+    ["auth-kind", 401],
+    ["auth-temporary", 502],
+    ["auth-forbidden", 502],
+  ])(
+    "classifies Claude Code's %s failure before streaming as %d",
+    async (scenario, status) => {
+      process.env.FAKE_CLAUDE_SCENARIO = scenario
+      const error = await streamClaudeCliMessages(
+        context,
+        userPayload("hi"),
+      ).catch((cause: unknown) => cause)
+      expect(error).toBeInstanceOf(HTTPError)
+      const response = (error as HTTPError).response
+      expect(response.status).toBe(status)
+      const body = (await response.json()) as {
+        error: { type: string; message: string }
+      }
+      expect(body.error.type).toBe(
+        status === 401 ? "authentication_error" : "api_error",
+      )
+      expect(
+        body.error.message.includes("Sign in to this Claude account again"),
+      ).toBe(status === 401)
+      expect(runRegistry.size).toBe(0)
+    },
+    15_000,
+  )
+
   test("turns a quota error before the first token into a retryable 429", async () => {
     process.env.FAKE_CLAUDE_SCENARIO = "error"
     await expect(

@@ -200,6 +200,18 @@ test("the first interactive prompt waits for the MCP tool list", async () => {
   expect(JSON.parse(text(reply))).toMatchObject({ toolsListed: true })
 })
 
+test("an interactive authentication failure from the transcript becomes a 401", async () => {
+  process.env.FAKE_TUI_SCENARIO = "auth"
+  await expect(
+    collectClaudeCliMessages(context, payload()),
+  ).rejects.toMatchObject({
+    response: { status: 401 },
+    message:
+      "Account sign-in refused · Sign in to this Claude account again in copilot-api",
+  })
+  expect(runRegistry.size).toBe(0)
+})
+
 test.each([false, true])(
   "a successful interactive response updates the credential allowance (stream=%s)",
   async (stream) => {

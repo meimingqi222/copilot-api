@@ -23,6 +23,8 @@
 
 import fs from "node:fs"
 import { createInterface } from "node:readline"
+import { randomUUID } from "node:crypto"
+import path from "node:path"
 
 const scenario = process.env.FAKE_CLAUDE_SCENARIO ?? "text"
 const toolUseId = process.env.FAKE_CLAUDE_TOOL_ID ?? "toolu_fake_1"
@@ -144,93 +146,213 @@ const ERROR_RESULTS: Record<string, { subtype: string; result: string }> = {
   "too-long": { subtype: "success", result: "Prompt is too long" },
 }
 
-async function main(): Promise<number> {
-  if (scenario === "search-permission") {
-    const input = createInterface({ input: process.stdin })
-    const permissions: Array<unknown> = []
-    let second = false
-    for await (const line of input) {
-      const envelope = JSON.parse(line)
-      if (envelope.type === "user") {
-        const request = {
-          type: "control_request",
-          request_id: "native-search-1",
-          request: {
-            subtype: "can_use_tool",
-            tool_name: "WebSearch",
-            input: { query: "test", blocked_domains: ["caller.example"] },
-          },
-        }
-        emit(request)
-        emit(request)
+function systemPrompt(
+  args: Array<string>,
+): { flag: string; text: string } | undefined {
+  const flag = args.find(
+    (value) =>
+      value === "--append-system-prompt-file"
+      || value === "--system-prompt-file",
+  )
+  if (flag)
+    return { flag, text: fs.readFileSync(args[args.indexOf(flag) + 1], "utf8") }
+  return undefined
+}
+
+async function nativeSearchPermissions(): Promise<number> {
+  const input = createInterface({ input: process.stdin })
+  const permissions: Array<unknown> = []
+  let second = false
+  for await (const line of input) {
+    const envelope = JSON.parse(line)
+    if (envelope.type === "user") {
+      const request = {
+        type: "control_request",
+        request_id: "native-search-1",
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "WebSearch",
+          input: { query: "test", blocked_domains: ["caller.example"] },
+        },
       }
-      if (envelope.type !== "control_response") continue
-      if (envelope.response.request_id === "native-search-1" && !second) {
-        permissions.push(envelope.response.response)
-        second = true
-        emit({
-          type: "control_request",
-          request_id: "native-search-2",
-          request: {
-            subtype: "can_use_tool",
-            tool_name: "WebSearch",
-            input: { query: "second" },
-          },
-        })
-      }
-      if (envelope.response.request_id === "native-search-2") {
-        permissions.push(envelope.response.response)
-        startTurn("msg_permissions")
-        textBlock(JSON.stringify({ permissions, args: process.argv.slice(2) }))
-        endTurn()
-        emit({ type: "result", subtype: "success", is_error: false })
-        return 0
-      }
+      emit(request)
+      emit(request)
     }
-    return 1
-  }
-  if (scenario === "persistent") {
-    const input = createInterface({ input: process.stdin })
-    let turn = 0
-    let effort = ""
-    for await (const line of input) {
-      const request = JSON.parse(line) as {
-        type: string
-        message: { content: unknown }
-        request_id?: string
-        request?: { settings?: { effortLevel?: string } }
-      }
-      if (request.type === "control_request") {
-        if (process.env.FAKE_CLAUDE_IGNORE_CONTROL === "1") continue
-        const fail = process.env.FAKE_CLAUDE_REJECT_CONTROL === "1"
-        if (!fail) effort = request.request?.settings?.effortLevel ?? ""
-        emit({
-          type: "control_response",
-          response: {
-            subtype: fail ? "error" : "success",
-            request_id: request.request_id,
-            error: fail ? "unsupported control" : undefined,
-          },
-        })
-        continue
-      }
-      if (request.type !== "user") continue
-      startTurn(`msg_persistent_${++turn}`)
-      textBlock(
-        JSON.stringify({
-          pid: process.pid,
-          turn,
-          effort,
-          input: request.message.content,
-          args: process.argv.slice(2),
-        }),
-      )
+    if (envelope.type !== "control_response") continue
+    if (envelope.response.request_id === "native-search-1" && !second) {
+      permissions.push(envelope.response.response)
+      second = true
+      emit({
+        type: "control_request",
+        request_id: "native-search-2",
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "WebSearch",
+          input: { query: "second" },
+        },
+      })
+    }
+    if (envelope.response.request_id === "native-search-2") {
+      permissions.push(envelope.response.response)
+      startTurn("msg_permissions")
+      textBlock(JSON.stringify({ permissions, args: process.argv.slice(2) }))
       endTurn()
-      emit({ type: "result", is_error: false, subtype: "success" })
+      emit({ type: "result", subtype: "success", is_error: false })
+      return 0
     }
-    return 0
   }
+  return 1
+}
+
+async function persistent(): Promise<number> {
+  const input = createInterface({ input: process.stdin })
+  const args = process.argv.slice(2)
+  const resume =
+    args.includes("--resume") ? args[args.indexOf("--resume") + 1] : undefined
+  const session = resume ?? randomUUID()
+  const dir = path.join(process.env.CLAUDE_CONFIG_DIR!, "projects", "fixture")
+  const file = path.join(dir, `${session}.jsonl`)
+  const persist = !args.includes("--no-session-persistence")
+  if (persist) {
+    fs.mkdirSync(dir, { recursive: true })
+    if (resume && !fs.existsSync(file)) return 1
+    emit({ type: "system", subtype: "init", session_id: session })
+  }
+  let turn = 0
+  let effort = ""
+  for await (const line of input) {
+    const request = JSON.parse(line) as {
+      type: string
+      message: { content: unknown }
+      request_id?: string
+      request?: { settings?: { effortLevel?: string } }
+    }
+    if (request.type === "control_request") {
+      if (process.env.FAKE_CLAUDE_IGNORE_CONTROL === "1") continue
+      const fail = process.env.FAKE_CLAUDE_REJECT_CONTROL === "1"
+      if (!fail) effort = request.request?.settings?.effortLevel ?? ""
+      emit({
+        type: "control_response",
+        response: {
+          subtype: fail ? "error" : "success",
+          request_id: request.request_id,
+          error: fail ? "unsupported control" : undefined,
+        },
+      })
+      continue
+    }
+    if (request.type !== "user") continue
+    const id = `msg_${session}_${++turn}`
+    const text = JSON.stringify({
+      pid: process.pid,
+      turn,
+      effort,
+      input: request.message.content,
+      args,
+      system: systemPrompt(args),
+      recovered:
+        resume ?
+          fs.readFileSync(file, "utf8").includes("first question")
+        : undefined,
+    })
+    if (persist) {
+      const transcript = [
+        { type: "user", sessionId: session, message: request.message },
+        {
+          type: "assistant",
+          sessionId: session,
+          message: {
+            id,
+            stop_reason: "end_turn",
+            content: [{ type: "text", text }],
+          },
+        },
+      ]
+      fs.appendFileSync(
+        file,
+        transcript.map((row) => JSON.stringify(row)).join("\n") + "\n",
+      )
+    }
+    startTurn(id)
+    textBlock(text)
+    endTurn()
+    emit({ type: "result", is_error: false, subtype: "success" })
+  }
+  return 0
+}
+
+async function startupValues(): Promise<number> {
+  const args = process.argv.slice(2)
+  const input = createInterface({ input: process.stdin })
+  let schema =
+    args.includes("--json-schema") ?
+      JSON.parse(args[args.indexOf("--json-schema") + 1])
+    : undefined
+  let extraBody = process.env.CLAUDE_CODE_EXTRA_BODY
+  for await (const line of input) {
+    const request = JSON.parse(line)
+    if (request.type === "control_request") {
+      if (request.request.subtype === "initialize")
+        schema ??= request.request.jsonSchema
+      if (request.request.subtype === "apply_flag_settings")
+        extraBody = request.request.settings.env.CLAUDE_CODE_EXTRA_BODY
+      emit({
+        type: "control_response",
+        response: { subtype: "success", request_id: request.request_id },
+      })
+    } else if (request.type === "user") {
+      emit({
+        type: "result",
+        structured_output: {
+          schema,
+          extraBody: extraBody && JSON.parse(extraBody),
+          startupHadSchema: args.includes("--json-schema"),
+          startupHadBody: !!process.env.CLAUDE_CODE_EXTRA_BODY,
+        },
+      })
+      return 0
+    }
+  }
+  return 1
+}
+
+function authFailure(): number {
+  const temporary = scenario === "auth-temporary"
+  const explicit = scenario === "auth-expired"
+  emit({
+    type: "assistant",
+    error: explicit ? undefined : "authentication_failed",
+    message: {
+      model: "<synthetic>",
+      content: [
+        {
+          type: "text",
+          text:
+            temporary ?
+              "Authentication error · This may be a temporary network issue"
+            : "Account sign-in refused",
+        },
+      ],
+    },
+  })
+  emit({
+    type: "result",
+    is_error: true,
+    api_error_status: scenario === "auth-forbidden" ? 403 : undefined,
+    errors:
+      explicit ?
+        ["OAuth session expired and could not be refreshed"]
+      : ["Request failed"],
+  })
+  return 0
+}
+
+async function main(): Promise<number> {
+  if (scenario === "search-permission") return nativeSearchPermissions()
+  if (scenario === "persistent") return persistent()
+  if (scenario === "startup-values") return startupValues()
   const firstLine = await readFirstLine()
+  if (scenario.startsWith("auth-")) return authFailure()
   if (scenario === "redaction-echo") {
     const request = JSON.parse(firstLine)
     const args = process.argv.slice(2)
@@ -246,7 +368,11 @@ async function main(): Promise<number> {
     )
     startTurn("msg_redaction")
     textBlock(
-      JSON.stringify({ input: request.message.content, tools: bridge.tools }),
+      JSON.stringify({
+        input: request.message.content,
+        system: systemPrompt(args)?.text,
+        tools: bridge.tools,
+      }),
     )
     endTurn()
     emit({ type: "result", subtype: "success", is_error: false })

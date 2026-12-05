@@ -210,6 +210,18 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
       row({ type: "system", subtype: "turn_duration" })
       return
     }
+    if (process.env.FAKE_TUI_SCENARIO === "auth") {
+      row({
+        type: "assistant",
+        isApiErrorMessage: true,
+        error: "authentication_failed",
+        message: {
+          model: "<synthetic>",
+          content: [{ type: "text", text: "Account sign-in refused" }],
+        },
+      })
+      return
+    }
     const effortFile = path.join(path.dirname(mcp), "effort.json")
     if (process.env.FAKE_TUI_SCENARIO === "effort")
       fs.writeFileSync(effortFile + ".live", "")

@@ -146,6 +146,7 @@ export class ClaudeTuiEvents {
           content
             .map((block: unknown) => jsonObject(block)?.text ?? "")
             .join("") || "Claude Code interactive request failed",
+          row,
         )
         return
       }
@@ -307,7 +308,7 @@ export class ClaudeTuiEvents {
   private wire(event: JsonObject): void {
     this.emit({ type: "stream_event", event })
   }
-  private error(message: string): void {
+  private error(message: string, diagnostic?: JsonObject): void {
     if (this.failed) return
     this.failed = true
     this.emit({
@@ -315,6 +316,9 @@ export class ClaudeTuiEvents {
       subtype: "error_during_execution",
       is_error: true,
       result: message,
+      error: diagnostic?.error,
+      api_error_status:
+        diagnostic?.api_error_status ?? diagnostic?.apiErrorStatus,
     })
   }
 }

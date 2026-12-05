@@ -148,23 +148,59 @@ function looksLikeQuota(text: string): boolean {
   return QUOTA_WORDS.test(text)
 }
 
+export function claudeSignInLost(
+  message: string,
+  kind?: string,
+  status?: number,
+): boolean {
+  const text = message.replace(/\s+/g, " ")
+  if (
+    /OAuth session expired and could not be refreshed|OAuth token revoked|OAuth access token has been revoked|Not logged in · Please run \/login|Login expired · Please run \/login|Authentication required · Sign in again to continue|Failed to authenticate\. API Error: 401\b|Please run \/login · API Error: 401\b/i.test(
+      text,
+    )
+  )
+    return true
+  return (
+    kind === "authentication_failed"
+    && (status === undefined || status === 0 || status === 401)
+    && !/temporary|try again|won['’]t (?:help|change)/i.test(text)
+  )
+}
+
+const SIGN_IN_HINT = " · Sign in to this Claude account again in copilot-api"
+
+export function claudeSignInMessage(message: string): string {
+  return message.endsWith(SIGN_IN_HINT) ? message : (
+      message.trimEnd().replace(/\.$/, "") + SIGN_IN_HINT
+    )
+}
+
 /**
  * 把 CLI 侧的失败翻译成 `HTTPError`，供 dispatch 的 failover 判定。
  *
  * 状态码的选择直接决定 failover 会不会换账号：
  * 429 / 5xx 会，4xx（非 429）不会。
  */
-export function toHttpError(error: unknown): HTTPError {
+export function toHttpError(
+  error: unknown,
+  authenticationFailed = false,
+): HTTPError {
   if (error instanceof HTTPError) return error
   const message =
     error instanceof Error ? error.message : "Claude Code request failed"
-  const quota = error instanceof ClaudeCliQuotaError || looksLikeQuota(message)
-  const tooLong = !quota && TOO_LONG_WORDS.test(message)
+  const auth = authenticationFailed || claudeSignInLost(message)
+  const quota =
+    !auth && (error instanceof ClaudeCliQuotaError || looksLikeQuota(message))
+  const tooLong = !auth && !quota && TOO_LONG_WORDS.test(message)
   const status =
-    quota ? 429
+    auth ? 401
+    : quota ? 429
     : tooLong ? 400
     : 502
-  const text = tooLong ? message + TOO_LONG_HINT : message
+  const text =
+    auth ? claudeSignInMessage(message)
+    : tooLong ? message + TOO_LONG_HINT
+    : message
   return new HTTPError(
     text,
     new Response(
@@ -172,7 +208,8 @@ export function toHttpError(error: unknown): HTTPError {
         type: "error",
         error: {
           type:
-            quota ? "rate_limit_error"
+            auth ? "authentication_error"
+            : quota ? "rate_limit_error"
             : tooLong ? "invalid_request_error"
             : "api_error",
           message: text,

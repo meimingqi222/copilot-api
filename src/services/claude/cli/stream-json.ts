@@ -58,12 +58,17 @@ interface ClaudeStreamJsonLine {
   type?: string
   subtype?: string
   is_error?: boolean
+  error?: string
   api_error_status?: number
   stop_reason?: string
   result?: string
   structured_output?: unknown
   tool_use_result?: unknown
-  message?: { content?: Array<{ type: string; tool_use_id?: string }> }
+  message?: {
+    id?: string
+    model?: string
+    content?: Array<{ type: string; tool_use_id?: string; text?: string }>
+  }
   errors?: Array<string>
   session_id?: string
   event?: ClaudeStreamJsonEvent

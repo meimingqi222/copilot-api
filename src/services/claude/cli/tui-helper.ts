@@ -15,6 +15,7 @@ import {
 import { ClaudeTuiEvents, jsonObject } from "~/services/claude/cli/tui-events"
 import { JsonlTail } from "~/services/claude/cli/tui-tail"
 import { redactAndTruncate } from "~/services/claude/cli/redact"
+import { claudeSignInLost } from "~/services/claude/cli/errors"
 import { ClaudeTuiImages } from "~/services/claude/cli/tui-images"
 import type { AnthropicImageSource } from "~/services/protocols/anthropic/types"
 
@@ -31,6 +32,7 @@ const emit = (value: unknown): void => {
 }
 
 class ClaudeTuiStartupError extends Error {}
+class ClaudeTuiSignInError extends Error {}
 
 /** An isolated helper keeps PTY native handles outside the server's event loop. */
 class ClaudeTuiHelper {
@@ -276,11 +278,14 @@ class ClaudeTuiHelper {
       const screen = this.plain()
       const words = screen.replace(/\s+/g, " ")
       if (
-        /Select login method|Log in with your Claude account|claude\.ai\/oauth\/authorize/.test(
+        claudeSignInLost(words)
+        || /Select login method|Log in with your Claude account|claude\.ai\/oauth\/authorize/.test(
           screen,
         )
       )
-        throw new Error("Interactive sign-in required")
+        throw new ClaudeTuiSignInError(
+          "Authentication required · Sign in again to continue",
+        )
       if (words.includes("Bypass Permissions mode"))
         throw new Error(
           "Claude Code asks to accept Bypass Permissions mode; automatic consent is disabled",
@@ -635,7 +640,11 @@ export async function runClaudeTuiHelper(args: Array<string>): Promise<number> {
         : "error_during_execution",
       is_error: true,
       result:
-        "Claude Code interactive bridge failed; select -p mode or check the server installation",
+        (
+          error instanceof ClaudeTuiSignInError
+        ) ?
+          error.message
+        : "Claude Code interactive bridge failed; select -p mode or check the server installation",
     })
     return 1
   }

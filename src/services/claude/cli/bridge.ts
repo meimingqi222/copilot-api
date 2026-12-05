@@ -294,7 +294,7 @@ async function withHeadPeek(
 ): Promise<AsyncIterable<AnthropicStreamEventData>> {
   const iterator = segment[Symbol.asyncIterator]()
   const head: Array<AnthropicStreamEventData> = []
-  let failure: ClaudeCliError | ClaudeCliUnavailableError | undefined
+  let failure: ReturnType<typeof toHttpError> | undefined
 
   let timedOut = false
   const timer = setTimeout(() => {
@@ -311,7 +311,10 @@ async function withHeadPeek(
         failure =
           event.error.type === "claude_cli_unavailable" ?
             new ClaudeCliUnavailableError(event.error.message)
-          : new ClaudeCliError(event.error.message)
+          : toHttpError(
+              new ClaudeCliError(event.error.message),
+              event.error.code === 401,
+            )
         break
       }
       if (
@@ -336,7 +339,7 @@ async function withHeadPeek(
   if (failure !== undefined) {
     run.abort()
     await iterator.return?.()
-    throw toHttpError(failure)
+    throw failure
   }
 
   return prepend(head, iterator)

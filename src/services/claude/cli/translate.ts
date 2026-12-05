@@ -23,6 +23,7 @@ import type {
 } from "~/services/protocols/anthropic/types"
 
 import { stripMcpToolPrefix } from "~/services/claude/cli/mcp-names"
+import { claudeSignInMessage, toHttpError } from "~/services/claude/cli/errors"
 import type { ClaudeRateLimitInfo } from "~/services/claude/limit-headers"
 import {
   parseStreamJsonLine,
@@ -98,6 +99,24 @@ function claudeErrorEvent(message: string): AnthropicErrorEvent {
   return { type: "error", error: { type: "api_error", message } }
 }
 
+function claudeResultError(
+  parsed: NonNullable<ReturnType<typeof parseStreamJsonLine>>,
+): AnthropicErrorEvent {
+  const message = parsed.result?.trim() || "Claude Code reported an error"
+  if (parsed.api_error_status === 401)
+    return {
+      type: "error",
+      error: {
+        type: "authentication_error",
+        code: 401,
+        message: claudeSignInMessage(message),
+      },
+    }
+  if (parsed.subtype === "copilot_tui_unavailable")
+    return { type: "error", error: { type: "claude_cli_unavailable", message } }
+  return claudeErrorEvent(message)
+}
+
 /**
  * 把 normalizeClaudeTurns 输出的行翻成 Anthropic 流式事件。
  *
@@ -129,14 +148,7 @@ export async function* translateClaudeStreamJson(
     }
     if (parsed.type === "result") {
       // 终局信封。usage 已经在 message_delta 里给过，这里只关心错误。
-      if (parsed.is_error) {
-        const failure = claudeErrorEvent(
-          parsed.result?.trim() || "Claude Code reported an error",
-        )
-        if (parsed.subtype === "copilot_tui_unavailable")
-          failure.error.type = "claude_cli_unavailable"
-        yield failure
-      }
+      if (parsed.is_error) yield claudeResultError(parsed)
       continue
     }
     if (parsed.type !== "stream_event") continue
@@ -490,6 +502,8 @@ export async function collectAnthropicResponse(
         break
       }
       case "error": {
+        if (event.error.code === 401)
+          throw toHttpError(new Error(event.error.message), true)
         errorMessage = event.error.message
         break
       }

@@ -8,6 +8,7 @@ import {
   type ClaudeStreamJsonEvent,
 } from "~/services/claude/cli/stream-json"
 import { readClaudeSearchResults } from "~/services/claude/cli/search-results"
+import { claudeSignInLost } from "~/services/claude/cli/errors"
 
 function wire(event: unknown): string {
   return JSON.stringify({ type: "stream_event", event })
@@ -32,11 +33,14 @@ function hiddenBlock(
   )
 }
 
+type CliLine = NonNullable<ReturnType<typeof parseStreamJsonLine>>
+
 function resultFailure(
-  result: NonNullable<ReturnType<typeof parseStreamJsonLine>>,
+  result: CliLine,
   stopReason: string | undefined,
   structured: boolean,
   answered: boolean,
+  assistant?: CliLine,
 ): string | undefined {
   const refusal =
     !structured
@@ -47,14 +51,37 @@ function resultFailure(
     (result.is_error && !refusal)
     || (structured && result.structured_output == null)
     || (!structured && !answered && stopReason !== "refusal")
-  )
-    return (
-      result.result?.trim()
-      || result.errors?.join("; ")
-      || (structured ?
-        "Claude Code ended the turn without an answer fitting the schema"
-      : "Claude Code ended the turn without an answer")
-    )
+  ) {
+    const last = result.result?.trim() || result.errors?.join("; ")
+    const diagnostic = assistant?.message?.content
+      ?.filter((block) => block.type === "text")
+      .map((block) => block.text)
+      .join("\n")
+    const auth =
+      result.is_error
+      && claudeSignInLost(
+        [diagnostic, last].filter(Boolean).join("\n"),
+        result.error ?? assistant?.error,
+        result.api_error_status || assistant?.api_error_status,
+      )
+    return JSON.stringify({
+      type: "result",
+      subtype: result.subtype,
+      is_error: true,
+      result:
+        last
+        || (auth && diagnostic)
+        || (structured ?
+          "Claude Code ended the turn without an answer fitting the schema"
+        : "Claude Code ended the turn without an answer"),
+      api_error_status: auth ? 401 : undefined,
+    })
+  }
+  return undefined
+}
+
+function assistantDiagnostic(line: CliLine): CliLine | undefined {
+  if (line.error || line.message?.model === "<synthetic>") return line
   return undefined
 }
 
@@ -70,6 +97,7 @@ export async function* normalizeClaudeTurns(
   let clientTool = false
   let stopReason: string | undefined
   let stopSequence: string | null | undefined
+  let assistantError: CliLine | undefined
   let usage: ClaudeCliUsage = {}
   let before: ClaudeCliUsage = {}
   const indices = new Map<number, number>()
@@ -119,6 +147,10 @@ export async function* normalizeClaudeTurns(
   for await (const line of lines) {
     const parsed = parseStreamJsonLine(line)
     if (!parsed) continue
+    if (parsed.type === "assistant") {
+      assistantError = assistantDiagnostic(parsed)
+      continue
+    }
     if (parsed.type === "user" && !options.structured) {
       const searchId = parsed.message?.content?.find(
         (block) =>
@@ -158,6 +190,8 @@ export async function* normalizeClaudeTurns(
       continue
     }
     if (parsed.type === "result") {
+      const diagnostic = assistantError
+      assistantError = undefined
       // A client-tool segment was already delivered at message_stop.
       if (!started && settled && !parsed.is_error) continue
       if (!started) yield start()
@@ -167,14 +201,10 @@ export async function* normalizeClaudeTurns(
         stopReason,
         options.structured,
         answered,
+        diagnostic,
       )
       if (failure) {
-        yield JSON.stringify({
-          type: "result",
-          subtype: parsed.subtype,
-          is_error: true,
-          result: failure,
-        })
+        yield failure
       } else if (options.structured) {
         stopReason = "end_turn"
         const index = nextIndex++
@@ -208,6 +238,7 @@ export async function* normalizeClaudeTurns(
     if (parsed.type !== "stream_event" || !parsed.event) continue
     const event = parsed.event
     if (event.type === "message_start") {
+      assistantError = undefined
       indices.clear()
       hidden.clear()
       clientTool = false
