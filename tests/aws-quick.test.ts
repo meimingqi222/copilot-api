@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { parseCredentialsOutput } from "~/services/aws-quick/desktop"
 import { advanceQuickOAuth } from "~/services/aws-quick/oauth"
 import { buildQuickMessage } from "~/services/aws-quick/request"
 import {
@@ -354,6 +355,22 @@ describe("Amazon Quick request", () => {
 })
 
 describe("Amazon Quick sign-in", () => {
+  test("desktop credentials parse from every PowerShell output shape", () => {
+    const entry = {
+      target: "quickwork-social-p1",
+      data: { refresh_token: "r" },
+    }
+    const noToken = { target: "quickwork-social-p2", data: {} }
+    expect(parseCredentialsOutput("[]")).toEqual([])
+    expect(parseCredentialsOutput(JSON.stringify(entry))).toEqual([entry])
+    // Windows PowerShell 5.1 wraps a piped array as {value, Count}.
+    expect(
+      parseCredentialsOutput(
+        JSON.stringify({ value: [entry, noToken], Count: 2 }),
+      ),
+    ).toEqual([entry])
+  })
+
   const flow = {
     id: "f",
     provider: "aws-quick",

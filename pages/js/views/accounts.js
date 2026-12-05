@@ -896,7 +896,7 @@ function accountsView() {
 
     isWindsurfCliImport() {
       return (
-        this.newAccount.provider === "windsurf"
+        ["windsurf", "aws-quick"].includes(this.newAccount.provider)
         && !this.isReauthFlow()
         && this.getAccountFieldValue({ key: "importCli" }) === true
       )
@@ -1085,7 +1085,7 @@ function accountsView() {
           await this.finishOAuthAccount(res)
           return
         }
-        // Multi-hop sign-in: open the next page, keep waiting.
+        // Multi-hop sign-in (Amazon Quick): open the next page, keep waiting.
         if (res.status === "pending" && res.authUrl) {
           this.oauthFlowData = { ...this.oauthFlowData, authUrl: res.authUrl }
           this.oauthCallbackInput = ""

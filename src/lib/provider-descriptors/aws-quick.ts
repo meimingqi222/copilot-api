@@ -19,6 +19,10 @@ export const providerMetadata = defineProviderMetadata({
       "awsAccountId",
       "email",
       "oidcAccessToken",
+      // Desktop import: "credman" (Windows tokens) or "outpost" (the app's
+      // local backend), and the Credential Manager target to write back to.
+      "desktop",
+      "desktopTarget",
     ],
   },
   descriptor: {
@@ -33,6 +37,14 @@ export const providerMetadata = defineProviderMetadata({
     icon: "cloud",
     authMode: "oauth",
     features: ["quota", "cooldown", "oauth"],
-    accountFields: OAUTH_ACCOUNT_FIELDS,
+    accountFields: [
+      {
+        key: "importCli",
+        type: "checkbox",
+        labelKey: "accounts.provider.aws-quick.importDesktop",
+        descriptionKey: "accounts.provider.aws-quick.importDesktopHint",
+      },
+      ...OAUTH_ACCOUNT_FIELDS,
+    ],
   },
 })

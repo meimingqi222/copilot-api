@@ -6,6 +6,8 @@ import {
   QUICK_CALLBACK_PORT,
   refreshQuickTokens,
 } from "~/services/aws-quick/oauth"
+import { getCredentialContextString } from "~/lib/provider-connections"
+import { writeCredManTokens } from "~/services/aws-quick/desktop"
 import { fetchQuickQuota } from "~/services/aws-quick/quota"
 import {
   applyFlowSettingsToConnection,
@@ -14,6 +16,7 @@ import {
   type OAuthProviderStrategy,
 } from "~/services/oauth/strategy-types"
 import { awsQuickNativeAdapter } from "~/services/protocols/aws-quick-native"
+import { awsQuickAccountCreation } from "~/services/providers/account-creation/aws-quick"
 import { prepareOAuthRefresh } from "~/services/providers/auth-update"
 import { toModelMappings } from "~/services/providers/model-catalogs/mapping"
 import type { OAuthCallbackConfig } from "~/services/providers/callbacks/types"
@@ -78,7 +81,28 @@ export function getAwsQuickModule(): ProviderModule {
     quota: { source: "poll" },
     adapter: awsQuickNativeAdapter,
     oauth: awsQuickStrategy,
-    refreshAuth: prepareOAuthRefresh(refreshQuickTokens),
+    accountCreation: awsQuickAccountCreation,
+    refreshAuth: prepareOAuthRefresh(
+      async (connection, refreshToken, options) => {
+        await refreshQuickTokens(connection, refreshToken, options)
+        // Tokens imported from the desktop app rotate there too: write them
+        // back so the app keeps working (best effort).
+        const target = getCredentialContextString(connection, "desktopTarget")
+        const credential = connection.credentials[0]
+        const rotated = credential?.context?.refreshToken
+        if (target && typeof rotated === "string")
+          void writeCredManTokens(target, {
+            accessToken:
+              getCredentialContextString(connection, "oidcAccessToken")
+              ?? credential.value,
+            refreshToken: rotated,
+            expiresAt:
+              typeof credential.context?.expiresAt === "number" ?
+                credential.context.expiresAt
+              : undefined,
+          }).catch(() => undefined)
+      },
+    ),
     callback: awsQuickCallbackConfig(),
     fallbackModels: quickModels,
     discoverModels: () => Promise.resolve(quickModels()),

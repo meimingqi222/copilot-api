@@ -705,6 +705,10 @@ const i18n = {
       "accounts.provider.aws-quick.name": "Amazon Quick",
       "accounts.provider.aws-quick.hint":
         "非官方：用你自己的 Amazon Quick 账号（含 Quick Lite）。模型对应 Quick 的 fast / balanced / smart / advanced 模式；工具调用通过文本约定模拟；同一账号上的后续请求会续用 Quick 会话，只发送新增消息。",
+      "accounts.provider.aws-quick.importDesktop":
+        "导入服务器上的 Amazon Quick 桌面端登录",
+      "accounts.provider.aws-quick.importDesktopHint":
+        "跳过浏览器登录：Windows 上读取凭据管理器里的桌面端会话并在刷新后写回；其他系统启动桌面端自带的后端（quickwork-agent）取会话，需保持桌面端已登录。",
       "accounts.provider.qoder": "Qoder",
       "accounts.provider.qoder.name": "Qoder",
       "accounts.provider.qoder.oauthLogin": "浏览器登录 (OAuth)",
@@ -2996,6 +3000,10 @@ const i18n = {
       "accounts.provider.aws-quick.name": "Amazon Quick",
       "accounts.provider.aws-quick.hint":
         "Unofficial: your own Amazon Quick account (Quick Lite included). Models are Quick's fast / balanced / smart / advanced modes; tool calls ride a text convention; follow-ups on the same account continue the Quick thread and send only new messages.",
+      "accounts.provider.aws-quick.importDesktop":
+        "Import the Amazon Quick desktop sign-in on this server",
+      "accounts.provider.aws-quick.importDesktopHint":
+        "Skips the browser sign-in. On Windows the desktop session is read from Credential Manager and refreshed tokens are written back; elsewhere the app's own backend (quickwork-agent) supplies sessions, so keep the desktop app signed in.",
       "accounts.provider.qoder": "Qoder",
       "accounts.provider.qoder.name": "Qoder",
       "accounts.provider.qoder.oauthLogin": "Browser login (OAuth)",
