@@ -1,6 +1,7 @@
 import { providerMetadata as antigravityMetadata } from "~/lib/provider-descriptors/antigravity"
 import { providerMetadata as aistudioMetadata } from "~/lib/provider-descriptors/aistudio"
 import { providerMetadata as astudioMetadata } from "~/lib/provider-descriptors/astudio"
+import { providerMetadata as awsQuickMetadata } from "~/lib/provider-descriptors/aws-quick"
 import { providerMetadata as claudeMetadata } from "~/lib/provider-descriptors/claude"
 import { providerMetadata as codeartsMetadata } from "~/lib/provider-descriptors/codearts"
 import {
@@ -70,6 +71,7 @@ export const PROVIDER_METADATA_ENTRIES = [
   raccoonMetadata,
   wpsLingxiMetadata,
   stepfunMetadata,
+  awsQuickMetadata,
 ] as const
 
 export const PROVIDER_METADATA = createProviderMetadataCatalog(

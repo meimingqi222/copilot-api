@@ -701,6 +701,10 @@ const i18n = {
         "两套域名和凭证不通用：国内版 platform.stepfun.com + api.stepfun.com，国际版 platform.stepfun.ai + api.stepfun.ai。换版本需要重新登录。",
       "accounts.provider.stepfun.deviceHint":
         "点击「授权」后会打开 StepCode 登录页；登录完成后自动拿回 Step Plan API key 与网页会话（用于每日活动额度），无需手工粘贴 token。",
+      "accounts.provider.aws-quick": "Amazon Quick",
+      "accounts.provider.aws-quick.name": "Amazon Quick",
+      "accounts.provider.aws-quick.hint":
+        "非官方：用你自己的 Amazon Quick 账号（含 Quick Lite）。模型对应 Quick 的 fast / balanced / smart / advanced 模式；工具调用通过文本约定模拟；同一账号上的后续请求会续用 Quick 会话，只发送新增消息。",
       "accounts.provider.qoder": "Qoder",
       "accounts.provider.qoder.name": "Qoder",
       "accounts.provider.qoder.oauthLogin": "浏览器登录 (OAuth)",
@@ -879,6 +883,11 @@ const i18n = {
         "http://127.0.0.1:14556/oauth/callback?code=...&state=...",
       "accounts.oauth.meooCallbackHint":
         "请粘贴完整回调地址，单独复制授权码会丢失 state。",
+      "accounts.oauth.aws-quickCallbackLabel": "Amazon Quick 地址栏地址",
+      "accounts.oauth.aws-quickCallbackPlaceholder":
+        "http://127.0.0.1:53692/callback?nonce=... 或 http://127.0.0.1:53692/?code=...&state=...",
+      "accounts.oauth.aws-quickCallbackHint":
+        "登录分两步：先粘贴跳到 /callback?nonce=… 的地址，面板会打开第二个授权页；授权后再粘贴 /?code=… 的地址。页面打不开是正常的，复制地址栏即可。",
       "accounts.oauth.nextStepOpened":
         "已打开下一步授权页，完成后粘贴新的地址。",
       "accounts.provider.astudio.cookie": "AStudio 网页 Cookie（可选）",
@@ -2983,6 +2992,10 @@ const i18n = {
         "The two regions use separate hosts and credentials: CN is platform.stepfun.com + api.stepfun.com, Global is platform.stepfun.ai + api.stepfun.ai. Switching regions requires signing in again.",
       "accounts.provider.stepfun.deviceHint":
         "Clicking Authorize opens the StepCode sign-in page; the Step Plan API key and the web session used for daily activity credits are returned automatically. No token paste needed.",
+      "accounts.provider.aws-quick": "Amazon Quick",
+      "accounts.provider.aws-quick.name": "Amazon Quick",
+      "accounts.provider.aws-quick.hint":
+        "Unofficial: your own Amazon Quick account (Quick Lite included). Models are Quick's fast / balanced / smart / advanced modes; tool calls ride a text convention; follow-ups on the same account continue the Quick thread and send only new messages.",
       "accounts.provider.qoder": "Qoder",
       "accounts.provider.qoder.name": "Qoder",
       "accounts.provider.qoder.oauthLogin": "Browser login (OAuth)",
@@ -3167,6 +3180,11 @@ const i18n = {
         "http://127.0.0.1:14556/oauth/callback?code=...&state=...",
       "accounts.oauth.meooCallbackHint":
         "Paste the full callback URL; the authorization code alone does not carry the state.",
+      "accounts.oauth.aws-quickCallbackLabel": "Amazon Quick address bar URL",
+      "accounts.oauth.aws-quickCallbackPlaceholder":
+        "http://127.0.0.1:53692/callback?nonce=... or http://127.0.0.1:53692/?code=...&state=...",
+      "accounts.oauth.aws-quickCallbackHint":
+        "Sign-in takes two pastes: first the /callback?nonce=… address, which opens a second authorization page; then the /?code=… address it lands on. The page failing to load is expected; copy the address bar.",
       "accounts.oauth.nextStepOpened":
         "Opened the next authorization page; paste the new address when it finishes.",
       "accounts.provider.astudio.cookie": "AStudio web Cookie (optional)",

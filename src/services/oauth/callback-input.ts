@@ -30,7 +30,7 @@ function extractDisplayedCode(value: string): string {
  * 把粘贴的回调输入按 URLSearchParams 读出来：支持完整 URL（query 或
  * hash 段）、裸查询串。与标准 code/state 解析共用这一层。
  */
-function callbackParams(input: string): URLSearchParams | null {
+export function callbackParams(input: string): URLSearchParams | null {
   const trimmed = input.trim()
   if (!trimmed) return null
   try {

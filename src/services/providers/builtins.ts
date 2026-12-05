@@ -37,6 +37,7 @@ import { getMeooModule } from "~/services/providers/modules/meoo"
 import { getRaccoonModule } from "~/services/providers/modules/raccoon"
 import { getWpsLingxiModule } from "~/services/providers/modules/wps-lingxi"
 import { getStepfunModule } from "~/services/providers/modules/stepfun"
+import { getAwsQuickModule } from "~/services/providers/modules/aws-quick"
 
 // Factories keep registration independent of module import order.
 const modules: Record<ProviderId, () => ProviderModule> = {
@@ -73,6 +74,7 @@ const modules: Record<ProviderId, () => ProviderModule> = {
   raccoon: getRaccoonModule,
   "wps-lingxi": getWpsLingxiModule,
   stepfun: getStepfunModule,
+  "aws-quick": getAwsQuickModule,
 }
 
 export function listBuiltinProviderModules(): Array<ProviderModule> {

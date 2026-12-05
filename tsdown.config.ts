@@ -27,6 +27,10 @@ export default defineConfig({
       to: "dist/MAGPIE-COMMUNITY-LICENSE.txt",
     },
     {
+      from: "src/services/aws-quick/MAGPIE-AWS-QUICK-LICENSE",
+      to: "dist/MAGPIE-AWS-QUICK-LICENSE.txt",
+    },
+    {
       from: "src/services/aistudio/waa/LICENSE",
       to: "dist/AIStudio2API-LICENSE.txt",
     },
