@@ -5,6 +5,10 @@ export class JsonlTail {
   private offset = 0
   private pending = ""
   private readonly decoder = new TextDecoder()
+  skip(bytes: number): void {
+    this.offset = bytes
+  }
+
   async read(file: string): Promise<Array<unknown>> {
     let handle
     try {

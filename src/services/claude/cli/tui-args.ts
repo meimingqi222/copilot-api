@@ -38,8 +38,7 @@ export function interactiveClaudeArgs(
     "--allowedTools",
     `mcp__${CLAUDE_MCP_SERVER_NAME}`,
     "--no-chrome",
-    "--session-id",
-    sessionId,
+    ...(args.includes("--resume") ? [] : ["--session-id", sessionId]),
   ]
 }
 

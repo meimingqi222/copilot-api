@@ -5,7 +5,7 @@ const args = process.argv.slice(2)
 const arg = (key: string) => args[args.indexOf(key) + 1]
 const mcp = arg("--mcp-config")
 const tapFile = path.join(path.dirname(mcp), "tap.jsonl")
-const session = arg("--session-id")
+const session = arg(args.includes("--resume") ? "--resume" : "--session-id")
 const dir = path.join(process.env.CLAUDE_CONFIG_DIR!, "projects", "fixture")
 fs.mkdirSync(dir, { recursive: true })
 const transcript = path.join(dir, `${session}.jsonl`)
@@ -72,6 +72,14 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
 } else {
   if (!process.stdin.isTTY || !process.stdout.isTTY || args.includes("-p"))
     process.exit(2)
+  if (process.env.FAKE_TUI_SCENARIO === "tool" && args.includes("--resume"))
+    row({
+      type: "assistant",
+      message: {
+        model: "<synthetic>",
+        content: [{ type: "text", text: "No response requested." }],
+      },
+    })
   void listTools()
   process.stdin.setRawMode(true)
   let trusted = process.env.FAKE_TUI_SCENARIO !== "trust"
@@ -95,7 +103,10 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
   const reply = async (text: string) => {
     const s = ++stream
     const id = `msg-tui-${s}`
-    const tool = process.env.FAKE_TUI_SCENARIO === "tool" && s === 1
+    const tool =
+      process.env.FAKE_TUI_SCENARIO === "tool"
+      && s === 1
+      && !args.includes("--resume")
     const block =
       tool ?
         {

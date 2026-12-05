@@ -10,6 +10,9 @@ import type {
 } from "~/services/protocols/anthropic/types"
 
 import { getStableSessionId } from "~/lib/cache/session-id-cache"
+import { createHash } from "node:crypto"
+import type { Context } from "hono"
+import { state } from "~/lib/state"
 import { HTTPError } from "~/lib/error"
 import { maskUpstream } from "~/lib/redaction/context"
 import { canonicalNativeModelId } from "~/lib/route-target/model-reference"
@@ -320,6 +323,7 @@ export async function createClaudeMessagesOnce(
   signal?: AbortSignal,
   ctx?: {
     forwardedHeaders?: Record<string, string | undefined>
+    c?: Context
   },
 ): Promise<AsyncIterable<unknown> | Record<string, unknown>> {
   if (connection.protocol !== "claude-native") {
@@ -361,6 +365,11 @@ export async function createClaudeMessagesOnce(
   if (transport === "cli") {
     // Protect the caller payload before rendering stdin, MCP definitions or resumed tool results.
     payload = maskUpstream(payload)
+    const user = ctx?.c?.get("userId") as string | undefined
+    const auth =
+      state.legacyApiKey
+      && (ctx?.c?.req.header("authorization")
+        ?? ctx?.c?.req.header("x-api-key"))
     const runContext = {
       connection,
       credential,
@@ -368,6 +377,10 @@ export async function createClaudeMessagesOnce(
       accessToken,
       signal,
       userAgent: getForwardedHeader(ctx?.forwardedHeaders, "user-agent"),
+      callerId:
+        user ? `user:${user}`
+        : auth ? `key:${createHash("sha256").update(auth).digest("hex")}`
+        : undefined,
     }
     if (isStream) {
       // 流式契约是 `{ data, event }` 帧;CLI 产出的是类型化 Anthropic 事件,

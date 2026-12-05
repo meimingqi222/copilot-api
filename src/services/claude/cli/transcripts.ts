@@ -16,6 +16,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 
 import { logger } from "~/lib/logger"
+import { pruneClaudeCheckpoints } from "~/services/claude/cli/checkpoints"
 
 /** 默认保留 7 天。 */
 const DEFAULT_TTL_DAYS = 7
@@ -60,6 +61,7 @@ export async function pruneClaudeTranscripts(
   try {
     for (const slug of await fs.readdir(projectsDir)) {
       const slugDir = path.join(projectsDir, slug)
+      await pruneClaudeCheckpoints(slugDir).catch(() => {})
       let entries: Array<string>
       try {
         entries = await fs.readdir(slugDir)

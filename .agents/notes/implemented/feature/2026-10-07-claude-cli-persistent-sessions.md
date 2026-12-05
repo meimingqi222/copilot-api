@@ -42,6 +42,32 @@ Replaying every turn costs repeated process startup and loses in-memory context.
 
 ## Consequences
 
+Cold recovery uses a private checkpoint cut at the native assistant reply
+matching what was delivered. It is keyed by authenticated caller, connection,
+credential, mode, effective instructions, request configuration and exact
+history. Never resume the original live transcript in place: an interrupted or
+concurrent suffix can have appended to it. Each recovery copies the immutable
+checkpoint under a fresh session ID, then sends only the new input. Pending
+client calls require the same full set of results. Cut before that assistant
+row and replay just its call/result suffix as text: Claude Code would otherwise
+insert an interrupted result for the dead MCP process before reading stdin.
+The interactive helper ignores the corresponding synthetic startup placeholder
+before the new user turn, never during a reply. Missing, expired or rejected checkpoints replay
+the full history without changing account mode. Only authenticated callers
+enable disk reuse. Checkpoints are limited to 16 per project, 20 MiB each, and a
+one-hour reuse window. Real Claude Code 2.1.332 restored original user/assistant
+roles against a loopback mock in both modes after clearing the active runs.
+
+- `tests/claude-cli-session.test.ts::a cold restart sends only the next turn, forks repeat requests and never crosses caller identity`
+- `tests/claude-cli-tui.test.ts::the interactive cold resume tails only new rows and sends only the new turn`
+- `tests/claude-cli-tui.test.ts::an interactive tool answer branches from its saved call after a restart`
+
+The follow-up is exercised by `tests/claude-cli-session.test.ts::a complete Claude Code prompt replaces rather than appends, and that mode scopes reuse`,
+`tests/claude-cli-bridge.test.ts::Print acknowledges oversized JSON schema and safeguards before sending the user turn`
+and `tests/claude-cli-bridge.test.ts::classifies Claude Code's %s failure before streaming as %d`.
+The real Claude Code 2.1.332 Print process also sent the full oversized values
+and appended prompt to a loopback mock without real account credentials.
+
 `src/services/claude/cli/session.ts` joins adjacent plain assistant text blocks
 for history matching without trimming or inserting whitespace. Separate signed
 thinking, non-text boundaries and text metadata remain distinct; caller input

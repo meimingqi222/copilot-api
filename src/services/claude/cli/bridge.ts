@@ -104,6 +104,11 @@ import {
 } from "~/services/claude/cli/tools"
 import { pruneClaudeTranscripts } from "~/services/claude/cli/transcripts"
 import {
+  claudeTranscript,
+  forkClaudeCheckpoint,
+  saveClaudeCheckpoint,
+} from "~/services/claude/cli/checkpoints"
+import {
   collectAnthropicResponse,
   translateClaudeStreamJson,
 } from "~/services/claude/cli/translate"
@@ -168,6 +173,7 @@ export interface ClaudeCliRunContext {
   /** 该 connection 的 OAuth access token。 */
   accessToken: string
   userAgent?: string
+  callerId?: string
   /** Cancellation belongs to this HTTP segment, not to a completed tool turn. */
   signal?: AbortSignal
 }
@@ -236,6 +242,39 @@ export async function streamClaudeCliMessages(
         )
     }
   }
+  const disk = next ?? toolCheckpointContinuation(payload)
+  if (context.callerId && disk) {
+    const key = sessionKey(
+      sessionOwner(context, payload),
+      payload,
+      disk.history,
+    )
+    const checkpoint = await forkClaudeCheckpoint(
+      claudeConfigDir(context.connection.id),
+      key,
+    ).catch((error: unknown) => {
+      logger.debug("claude-cli: checkpoint unavailable", {
+        error: String(error),
+      })
+      return undefined
+    })
+    if (checkpoint) {
+      try {
+        const run = await startRun(context, payload, {
+          ...checkpoint,
+          messages: next ? disk.since : [disk.history.at(-1)!, ...disk.since],
+        })
+        return await withHeadPeek(
+          withRequestAbort(run.attach(), run, context.signal),
+          run,
+        )
+      } catch (error) {
+        await fs.rm(checkpoint.file, { force: true }).catch(() => {})
+        context.signal?.throwIfAborted()
+        if (!(error instanceof ClaudeCliResumeError)) throw error
+      }
+    }
+  }
   const run = await startRun(context, payload)
   return withHeadPeek(withRequestAbort(run.attach(), run, context.signal), run)
 }
@@ -249,6 +288,7 @@ function sessionOwner(
       JSON.stringify([
         context.connection.id,
         context.credential.id,
+        context.callerId,
         context.model,
         context.accessToken,
         configuredClaudeCliMode(context.connection),
@@ -258,6 +298,36 @@ function sessionOwner(
       ]),
     )
     .digest("hex")
+}
+
+type ColdResume = {
+  id: string
+  file: string
+  messages: AnthropicMessagesPayload["messages"]
+}
+class ClaudeCliResumeError extends Error {}
+
+function toolCheckpointContinuation(
+  payload: AnthropicMessagesPayload,
+): ReturnType<typeof continuation> {
+  const last = payload.messages.findLastIndex(
+    (message) => message.role === "assistant",
+  )
+  if (last < 0 || hasFreshContent(payload)) return undefined
+  const history = payload.messages.slice(0, last + 1)
+  const reply = history.at(-1)?.content
+  if (!Array.isArray(reply)) return undefined
+  const calls = reply.flatMap((block) =>
+    block.type === "tool_use" ? [block.id] : [],
+  )
+  const results = toolResults(payload).map((result) => result.toolUseId)
+  if (
+    !calls.length
+    || results.length !== calls.length
+    || calls.some((call) => !results.includes(call))
+  )
+    return undefined
+  return { history, since: payload.messages.slice(last + 1) }
 }
 
 /** 非流式：折叠成一条完整响应。 */
@@ -450,6 +520,10 @@ export class ClaudeCliRun implements BridgeRun {
   private readonly awaitingResult = new Set<string>()
   private readonly proc: Bun.Subprocess<"pipe", "pipe", "pipe">
   private readonly tmpDir: string
+  private readonly configDir: string
+  private readonly keepCheckpoints: boolean
+  private sessionId?: string
+  private lastReplyId?: string
   private readonly patience: number
   private timer: ReturnType<typeof setTimeout> | undefined
   private finished = false
@@ -480,6 +554,8 @@ export class ClaudeCliRun implements BridgeRun {
       (name, input) => this.policy.permission(name, input),
     )
     this.owner = sessionOwner(options.context, options.payload)
+    this.configDir = claudeConfigDir(options.context.connection.id)
+    this.keepCheckpoints = !!options.context.callerId
     this.payload = options.payload
     this.structured = !!options.payload.output_config?.format
     this.token = options.token
@@ -573,6 +649,14 @@ export class ClaudeCliRun implements BridgeRun {
       readChunks(this.proc.stdout),
     )) {
       const status = parseStreamJsonLine(line)
+      if (status?.type === "system" && status.subtype === "init")
+        this.sessionId = status.session_id
+      if (
+        status?.type === "assistant"
+        && status.message?.id
+        && status.message.model !== "<synthetic>"
+      )
+        this.lastReplyId = status.message.id
       if (!this.controls.handle(status)) yield line
     }
   }
@@ -711,15 +795,38 @@ export class ClaudeCliRun implements BridgeRun {
       })(),
       this.payload.model,
     )
+    const history: AnthropicMessagesPayload["messages"] = [
+      ...this.payload.messages,
+      {
+        role: "assistant",
+        content:
+          response.content as import("~/services/protocols/anthropic/types").AnthropicAssistantContentBlock[],
+      },
+    ]
+    const key = sessionKey(this.owner, this.payload, history)
+    const calls = response.content.flatMap((block) =>
+      block.type === "tool_use" ? [block.id] : [],
+    )
+    if (
+      this.keepCheckpoints
+      && this.sessionId
+      && (response.stop_reason === "end_turn" || calls.length)
+    ) {
+      await saveClaudeCheckpoint({
+        configDir: this.configDir,
+        id: this.sessionId,
+        key,
+        replyId: this.lastReplyId ?? response.id,
+        stop: response.stop_reason ?? "",
+        calls,
+      }).catch((error: unknown) => {
+        logger.debug("claude-cli: checkpoint could not be saved", {
+          error: String(error),
+        })
+      })
+    }
     if (response.stop_reason === "tool_use") {
-      this.parkedHistory = [
-        ...this.payload.messages,
-        {
-          role: "assistant",
-          content:
-            response.content as import("~/services/protocols/anthropic/types").AnthropicAssistantContentBlock[],
-        },
-      ]
+      this.parkedHistory = history
       // Register before sending message_stop: callers can answer before the MCP callback.
       for (const block of response.content) {
         if (block.type !== "tool_use") continue
@@ -732,23 +839,14 @@ export class ClaudeCliRun implements BridgeRun {
       this.abort()
       return
     }
-    runRegistry.keepIdle(
-      sessionKey(this.owner, this.payload, [
-        ...this.payload.messages,
-        {
-          role: "assistant",
-          content:
-            response.content as import("~/services/protocols/anthropic/types").AnthropicAssistantContentBlock[],
-        },
-      ]),
-      this,
-    )
+    runRegistry.keepIdle(key, this)
     this.arm(60 * 60_000)
   }
 
   send(payload: AnthropicMessagesPayload, messages = payload.messages): void {
     this.assertAvailable()
     this.payload = payload
+    this.lastReplyId = undefined
     this.arm()
     this.proc.stdin.write(
       JSON.stringify({
@@ -939,7 +1037,14 @@ export class ClaudeCliRun implements BridgeRun {
     // Windows process-tree termination is asynchronous; retain startup files
     // until the CLI has actually stopped reading them.
     void this.proc.exited
-      .then(() => fs.rm(this.tmpDir, { recursive: true, force: true }))
+      .then(async () => {
+        await fs.rm(this.tmpDir, { recursive: true, force: true })
+        const transcript =
+          this.keepCheckpoints && this.sessionId ?
+            await claudeTranscript(this.configDir, this.sessionId)
+          : undefined
+        if (transcript) await fs.rm(transcript, { force: true })
+      })
       .catch((error: unknown) =>
         logger.warn("claude-cli: temporary configuration cleanup failed", {
           error: String(error),
@@ -976,6 +1081,7 @@ function stillRunning(toolUseId: string, name: string): McpToolResult {
 async function startRun(
   context: ClaudeCliRunContext,
   payload: AnthropicMessagesPayload,
+  cold?: ColdResume,
 ): Promise<ClaudeCliRun> {
   context.signal?.throwIfAborted()
   const binary = findClaudeBinary()
@@ -994,7 +1100,7 @@ async function startRun(
     throw new ClaudeCliConcurrencyLimitError(context.connection.id)
   if (release === "machine") throw new ClaudeCliNoRoomError(total)
   try {
-    return await spawnRun(context, payload, binary)
+    return await spawnRun(context, payload, binary, cold)
   } finally {
     release()
   }
@@ -1004,6 +1110,7 @@ async function spawnRun(
   context: ClaudeCliRunContext,
   payload: AnthropicMessagesPayload,
   binary: string,
+  cold?: ColdResume,
 ): Promise<ClaudeCliRun> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "copilot-api-claude-"))
   let ownedByRun = false
@@ -1060,6 +1167,10 @@ async function spawnRun(
       )
     }
     const mode = selectClaudeCliMode(context.connection, payload)
+    const keepCheckpoints = !!context.callerId
+    if (keepCheckpoints)
+      args.splice(args.indexOf("--no-session-persistence"), 1)
+    if (cold) args.push("--resume", cold.id)
     let extraBody =
       payload.safeguards === undefined ?
         undefined
@@ -1087,6 +1198,7 @@ async function spawnRun(
           cwd: home,
           configDir,
           tmpDir,
+          resumeFile: cold?.file,
         }),
         { mode: 0o600 },
       )
@@ -1130,7 +1242,13 @@ async function spawnRun(
       runRegistry.register(run)
     } catch (error) {
       run.abort()
-      throw error
+      context.signal?.throwIfAborted()
+      if (cold)
+        throw new ClaudeCliResumeError(
+          "Claude Code could not initialize the saved session",
+          { cause: error },
+        )
+      throw toHttpError(error)
     }
 
     return run

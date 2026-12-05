@@ -260,6 +260,19 @@ test("an interactive authentication failure from the transcript becomes a 401", 
   expect(runRegistry.size).toBe(0)
 })
 
+test("the interactive cold resume tails only new rows and sends only the new turn", async () => {
+  context.callerId = "interactive-restart-caller"
+  const first = payload()
+  const answer = await collectClaudeCliMessages(context, first)
+  runRegistry.clear()
+  const resumed = JSON.parse(
+    text(await collectClaudeCliMessages(context, next(first, answer))),
+  )
+  expect(resumed.args).toContain("--resume")
+  expect(resumed.args).not.toContain("--session-id")
+  expect(resumed.input).toBe("second turn")
+}, 20_000)
+
 test.each([false, true])(
   "a successful interactive response updates the credential allowance (stream=%s)",
   async (stream) => {
@@ -977,6 +990,45 @@ loopbackTest(
     expect(text(result)).toContain("tool result delivered")
   },
   30_000,
+)
+
+loopbackTest(
+  "an interactive tool answer branches from its saved call after a restart",
+  async () => {
+    process.env.FAKE_TUI_SCENARIO = "tool"
+    context.callerId = "restart-parked-caller"
+    const app = new Hono().route("/_internal/claude-mcp", claudeMcpRoutes)
+    server = Bun.serve({ port: 0, fetch: app.fetch })
+    setClaudeCallbackBaseUrl(`http://127.0.0.1:${server.port}`)
+    const first: AnthropicMessagesPayload = {
+      ...payload(),
+      tools: [{ name: "echo", input_schema: { type: "object" } }],
+    }
+    const reply = await collectClaudeCliMessages(context, first)
+    expect(reply.stop_reason).toBe("tool_use")
+    const follow = next(first, reply)
+    follow.messages[2] = {
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "toolu_tui",
+          content: "recovered result",
+        },
+      ],
+    }
+    runRegistry.clear()
+    const result = JSON.parse(
+      text(await collectClaudeCliMessages(context, follow)),
+    )
+    expect(result.args).toContain("--resume")
+    expect(result.input).toContain("Assistant: \n[tool call echo id=toolu_tui")
+    expect(result.input).toContain(
+      "[tool result id=toolu_tui]\nrecovered result",
+    )
+    expect(result.input).not.toContain("hi 中文")
+  },
+  20_000,
 )
 
 test("interactive startup failure never launches a print request", async () => {

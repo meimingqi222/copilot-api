@@ -86,6 +86,7 @@ function detail(reply: AnthropicResponse): {
   input: unknown
   args: Array<string>
   system?: { flag: string; text: string }
+  recovered?: boolean
 } {
   const block = reply.content.find((item) => item.type === "text")
   if (!block || block.type !== "text") throw new Error("no text")
@@ -145,6 +146,34 @@ async function rejection(promise: Promise<unknown>): Promise<unknown> {
     return error
   }
 }
+
+test("a cold restart sends only the next turn, forks repeat requests and never crosses caller identity", async () => {
+  const owner = { ...context, callerId: "restart-test-alice" }
+  const first = payload()
+  const answer = await collectClaudeCliMessages(owner, first)
+  const follow = nextPayload(first, answer)
+  runRegistry.clear()
+  const [a, b] = await Promise.all([
+    collectClaudeCliMessages(owner, follow).then(detail),
+    collectClaudeCliMessages(owner, follow).then(detail),
+  ])
+  expect(a.pid).not.toBe(detail(answer).pid)
+  for (const branch of [a, b]) {
+    expect(branch.recovered).toBe(true)
+    expect(branch.input).toEqual([{ type: "text", text: "second question" }])
+  }
+  expect(a.args[a.args.indexOf("--resume") + 1]).not.toBe(
+    b.args[b.args.indexOf("--resume") + 1],
+  )
+  const other = detail(
+    await collectClaudeCliMessages(
+      { ...owner, callerId: "restart-test-bob" },
+      follow,
+    ),
+  )
+  expect(other.args).not.toContain("--resume")
+  expect(JSON.stringify(other.input)).toContain("first question")
+}, 20_000)
 
 describe("Claude CLI persistent sessions", () => {
   test("adjacent assistant text blocks reuse the run without ignoring changed whitespace", async () => {

@@ -25,6 +25,7 @@ interface ClaudeTuiConfig {
   cwd: string
   configDir: string
   tmpDir: string
+  resumeFile?: string
 }
 
 const emit = (value: unknown): void => {
@@ -59,7 +60,7 @@ class ClaudeTuiHelper {
   private transcript: string | undefined
   private rows = 0
   private terminalExited: Promise<void> = Promise.resolve()
-  private readonly sessionId = randomUUID()
+  private readonly sessionId: string
   private readonly tapTail = new JsonlTail()
   private readonly transcriptTail = new JsonlTail()
   private readonly events = new ClaudeTuiEvents(emit)
@@ -71,6 +72,9 @@ class ClaudeTuiHelper {
   private readonly cancellation = new AbortController()
   constructor(config: ClaudeTuiConfig) {
     this.config = config
+    const resume = config.args.indexOf("--resume")
+    this.sessionId = resume < 0 ? randomUUID() : config.args[resume + 1]
+    if (resume >= 0) this.transcript = config.resumeFile
     this.images = new ClaudeTuiImages(config.tmpDir)
     this.preload = `.copilot-tui-${this.sessionId}.js`
     this.tapFile = path.join(config.tmpDir, "tap.jsonl")
@@ -150,6 +154,8 @@ class ClaudeTuiHelper {
   private async start(): Promise<void> {
     await fs.writeFile(this.tapFile, "", { mode: 0o600 })
     await fs.writeFile(this.effortFile, "{}", { mode: 0o600 })
+    if (this.transcript)
+      this.transcriptTail.skip((await fs.stat(this.transcript)).size)
     await fs.copyFile(
       path.join(import.meta.dirname, "tui-tap.js"),
       path.join(this.config.cwd, this.preload),
@@ -628,6 +634,17 @@ class ClaudeTuiHelper {
     })()
     return this.stopping
   }
+}
+
+function isResumePlaceholder(row: ReturnType<typeof jsonObject>): boolean {
+  const message = jsonObject(row?.message)
+  return (
+    row?.type === "assistant"
+    && message?.model === "<synthetic>"
+    && Array.isArray(message.content)
+    && message.content.length === 1
+    && jsonObject(message.content[0])?.text === "No response requested."
+  )
 }
 
 export async function runClaudeTuiHelper(args: Array<string>): Promise<number> {
