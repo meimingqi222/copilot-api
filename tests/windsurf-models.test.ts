@@ -328,6 +328,7 @@ function buildCatalogEntry(options: {
   modelId: string
   baseModelId?: string
   baseDisplayName?: string
+  parallelToolCalls?: boolean
 }): ProtobufEncoder {
   const entry = new ProtobufEncoder()
   entry.writeString(1, options.displayName)
@@ -337,6 +338,11 @@ function buildCatalogEntry(options: {
   metadata.writeString(17, options.modelId)
   if (options.baseModelId) {
     metadata.writeString(23, options.baseModelId)
+  }
+  if (options.parallelToolCalls) {
+    const features = new ProtobufEncoder()
+    features.writeBool(21, true)
+    metadata.writeMessage(6, features)
   }
   entry.writeMessage(23, metadata)
 
@@ -373,6 +379,7 @@ function buildCatalogPayload(
     modelId: string
     baseModelId?: string
     baseDisplayName?: string
+    parallelToolCalls?: boolean
   }>,
   vendorGroups?: Record<string, Array<string>>,
 ): Uint8Array {
@@ -556,7 +563,13 @@ test("SWE Lightning variants list one head and keep exact tier pins", () => {
         modelId: `swe-2-1-${tier}-lightning`,
         baseDisplayName: "SWE-2.1 Lightning",
       })),
-      { displayName: "SWE-2.1 High", modelId: "swe-2-1-high" },
+      // Devin lists bare `swe-2-1` as Low effort, ahead of `swe-2-1-high`.
+      { displayName: "SWE-2.1", modelId: "swe-2-1" },
+      {
+        displayName: "SWE-2.1 High",
+        modelId: "swe-2-1-high",
+        parallelToolCalls: true,
+      },
       { displayName: "Nemotron 3.5 Lightning", modelId: nemotron },
       {
         displayName: "Nemotron 3.5 Lightning High",
@@ -595,6 +608,15 @@ test("SWE Lightning variants list one head and keep exact tier pins", () => {
   expect(resolveWindsurfRequestModel(connection, "swe-2-1", "high")).toBe(
     "swe-2-1-high",
   )
+  expect(resolveWindsurfRequestModel(connection, "swe-2-1", undefined)).toBe(
+    "swe-2-1-high",
+  )
+  // The catalog's per-model parallel tool-call feature reaches the mapping.
+  const parallel = (upstreamId: string) =>
+    models.find((m) => m.upstreamId === upstreamId)?.metadata
+      ?.supportsParallelToolCalls
+  expect(parallel("swe-2-1-high")).toBe(true)
+  expect(parallel("swe-2-1-low-lightning")).toBe(false)
 })
 
 test("parseWindsurfVariantTokens handles thinking / fast / priority lanes", () => {

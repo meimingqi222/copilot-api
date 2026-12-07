@@ -248,6 +248,9 @@ export async function createWindsurfAttempt(
       unsigned,
       apiKey,
       requestModel,
+      parallelToolCalls:
+        connection.models?.find((entry) => entry.upstreamId === requestModel)
+          ?.metadata?.supportsParallelToolCalls === true,
       cascadeId: cloudIds.cascadeId,
       promptId: cloudIds.promptId,
       turnIndex,

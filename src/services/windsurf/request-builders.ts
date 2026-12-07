@@ -77,14 +77,6 @@ const CacheControlType = {
 const DEFAULT_WINDSURF_SYSTEM_PROMPT =
   "You are Cascade, a powerful coding assistant."
 
-const DEVIN_DEFAULT_STOP_PATTERNS = [
-  "<|user|>",
-  "<|bot|>",
-  "<|context_request|>",
-  "<|endoftext|>",
-  "<|end_of_turn|>",
-]
-
 // ── Deterministic message ids (mirrors oh-my-pi) ───────────────────────────────
 
 function deterministicUuid(seed: string): string {
@@ -516,30 +508,27 @@ function buildToolDef(tool: Tool, requestModel: string): ProtobufEncoder {
 // ── Configuration block (oh-my-pi CompletionConfiguration) ─────────────────────
 
 function buildConfiguration(payload: ChatCompletionsPayload): ProtobufEncoder {
-  let stopPatterns: Array<string>
-  if (payload.stop && typeof payload.stop === "string") {
-    stopPatterns = [payload.stop, ...DEVIN_DEFAULT_STOP_PATTERNS]
-  } else if (Array.isArray(payload.stop) && payload.stop.length > 0) {
-    stopPatterns = [...payload.stop, ...DEVIN_DEFAULT_STOP_PATTERNS]
-  } else {
-    stopPatterns = DEVIN_DEFAULT_STOP_PATTERNS
-  }
+  // Native devin-cli (3000.6.2–3000.11.3 captures) sends temperature 1,
+  // top_p 0.95, top_k 40, max_newlines 400 and no stop patterns on every
+  // model; Devin serves each model tuned for those. Synthetic `<|user|>`-style
+  // stops could cut legitimate output, so only the client's own are sent.
+  const stopPatterns =
+    typeof payload.stop === "string" ? [payload.stop] : (payload.stop ?? [])
 
   // SWE rejects a zero temperature or top_p with invalid_argument; use
-  // near-greedy sampling instead of the defaults (0.4 and 1).
+  // near-greedy sampling instead.
   const temperature =
-    payload.temperature === 0 ? 0.000001 : (payload.temperature ?? 0.4)
-  const topP = payload.top_p === 0 ? 0.000001 : (payload.top_p ?? 1)
+    payload.temperature === 0 ? 0.000001 : (payload.temperature ?? 1)
+  const topP = payload.top_p === 0 ? 0.000001 : (payload.top_p ?? 0.95)
   const cfg = new ProtobufEncoder()
   cfg.writeVarint(1, 1) // num_completions
   cfg.writeVarint(
     2,
     payload.max_tokens ?? payload.max_completion_tokens ?? 64000,
   )
-  cfg.writeVarint(3, 200) // max_newlines
+  cfg.writeVarint(3, 400) // max_newlines
   cfg.writeDouble(5, temperature) // temperature
-  cfg.writeDouble(6, temperature) // first_temperature
-  cfg.writeVarint(7, 50) // top_k
+  cfg.writeVarint(7, 40) // top_k
   cfg.writeDouble(8, topP) // top_p
   for (const pattern of stopPatterns) {
     cfg.writeString(9, pattern)
@@ -653,6 +642,8 @@ export async function buildRequest(opts: {
   unsigned?: boolean
   apiKey: string
   requestModel: string
+  /** The model's catalog `supports_parallel_tool_calls`; field 11 is its negation. */
+  parallelToolCalls?: boolean
   /** Stable cascade_id (field 16) - reuse across turns for prompt cache. */
   cascadeId: string
   /** Stable per-conversation prompt_id (field 17). */
@@ -800,7 +791,7 @@ export async function buildRequest(opts: {
       Buffer.byteLength(toolInstructions + resolveSystemPrompt(payload)) / 4,
     )
 
-  request.writeBool(11, true) // disable_parallel_tool_calls
+  request.writeBool(11, !opts.parallelToolCalls) // disable_parallel_tool_calls
   request.writeMessage(12, buildToolChoice(payload))
   request.writeMessage(13, buildSystemPromptCacheOptions())
   // Resolve here (not inside the helper) so the reported index is exactly

@@ -246,7 +246,7 @@ describe("Windsurf proto — buildRequest fingerprint", () => {
   test.each([
     [0, 0.3, 0.000001, 0.3],
     [0.2, 0, 0.2, 0.000001],
-    [undefined, undefined, 0.4, 1],
+    [undefined, undefined, 1, 0.95],
   ])(
     "encodes temperature %s and top_p %s without upstream zero rejection",
     async (temperature, top_p, expectedTemperature, expectedTopP) => {
@@ -261,9 +261,15 @@ describe("Windsurf proto — buildRequest fingerprint", () => {
         (node) => node.field === 8,
       )
       const fields = parseMessage(configuration!.raw!, 0, 0)
+      // Native CLI sampling: top_k 40, max_newlines 400, no first_temperature
+      // and no synthetic stop patterns.
+      expect(fields.find((node) => node.field === 7)?.varint).toBe(40)
+      expect(fields.find((node) => node.field === 3)?.varint).toBe(400)
+      expect(fields.some((node) => node.field === 6 || node.field === 9)).toBe(
+        false,
+      )
       for (const [field, expected] of [
         [5, expectedTemperature],
-        [6, expectedTemperature],
         [8, expectedTopP],
       ] as const) {
         const bytes = fields.find((node) => node.field === field)!.raw!
@@ -277,6 +283,26 @@ describe("Windsurf proto — buildRequest fingerprint", () => {
       }
     },
   )
+
+  test("parallel tool calls follow the model's catalog feature", async () => {
+    const disabled = async (parallelToolCalls?: boolean) =>
+      parseMessage(
+        decodeFramedPayload(
+          await buildRequest({
+            payload: basePayload,
+            apiKey: "test-key",
+            requestModel: "swe-2-1-high",
+            parallelToolCalls,
+            cascadeId: "parallel",
+            turnIndex: 0,
+          }),
+        ),
+        0,
+        0,
+      ).find((node) => node.field === 11)?.varint
+    expect(Number(await disabled(true))).toBe(0)
+    expect(Number(await disabled(undefined))).toBe(1)
+  })
 
   test("large requests compress without calling the blocking gzip codec", async () => {
     const content = "long history ".repeat(10000)
@@ -356,7 +382,7 @@ describe("Windsurf proto — buildRequest fingerprint", () => {
     expect(fp.toolCount).toBe(1)
     expect(fp.messageCount).toBe(1)
     expect(fp.hasSystemPrompt).toBe(true)
-    expect(fp.configurationFields).toEqual([1, 2, 3, 5, 6, 7, 8, 9, 11])
+    expect(fp.configurationFields).toEqual([1, 2, 3, 5, 7, 8, 11])
 
     expect(fp.metadata.f1).toBe("devin-cli")
     expect(fp.metadata.f12).toBe("chisel")
