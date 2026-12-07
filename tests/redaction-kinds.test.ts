@@ -29,7 +29,7 @@ test("placeholders are short and named for what they hide", () => {
   )
   expect(masked).toMatch(/\{\{API_KEY_[a-z2-7]{8}\}\} /)
   expect(masked).toMatch(/DB_PASSWORD=\{\{SECRET_[a-z2-7]{8}\}\}/)
-  expect(masked).toMatch(/\{\{HOME_[a-z2-7]{8}\}\}\/work/)
+  expect(masked).toMatch(/\/home\/user0_[a-z2-7]{8}\/work/)
   expect(scope.restoreText(masked)).toBe(
     `key ${KEY} DB_PASSWORD=hello1234 /home/alice/work`,
   )
@@ -139,7 +139,7 @@ test("warn sends values as written and counts them", () => {
   const text = `${KEY} ${KEY} /home/alice/work`
   const masked = scope.maskText(text)
   expect(masked).toContain(`${KEY} ${KEY}`)
-  expect(masked).toContain("{{HOME_")
+  expect(masked).toContain("/home/user0_")
   const diagnostics = scope.diagnostics()
   expect(diagnostics.warned).toBe(1)
   expect(diagnostics.total).toBe(1)
@@ -387,7 +387,7 @@ test("overlapping HOME matches do not turn nested directory names into global re
   const plain = "never edit lib/lib.rs or the library"
   const input = `/Users/alice/home/lib/src/main.rs; ${plain}`
   const masked = scope.maskText(input)
-  expect(masked).toContain("{{HOME_")
+  expect(masked).toContain("/Users/user0_")
   expect(masked).not.toContain("{{USERNAME_")
   expect(masked).toEndWith(plain)
   expect(scope.restoreText(masked)).toBe(input)
@@ -448,4 +448,43 @@ test("large personal batches do not scan the whole text once per known value", (
   expect(fullScans).toBeLessThanOrEqual(8)
   expect(masked.match(/\{\{EMAIL_/g)).toHaveLength(12_000)
   expect(scope.restoreText(masked)).toBe(input)
+})
+
+test("builtin HOME paths keep OS root prefixes, isolate bare usernames from prose, and honor allowlists", () => {
+  const scope = scopeFor()
+  const masked = scope.maskText(
+    "alice works in /Users/alice/work and C:\\Users\\Alice\\repo",
+  )
+  expect(masked).toStartWith("alice works in /Users/user0_")
+  expect(masked).toContain("/work and C:\\Users\\user0_")
+  expect(scope.restoreText(masked)).toBe(
+    "alice works in /Users/alice/work and C:\\Users\\Alice\\repo",
+  )
+
+  // Cross-slash and uppercase model echo restoration
+  const winMasked = scope.maskText("C:\\Users\\Alice\\file")
+  const userToken = winMasked.match(/user0_[a-z2-7]{8}/)![0]
+  expect(scope.restoreText(`C:/Users/${userToken.toUpperCase()}/other`)).toBe(
+    "C:/Users/Alice/other",
+  )
+  expect(scope.restoreText("/Users/user0_zzzzzzzz/other")).toBe(
+    "/Users/user0_zzzzzzzz/other",
+  )
+  expect(scope.restoreText("/Users/user0_12345678/other")).toBe(
+    "/Users/user0_12345678/other",
+  )
+
+  // Allowlist supports both full home prefix (plain or JSON-escaped) and bare username
+  const byPath = scopeFor({ allow: ["/Users/alice", "C:\\Users\\bob"] })
+  expect(
+    byPath.maskText(
+      `/Users/alice/w /Users/carol/w ${JSON.stringify({ p: "C:\\Users\\bob\\x" })}`,
+    ),
+  ).toMatch(
+    /\/Users\/alice\/w \/Users\/user0_[a-z2-7]{8}\/w \{"p":"C:\\\\Users\\\\bob\\\\x"\}/,
+  )
+  const byUser = scopeFor({ allow: ["alice"] })
+  expect(byUser.maskText("/Users/alice/w /home/alice/w /Users/bob/w")).toMatch(
+    /^\/Users\/alice\/w \/home\/alice\/w \/Users\/user0_[a-z2-7]{8}\/w$/,
+  )
 })

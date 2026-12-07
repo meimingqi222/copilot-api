@@ -3,7 +3,11 @@ import { redactionConfigSchema } from "~/lib/redaction/rules"
 import { restoreRedactionStream } from "~/lib/redaction/stream"
 
 const scope = new RedactionScope(
-  redactionConfigSchema.parse({ enabled: true, words: ["private-project"] }),
+  redactionConfigSchema.parse({
+    enabled: true,
+    words: ["private-project"],
+    homePrefixes: ["/srv/restart-prefix"],
+  }),
   "restart-caller",
 )
 
@@ -12,7 +16,7 @@ if (process.argv[2] === "mask") {
     JSON.stringify(
       scope.mask({
         password: "restart-credential",
-        text: "/home/restart-user/work private-project",
+        text: "/home/restart-user/work /srv/restart-prefix/app private-project",
       }),
     ),
   )

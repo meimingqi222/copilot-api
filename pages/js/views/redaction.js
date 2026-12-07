@@ -2,7 +2,7 @@ const REDACTION_SVG_NS = "http://www.w3.org/2000/svg"
 const REDACTION_MORE_LANE = "__more__"
 // Mirrors tokenPattern() in src/lib/redaction/token.ts, including the
 // 32-hex suffix earlier versions sent.
-const REDACTION_TOKEN_SOURCE = String.raw`\{\{(?:BANK_CARD|PRIVATE_KEY|API_KEY|ID_CARD|PASSWORD|SSN|PASSPORT|IBAN|BIRTHDAY|MAC|SERIAL|USERNAME|HOSTNAME|BUCKET|SECRET|EMAIL|PHONE|TOKEN|HOME|WORD|IP)_(?:[a-z2-7]{16}|[a-z2-7]{8}|[a-f0-9]{32})\}\}`
+const REDACTION_TOKEN_SOURCE = String.raw`\{\{(?:BANK_CARD|PRIVATE_KEY|API_KEY|ID_CARD|PASSWORD|SSN|PASSPORT|IBAN|BIRTHDAY|MAC|SERIAL|USERNAME|HOSTNAME|BUCKET|SECRET|EMAIL|PHONE|TOKEN|HOME|WORD|IP)_(?:[a-z2-7]{16}|[a-z2-7]{8}|[a-f0-9]{32})\}\}|\buser0_(?:[a-z2-7]{16}|[a-z2-7]{8})\b`
 const REDACTION_KINDS = ["SECRET", "HOME", "WORD", "PERSONAL"]
 
 function redactionKindCounts(counts) {

@@ -43,13 +43,21 @@ const LABEL_SOURCE = [...REDACTION_LABELS]
   .sort((a, b) => b.length - a.length)
   .join("|")
 
+export const HOME_USER_TOKEN_PREFIX = "user0_"
+
 /**
  * Current suffixes are 8 base32 characters (16 on a hash collision). The
  * 32-hex form is what earlier versions sent; clients still replay it, so it
  * must stay recognized as an opaque placeholder.
  */
 const SUFFIX_SOURCE = "(?:[a-z2-7]{16}|[a-z2-7]{8}|[a-f0-9]{32})"
-const TOKEN_SOURCE = String.raw`\{\{(?:${LABEL_SOURCE})_${SUFFIX_SOURCE}\}\}`
+const HOME_USER_SUFFIX_SOURCE = "(?:[a-z2-7]{16}|[a-z2-7]{8})"
+const HOME_USER_TOKEN_SOURCE = String.raw`\buser0_${HOME_USER_SUFFIX_SOURCE}\b`
+const TOKEN_SOURCE = String.raw`\{\{(?:${LABEL_SOURCE})_${SUFFIX_SOURCE}\}\}|${HOME_USER_TOKEN_SOURCE}`
+
+export function isHomeUserToken(token: string): boolean {
+  return /^user0_(?:[a-z2-7]{16}|[a-z2-7]{8})$/.test(token)
+}
 
 /** Exact placeholders as this proxy writes them. */
 export function tokenPattern(): RegExp {
@@ -58,10 +66,13 @@ export function tokenPattern(): RegExp {
 
 /**
  * Placeholders as a model may echo them: spaces, another case, or one missing
- * closing brace. Both opening braces and an exact mapped suffix are still
- * required for restoration. Group 1 is the label, group 2 the suffix.
+ * closing brace, plus path-shaped home user tokens (`user0_<base32>`). Both
+ * opening braces (for braced tokens) and an exact mapped suffix are still
+ * required for restoration.
  */
-const LOOSE_SOURCE = String.raw`\{\{\s*([A-Za-z_]+?)_([A-Za-z0-9]{16}|[A-Za-z0-9]{8}|[A-Fa-f0-9]{32})\s*\}{1,2}`
+const LOOSE_BRACE_SOURCE = String.raw`\{\{\s*([A-Za-z_]+?)_([A-Za-z0-9]{16}|[A-Za-z0-9]{8}|[A-Fa-f0-9]{32})\s*\}{1,2}`
+const LOOSE_HOME_USER_SOURCE = String.raw`\b([Uu][Ss][Ee][Rr]0)_([A-Za-z0-9]{16}|[A-Za-z0-9]{8})\b`
+const LOOSE_SOURCE = `${LOOSE_BRACE_SOURCE}|${LOOSE_HOME_USER_SOURCE}`
 
 export function loosePattern(): RegExp {
   return new RegExp(LOOSE_SOURCE, "g")
@@ -69,6 +80,13 @@ export function loosePattern(): RegExp {
 
 /** The canonical placeholder a loose match stands for, if it can be one. */
 export function canonicalToken(label: string, suffix: string): string | null {
+  const lower = label.toLowerCase()
+  if (lower === "user0") {
+    const normalized = suffix.toLowerCase()
+    return /^(?:[a-z2-7]{16}|[a-z2-7]{8})$/.test(normalized) ?
+        `${HOME_USER_TOKEN_PREFIX}${normalized}`
+      : null
+  }
   const upper = label.toUpperCase()
   if (!LABEL_SET.has(upper)) return null
   return `{{${upper}_${suffix.toLowerCase()}}}`
@@ -92,11 +110,12 @@ export function base32(bytes: Uint8Array, length: number): string {
   return out
 }
 
-/**
- * The end of a streamed text that may be the start of a placeholder, so it
- * must be held until the next chunk shows whether it is one.
- */
-export function pendingTokenSuffix(text: string): string {
+const HOME_USER_PATH_PENDING =
+  /[/\\](u(?:s(?:e(?:r(?:0(?:_(?:[a-z2-7]{0,16})?)?)?)?)?)?)$/i
+const HOME_USER_BOUNDARY_PENDING =
+  /(?:^|[^A-Za-z0-9_])(user0(?:_(?:[a-z2-7]{0,16})?)?)$/i
+
+function pendingBraceSuffix(text: string): string {
   if (text.endsWith("{") && !text.endsWith("{{")) return "{"
   const start = text.lastIndexOf("{{")
   if (start < 0) return ""
@@ -105,4 +124,17 @@ export function pendingTokenSuffix(text: string): string {
   if (suffix.length > 64) return ""
   // Hold one closing brace until the next chunk can supply the second.
   return /^\{\{\s*[A-Za-z0-9_]*\s*\}?$/.test(suffix) ? suffix : ""
+}
+
+/**
+ * The end of a streamed text that may be the start of a placeholder, so it
+ * must be held until the next chunk shows whether it is one.
+ */
+export function pendingTokenSuffix(text: string): string {
+  let held = pendingBraceSuffix(text)
+  for (const pattern of [HOME_USER_PATH_PENDING, HOME_USER_BOUNDARY_PENDING]) {
+    const candidate = pattern.exec(text)?.[1] ?? ""
+    if (candidate.length > held.length) held = candidate
+  }
+  return held
 }

@@ -210,6 +210,7 @@ test.each([
     const scope = new RedactionScope(
       redactionConfigSchema.parse({
         enabled: true,
+        homePrefixes: label === "HOME" ? [original] : [],
         words: label === "WORD" ? [original] : [],
       }),
       randomUUID(),
@@ -236,12 +237,16 @@ test.each([
 
 test("missing-brace restoration requires the exact mapping allowed by this request", () => {
   const identity = randomUUID()
-  const owner = new RedactionScope(config, identity)
   const original = ["/Users", "brace-mapping-owner"].join("/")
+  const braceConfig = redactionConfigSchema.parse({
+    enabled: true,
+    homePrefixes: [original],
+  })
+  const owner = new RedactionScope(braceConfig, identity)
   const token = owner.maskText(original)
   const malformed = token.slice(0, -1)
   for (const caller of [identity, randomUUID()]) {
-    const request = new RedactionScope(config, caller)
+    const request = new RedactionScope(braceConfig, caller)
     expect(request.maskText(malformed)).toBe(malformed)
     expect(request.restoreText(malformed)).toBe(malformed)
     expect(

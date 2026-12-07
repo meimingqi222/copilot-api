@@ -347,9 +347,9 @@ for (const wire of ["chat", "messages", "responses", "gemini"] as const) {
       const received = await response.text()
       expect(sent).not.toContain("redaction-user")
       expect(sent).not.toContain("verySecret123")
-      expect(sent).toContain("{{HOME_")
+      expect(sent).toContain("/home/user0_")
       expect(sent).toContain("{{SECRET_")
-      expect(received).not.toContain("{{HOME_")
+      expect(received).not.toContain("user0_")
       expect(received).not.toContain("{{SECRET_")
       // SSE repartitions deltas; derive the visible text from the public packets.
       if (!streaming) expect(received).toContain(text)
@@ -555,7 +555,7 @@ test("chat route restores fragmented legacy function_call arguments before retur
     }),
   )
   expect(response.status).toBe(200)
-  expect(sent).toContain("{{HOME_")
+  expect(sent).toContain("/home/user0_")
   expect(sent).not.toContain(path)
   const packets = (await response.text())
     .split("\n")
@@ -706,11 +706,11 @@ test("Claude CLI receives masked stdin, system instructions and MCP definitions,
       expect(raw).not.toContain(value)
       expect(JSON.stringify(received.response)).toContain(value)
     }
-    expect(raw).toContain("{{HOME_")
+    expect(raw).toContain("user0_")
     expect(raw).toContain("{{SECRET_")
     expect(raw).toContain("read_file")
     const echoed = JSON.parse(JSON.parse(raw).content[0].text)
-    expect(echoed.system).toMatch(/^\{\{HOME_[^}]+\}\}\/config$/)
+    expect(echoed.system).toMatch(/^\/Users\/user0_[a-z2-7]{8}\/config$/)
     expect(JSON.stringify(echoed.input)).not.toContain("/config")
   } finally {
     runRegistry.clear()
@@ -778,7 +778,7 @@ test("Claude CLI resumes a pending tool with masked results and restores its rep
     expect(raw).toContain("msg_fake_2")
     expect(raw).not.toContain("redaction-user")
     expect(raw).not.toContain("verySecret123")
-    expect(raw).toContain("{{HOME_")
+    expect(raw).toContain("/home/user0_")
     expect(raw).toContain("{{SECRET_")
     expect(JSON.stringify(second.response)).toContain(text)
   } finally {

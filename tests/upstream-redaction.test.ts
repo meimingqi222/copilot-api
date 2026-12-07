@@ -45,7 +45,7 @@ test("tool results mask Windows homes inside JSON text and restore the exact out
     }
     const masked = scope.mask(input)
     expect(masked.input[0].output).not.toContain("ToolResultFixture")
-    expect(masked.input[0].output).toContain("{{HOME_")
+    expect(masked.input[0].output).toContain("user0_")
     expect(scope.diagnostics().byKind.HOME).toBe(1)
     expect(scope.restore(masked, "fixture")).toEqual(input)
     if (output.startsWith("{"))
@@ -66,8 +66,10 @@ test("Windows home paths mask forward slashes and case variants before dispatch"
     }
     const masked = scope.mask(input)
     expect(masked.messages[0].content).not.toContain(home)
-    expect(masked.messages[0].content).toContain("{{HOME_")
-    expect(masked.messages[0].content).toStartWith("Read {{HOME_")
+    expect(masked.messages[0].content).toContain("user0_")
+    expect(masked.messages[0].content).toStartWith(
+      `Read ${home.slice(0, home.lastIndexOf("Synthetic"))}user0_`,
+    )
     expect(scope.restore(masked, "fixture")).toEqual(input)
     const jsonScope = createScope()
     const tool = {
@@ -89,7 +91,7 @@ test("Windows home paths mask forward slashes and case variants before dispatch"
     }
     const maskedTool = jsonScope.mask(tool)
     expect(maskedTool.messages[0].tool_calls[0].function.arguments).toContain(
-      "{{HOME_",
+      "user0_",
     )
     expect(jsonScope.restore(maskedTool, "fixture")).toEqual(tool)
   }
@@ -522,7 +524,7 @@ test("a home path beyond the inspection prefix retains independent match evidenc
       prepared,
       async () => {
         expect(prepared.messages[1].content).not.toContain(home)
-        expect(prepared.messages[1].content).toStartWith("Read {{HOME_")
+        expect(prepared.messages[1].content).toStartWith("Read c:/users/user0_")
         return { response: { text: "ok" } }
       },
     ),
@@ -533,8 +535,8 @@ test("a home path beyond the inspection prefix retains independent match evidenc
   const detail = getRedactionInspection(record.id)!
   expect(detail.truncated).toBe(true)
   expect(detail.mappings).toHaveLength(1)
-  expect(detail.attempts[0].body).not.toContain("{{HOME_")
-  expect(JSON.stringify(detail.attempts[0].excerpts)).toContain("{{HOME_")
+  expect(detail.attempts[0].body).not.toContain("user0_")
+  expect(JSON.stringify(detail.attempts[0].excerpts)).toContain("user0_")
 })
 
 test("long Codex requests retain tool-output match evidence from the final HTTP body", async () => {
@@ -578,14 +580,14 @@ test("long Codex requests retain tool-output match evidence from the final HTTP 
         ),
     )
     expect(received).not.toContain("ToolEvidenceFixture")
-    expect(received).toContain("{{HOME_")
+    expect(received).toContain("user0_")
     const entry = getRedactionDiagnostics().entries[0]
     expect(entry.byKind.HOME).toBe(1)
     const detail = getRedactionInspection(entry.id)!
     expect(detail.mappings).toHaveLength(1)
     expect(detail.attempts[0].stage).toBe("http")
-    expect(detail.attempts[0].body).not.toContain("{{HOME_")
-    expect(JSON.stringify(detail.attempts[0].excerpts)).toContain("{{HOME_")
+    expect(detail.attempts[0].body).not.toContain("user0_")
+    expect(JSON.stringify(detail.attempts[0].excerpts)).toContain("user0_")
     expect(JSON.stringify(detail)).not.toContain("ToolEvidenceFixture")
     expect(JSON.stringify(getRedactionInspection(entry.id, true))).toContain(
       "ToolEvidenceFixture",
@@ -671,7 +673,7 @@ test("opt-in inspection distinguishes final HTTP bodies, multiple attempts and e
     const revealed = getRedactionInspection(entry.id, true)!
     expect(revealed.input).toBeNull()
     expect(revealed.mappings[0]).toMatchObject({
-      value: original.split("/").slice(0, 3).join("/"),
+      value: "inspection-fixture",
       source: "builtin",
       kind: "HOME",
     })
@@ -1189,7 +1191,9 @@ test("restores every placeholder split position in chat and JSON argument stream
   const scope = createScope()
   const value = 'C:\\Users\\Alice\\a"quoted'
   const token = scope.maskText("C:\\Users\\Alice")
-  for (let split = 1; split < token.length; split++) {
+  const jsonToken = JSON.stringify(token).slice(1, -1)
+  for (let split = 1; split < jsonToken.length; split++) {
+    const textSplit = Math.min(split, token.length)
     const packets = await collect(
       [
         {
@@ -1197,12 +1201,12 @@ test("restores every placeholder split position in chat and JSON argument stream
             {
               index: 0,
               delta: {
-                content: "left " + token.slice(0, split),
+                content: "left " + token.slice(0, textSplit),
                 tool_calls: [
                   {
                     index: 3,
                     function: {
-                      arguments: '{"path":"' + token.slice(0, split),
+                      arguments: '{"path":"' + jsonToken.slice(0, split),
                     },
                   },
                 ],
@@ -1215,12 +1219,12 @@ test("restores every placeholder split position in chat and JSON argument stream
             {
               index: 0,
               delta: {
-                content: token.slice(split) + " right",
+                content: token.slice(textSplit) + " right",
                 tool_calls: [
                   {
                     index: 3,
                     function: {
-                      arguments: token.slice(split) + '\\\\a\\"quoted"}',
+                      arguments: jsonToken.slice(split) + '\\\\a\\"quoted"}',
                     },
                   },
                 ],
@@ -1251,8 +1255,8 @@ test("restores every placeholder split position in chat and JSON argument stream
     expect(JSON.parse(json)).toEqual({ path: value })
     for (const wire of ["legacy-chat", "messages", "responses"]) {
       const chunks = [
-        '{"path":"' + token.slice(0, split),
-        token.slice(split) + '\\\\a\\"quoted"}',
+        '{"path":"' + jsonToken.slice(0, split),
+        jsonToken.slice(split) + '\\\\a\\"quoted"}',
       ]
       const frames = chunks.map((argumentsChunk) =>
         wire === "legacy-chat" ?
@@ -1360,11 +1364,11 @@ test("Responses deltas, final snapshots and Gemini signed thinking agree", async
   )
   expect(
     packets
-      .slice(0, 2)
+      .filter((packet) => packet.type === "response.output_text.delta")
       .map((packet) => packet.delta)
       .join(""),
   ).toBe("/home/alice")
-  expect(packets[2].text).toBe("/home/alice")
+  expect(packets.at(-1)?.text).toBe("/home/alice")
   const signature = sign(token)
   const gemini = await collect(
     [
@@ -1503,8 +1507,8 @@ test("chained Responses inherit only their caller's previous response mappings, 
       })
     const first = await send(caller, original)
     expect(first.status).toBe(200)
-    expect(await first.text()).not.toContain("{{HOME_")
-    expect(upstreamPath).toContain("{{HOME_")
+    expect(await first.text()).not.toContain("user0_")
+    expect(upstreamPath).toContain("/home/user0_")
     const next = await send(
       caller,
       "Continue using the previous directory",
@@ -1525,7 +1529,7 @@ test("chained Responses inherit only their caller's previous response mappings, 
     })
     const third = await send(caller, "Continue again", response.id)
     expect(third.status).toBe(200)
-    expect(await third.text()).not.toContain("{{HOME_")
+    expect(await third.text()).not.toContain("user0_")
     const other = await send(randomUUID(), "Continue", responseId)
     expect(other.status).toBe(200)
     const otherBody = await other.text()
@@ -1701,17 +1705,33 @@ test("signed reasoning aliases replay exact bytes even with empty alternate alia
 })
 
 test("a placeholder inside a credential does not exempt surrounding secret text", () => {
-  const scope = createScope()
   const home = ["", "home", "credential-user"].join("/")
+  const braceScope = new RedactionScope(
+    redactionConfigSchema.parse({ enabled: true, homePrefixes: [home] }),
+    randomUUID(),
+  )
+  const braceToken = braceScope.maskText(home)
+  const bracePayload = { password: `prefix123${braceToken}suffix456` }
+  const braceMasked = braceScope.mask(bracePayload)
+  expect(braceMasked.password).not.toContain("prefix123")
+  expect(braceMasked.password).not.toContain("suffix456")
+  expect(braceMasked.password).toContain(braceToken)
+  expect(braceScope.mask(braceMasked)).toEqual(braceMasked)
+  expect(braceScope.restore(braceMasked, "issuer").password).toBe(
+    `prefix123${home}suffix456`,
+  )
+
+  const scope = createScope()
   const token = scope.maskText(home)
-  const payload = { password: `prefix123${token}suffix456` }
+  const userToken = token.slice("/home/".length)
+  const payload = { password: `prefix123${token}/suffix456` }
   const masked = scope.mask(payload)
   expect(masked.password).not.toContain("prefix123")
   expect(masked.password).not.toContain("suffix456")
-  expect(masked.password).toContain(token)
+  expect(masked.password).toContain(userToken)
   expect(scope.mask(masked)).toEqual(masked)
   expect(scope.restore(masked, "issuer").password).toBe(
-    `prefix123${home}suffix456`,
+    `prefix123${home}/suffix456`,
   )
 })
 
