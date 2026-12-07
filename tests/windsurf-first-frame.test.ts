@@ -435,6 +435,78 @@ describe("Windsurf first-frame resilience", () => {
     }
   }
 
+  // Devin streams identical heartbeat frames (no forwardable delta) while a
+  // model thinks, and thinking text only every tens of seconds; live bytes
+  // must not count as a stall, but heartbeats alone stay bounded.
+  for (const stream of [false, true]) {
+    test.each([
+      ["outlives the idle budget", "60000", "done"],
+      ["stops at the progress cap", "60", undefined],
+    ] as const)(
+      `heartbeat-only thinking %s (stream=${stream})`,
+      async (_name, progressTimeoutMs, finalText) => {
+        process.env.WINDSURF_FIRST_FRAME_TIMEOUT_MS = "30"
+        process.env.WINDSURF_STREAM_IDLE_TIMEOUT_MS = "30"
+        process.env.WINDSURF_STREAM_PROGRESS_TIMEOUT_MS = progressTimeoutMs
+        const heartbeat = new ProtobufEncoder()
+        heartbeat.writeNested(7, (usage) => usage.writeVarint(6, 88))
+        const eos = encodeConnectFrame(new TextEncoder().encode("{}"), false)
+        eos[0] = 2
+        globalThis.fetch = (async (
+          url: string | URL | Request,
+          init?: RequestInit,
+        ) => {
+          if (requestUrl(url).includes("GetUserJwt"))
+            return new Response(encodeAuthResponse("jwt"))
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              async start(controller) {
+                init?.signal?.addEventListener(
+                  "abort",
+                  () => controller.error(new Error("upstream aborted")),
+                  { once: true },
+                )
+                controller.enqueue(encodeTextFrame("partial"))
+                // 150ms of heartbeats, five times the 30ms idle budget.
+                for (let i = 0; i < 30; i++) {
+                  await Bun.sleep(5)
+                  if (init?.signal?.aborted) return
+                  controller.enqueue(
+                    encodeConnectFrame(heartbeat.toUint8Array(), false),
+                  )
+                }
+                if (!finalText) return
+                controller.enqueue(encodeTextFrame(finalText))
+                controller.enqueue(eos)
+                controller.close()
+              },
+            }),
+          )
+        }) as typeof fetch
+
+        const run = async () => {
+          const result = await createWindsurfChatCompletionsOnce(
+            { connection, credential },
+            { ...payload, stream },
+            AbortSignal.timeout(2_000),
+          )
+          return Symbol.asyncIterator in result ? collectEvents(result) : result
+        }
+        try {
+          if (finalText)
+            expect(JSON.stringify(await run())).toContain(finalText)
+          else await expect(run()).rejects.toThrow("stream idle")
+        } finally {
+          Reflect.deleteProperty(
+            process.env,
+            "WINDSURF_STREAM_PROGRESS_TIMEOUT_MS",
+          )
+        }
+        expect(getWindsurfConcurrencySnapshot(connection.id).active).toBe(0)
+      },
+    )
+  }
+
   test.each([false, true])(
     "counts reasoning and tools without per-delta or content logs (stream=%s)",
     async (stream) => {

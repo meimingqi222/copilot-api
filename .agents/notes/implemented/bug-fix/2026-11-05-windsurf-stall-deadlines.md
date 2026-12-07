@@ -22,6 +22,16 @@ and cancels upstream I/O when either deadline expires.
 `WINDSURF_STREAM_IDLE_TIMEOUT_MS` in `src/services/windsurf/config.ts` bounds
 each subsequent wait for a forwardable event, not the entire response. It defaults
 to 60 seconds; zero disables it. Reasoning and tool deltas count as output.
+
+Revised 2026-12-07: both deadlines measure upstream silence, not only the
+wait for a forwardable event. While SWE-2.1 thinks, Devin sends about ten
+identical heartbeat frames per second (field 7 with a constant body, no token
+count) and thinking text only every 30-60 seconds; a live probe saw 130 s of
+heartbeats before the first text. Counting only forwardable events killed such
+streams at 60 s. Now a wait ends after the idle budget with no upstream byte,
+or after `WINDSURF_STREAM_PROGRESS_TIMEOUT_MS` (default 5 minutes; zero keeps
+the old rule) of bytes without a forwardable event. Heartbeats carry no
+progress counter, so a stuck-but-pinging upstream is bounded only by that cap.
 Timeout warnings identify pre-output versus stream-idle waits without recording
 prompts or credentials. Preserve client cancellation and release account capacity.
 
@@ -73,6 +83,9 @@ No CCS settings or service deployment are changed by this patch.
 - `tests/windsurf-first-frame.test.ts::shared HTTP client recovers after header/body stalls in both modes`
   uses a real loopback HTTP upstream and one Bun fetch client, including Connect
   EOS with a body kept open. It is not a live vendor reliability benchmark.
+- `tests/windsurf-first-frame.test.ts::heartbeat-only thinking ${case}` fails
+  on the event-only rule (outlives case, both modes) and passes with live-byte
+  extension; the progress-cap case still times out.
 - `tests/windsurf-stream-start.test.ts::idle deadline resets per event, not per response`
   checks progressing responses outlive the idle budget and that zero disables it.
 

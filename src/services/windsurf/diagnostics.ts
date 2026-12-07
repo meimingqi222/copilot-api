@@ -60,6 +60,11 @@ export class WindsurfAttemptDiagnostics {
     }
   }
 
+  /** `performance.now()` of the last upstream read, for stall deadlines. */
+  lastUpstreamReadAt(): number | undefined {
+    return this.lastReadAt
+  }
+
   frame(bytes: number): void {
     this.frames++
     this.frameBytes += bytes
