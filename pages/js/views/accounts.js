@@ -1266,9 +1266,9 @@ function accountsView() {
     },
 
     claudeCliMode(account) {
-      return account.settings?.claudeCliMode === "interactive" ?
-          "interactive"
-        : "print"
+      return account.settings?.claudeCliMode === "print" ?
+          "print"
+        : "interactive"
     },
 
     async setClaudeCliMode(account, mode) {

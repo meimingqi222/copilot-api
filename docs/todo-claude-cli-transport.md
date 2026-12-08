@@ -2,7 +2,7 @@
 
 > 以下记录最初的实施方案。当前 Claude 账号默认固定走 CLI；找不到二进制会报错，不再自动回落 HTTP。管理界面的 Claude 账户卡片可显式切换 CLI/HTTP，详见 README 的 Claude transport 说明。
 
-> CLI 现支持账号级 `claudeCliMode: "print" | "interactive"`，默认保持 `print`。
+> CLI 现支持账号级 `claudeCliMode: "print" | "interactive"`，默认 `interactive`（与 Magpie 一致），`print` 需显式选择。
 > 交互模式使用 PTY/ConPTY 和会话转录，不能使用 `--no-session-persistence`；
 > 运行结束后删除该会话转录。支持内联图片与公网图片 URL；交互模式不会自动
 > 回退到 `-p`。原生搜索、JSON Schema 和超长输入需手动选择 Print。当前规则见 README。

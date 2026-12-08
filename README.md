@@ -462,7 +462,8 @@ an error and does not silently switch to HTTP. You can also set
 `provider-connections.json`. The global HTTP override above takes precedence.
 
 Under CLI, the account card also selects **Print (-p)** or **Interactive TUI**.
-Print remains the default for existing and new accounts. The choice is stored as
+Interactive is the default for new accounts and for existing accounts with no
+saved choice, matching Magpie. The choice is stored as
 `metadata.claudeCliMode` (`"print"` or `"interactive"`) and applies to new requests;
 runs from another mode are not reused. HTTP ignores this choice.
 

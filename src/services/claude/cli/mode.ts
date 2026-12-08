@@ -9,9 +9,11 @@ type ClaudeCliMode = "print" | "interactive"
 export function configuredClaudeCliMode(
   connection: ProviderConnection,
 ): ClaudeCliMode {
-  return connection.metadata?.claudeCliMode === "interactive" ?
-      "interactive"
-    : "print"
+  // Interactive by default, as in Magpie: the plan counts a -p (sdk-cli)
+  // request at about twice an interactive (cli) one.
+  return connection.metadata?.claudeCliMode === "print" ?
+      "print"
+    : "interactive"
 }
 
 /** A saved interactive choice never starts a print request. */

@@ -951,10 +951,10 @@ const i18n = {
         "检测到本机 agy CLI 时默认走 ACP 协议以降低直连封号风险，未安装则回退 HTTP。点击按钮可切换，全局环境变量 COPILOT_API_ANTIGRAVITY_TRANSPORT 会覆盖此设置。",
       "accounts.antigravityTransportSuccess": "Antigravity 接入方式已更新",
       "accounts.claudeCliMode": "Claude Code 运行模式",
-      "accounts.claudeCliMode.print": "-p 模式（默认）",
-      "accounts.claudeCliMode.interactive": "交互式 TUI 模式",
+      "accounts.claudeCliMode.print": "-p 模式",
+      "accounts.claudeCliMode.interactive": "交互式 TUI 模式（默认）",
       "accounts.claudeCliModeHint":
-        "保存后对新请求生效。交互模式使用真实伪终端，支持图片与流式输出；不会自动回退到 -p。原生搜索、JSON Schema 和超过 400 KB 的提示词需手动选择 -p 模式。",
+        "保存后对新请求生效。默认交互模式：使用真实伪终端，按普通 CLI 用户计入套餐额度（-p 约占两倍），支持图片与流式输出，不会自动回退到 -p。原生搜索、JSON Schema 和超过 400 KB 的提示词需手动选择 -p 模式。",
       "accounts.claudeCliModeSuccess": "Claude Code 运行模式已更新",
       "accounts.claudeCli.missing":
         "未检测到 Claude Code CLI，当前无法使用 CLI 接入。请在运行 copilot-api 的服务器或容器中安装 Claude Code，并确保服务进程能找到 claude 命令；安装后刷新此页重新检测。也可手动切换为 HTTP（旧版）。",
@@ -3254,10 +3254,10 @@ const i18n = {
         "Defaults to ACP via local agy CLI when installed to reduce direct-API ban risk, or falls back to HTTP. Click to switch. COPILOT_API_ANTIGRAVITY_TRANSPORT overrides this choice.",
       "accounts.antigravityTransportSuccess": "Antigravity transport updated",
       "accounts.claudeCliMode": "Claude Code run mode",
-      "accounts.claudeCliMode.print": "Print (-p, default)",
-      "accounts.claudeCliMode.interactive": "Interactive TUI",
+      "accounts.claudeCliMode.print": "Print (-p)",
+      "accounts.claudeCliMode.interactive": "Interactive TUI (default)",
       "accounts.claudeCliModeHint":
-        "Applies to new requests after saving. Interactive mode uses a real PTY with images and streaming; it never falls back to -p. Select Print manually for native search, JSON Schema or prompts over 400 KB.",
+        "Applies to new requests after saving. Interactive (default) uses a real PTY and counts against the plan as an ordinary CLI user (-p costs about twice as much); it supports images and streaming and never falls back to -p. Select Print manually for native search, JSON Schema or prompts over 400 KB.",
       "accounts.claudeCliModeSuccess": "Claude Code run mode updated",
       "accounts.claudeCli.missing":
         "Claude Code CLI was not found; CLI transport cannot run. Install Claude Code on the server or in the container running copilot-api and make the claude command accessible to the service process. Refresh this page after installation to check again, or manually select HTTP (legacy).",

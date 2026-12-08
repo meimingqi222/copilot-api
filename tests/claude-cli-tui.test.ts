@@ -126,8 +126,12 @@ function next(
   }
 }
 
-test("mode selection preserves -p defaults and SDK-only contracts", () => {
+test("mode selection defaults to interactive and keeps explicit -p and SDK-only contracts", () => {
   const request = payload()
+  // An account with no saved choice runs interactive, as in Magpie.
+  expect(
+    selectClaudeCliMode(testConnection({ metadata: {} }), request).mode,
+  ).toBe("interactive")
   expect(selectClaudeCliMode(testConnection(), request).mode).toBe("print")
   expect(selectClaudeCliMode(context.connection, request).mode).toBe(
     "interactive",

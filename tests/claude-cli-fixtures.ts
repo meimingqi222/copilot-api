@@ -49,6 +49,9 @@ export function testConnection(
     priority: 1,
     credentials: [testCredential()],
     createdAt: Date.now(),
+    // Interactive is the product default; these fixtures drive the fake
+    // `claude -p`, so they pick print explicitly.
+    metadata: { claudeCliMode: "print" },
     ...overrides,
   }
 }
