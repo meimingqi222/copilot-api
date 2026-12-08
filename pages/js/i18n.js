@@ -1280,6 +1280,7 @@ const i18n = {
       "quota.oauth.trae.seatUsage": "席位用量",
       "quota.oauth.trae.asideCredits": "积分（仅供参考）",
       "quota.oauth.qoder.credits": "Credits",
+      "quota.oauth.codebuddy.credits": "积分余额",
       "quota.oauth.codebuddy.packages": "套餐数",
       "quota.oauth.xai.planLabel": "套餐",
       "quota.oauth.xai.planBasic": "Basic",

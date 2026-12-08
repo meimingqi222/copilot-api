@@ -5797,12 +5797,12 @@
                                     <span
                                       x-show="!row.hideBar && isCriticalQuota(row)"
                                       class="quota-meter-badge-critical"
-                                      x-text="t('quota.criticalRemaining', { percent: row.remainingPercent }) || ('仅剩 ' + row.valueText)"
+                                      x-text="t('quota.criticalRemaining', { percent: criticalPercent(row) }) || ('仅剩 ' + row.valueText)"
                                     ></span>
                                     <span
                                       class="quota-meter-percent"
                                       :class="!row.hideBar && row.remainingPercent > 50 ? 'text-[var(--apple-green)]' : ''"
-                                      x-show="row.valueText && (row.hideBar || !isCriticalQuota(row))"
+                                      x-show="row.valueText && (row.hideBar || !isCriticalQuota(row) || !/^\d+(?:\.\d+)?%$/.test(row.valueText))"
                                       x-text="row.valueText"
                                     ></span>
                                     <span

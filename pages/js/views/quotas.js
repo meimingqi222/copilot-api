@@ -99,6 +99,10 @@ function quotasView() {
       return QuotaDisplay.isCriticalQuota(row)
     },
 
+    criticalPercent(row) {
+      return QuotaDisplay.formatCriticalPercent(row.remainingPercent)
+    },
+
     toggleCreditDetails(accountId) {
       this.showCreditDetails = {
         ...this.showCreditDetails,
