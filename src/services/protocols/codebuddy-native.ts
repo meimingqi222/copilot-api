@@ -92,7 +92,13 @@ const CODEBUDDY_USER_AGENT = "CLI/2.148.0 CodeBuddy/2.148.0"
 const CODEBUDDY_PRODUCT = "SaaS"
 const CODEBUDDY_IDE_VERSION = "2.148.0"
 const CODEBUDDY_STAINLESS_PACKAGE_VERSION = "6.25.0"
-const MESSAGES_ID_SALT = randomUUID()
+/**
+ * Conversation ids are derived, never random: WorkBuddy keeps a prompt cache
+ * per X-Conversation-ID, so a conversation must keep its id across turns and
+ * across restarts. Magpie's WorkBuddy plugin measured a restart that changed
+ * the id dropping one conversation from 387,584 cached tokens to 640.
+ */
+const CONVERSATION_ID_SALT = "codebuddy-conversation-v1"
 
 /**
  * 从 connection 解析 chat completions base URL。
@@ -708,12 +714,22 @@ function usesCodebuddyMessages(isCn: boolean, model: string): boolean {
   return isCn && /^claude-/i.test(model)
 }
 
-function setCodebuddyMessagesConversation(
+/**
+ * Names the conversation and the turn as WorkBuddy's own client does: one
+ * X-Conversation-ID for every request of a conversation, one
+ * X-Conversation-Request-ID for every step of one user send. Shared by the
+ * Messages and Chat paths; a tool result is not a new send on either.
+ */
+function setCodebuddyConversation(
   headers: Headers,
-  params: AdapterParams<AnthropicMessagesPayload>,
+  params: Pick<
+    AdapterParams<AnthropicMessagesPayload>,
+    "connection" | "credential" | "ctx"
+  >,
+  messages: ReadonlyArray<{ role: string; content?: unknown }>,
 ): void {
-  const { connection, credential, payload, ctx } = params
-  const firstUser = payload.messages.find((message) => message.role === "user")
+  const { connection, credential, ctx } = params
+  const firstUser = messages.find((message) => message.role === "user")
   const session =
     ctx?.forwardedHeaders?.["x-claude-code-session-id"]
     ?? ctx?.forwardedHeaders?.["session_id"]
@@ -725,7 +741,7 @@ function setCodebuddyMessagesConversation(
   const sessionKey = createHash("sha256")
     .update(
       JSON.stringify([
-        MESSAGES_ID_SALT,
+        CONVERSATION_ID_SALT,
         connection.id,
         credential.id,
         scope,
@@ -734,11 +750,13 @@ function setCodebuddyMessagesConversation(
     )
     .update(session ?? JSON.stringify(firstUser?.content))
     .digest("hex")
-  const lastUser = payload.messages.findLastIndex(
+  const lastUser = messages.findLastIndex(
     (message) =>
       message.role === "user"
       && (!Array.isArray(message.content)
-        || message.content.some((block) => block.type !== "tool_result")),
+        || message.content.some(
+          (block: { type?: unknown }) => block?.type !== "tool_result",
+        )),
   )
   if (!new Headers(connection.headers).has("X-Conversation-ID")) {
     headers.set("X-Conversation-ID", sessionKey.slice(0, 32))
@@ -749,11 +767,7 @@ function setCodebuddyMessagesConversation(
   ) {
     const turn = createHash("sha256")
       .update(
-        JSON.stringify([
-          sessionKey,
-          lastUser,
-          payload.messages[lastUser].content,
-        ]),
+        JSON.stringify([sessionKey, lastUser, messages[lastUser]?.content]),
       )
       .digest("hex")
       .slice(0, 32)
@@ -1070,7 +1084,7 @@ export const codebuddyNativeAdapter: ProtocolAdapter = {
         const headers = new Headers(
           buildCodebuddyHeaders(connection, credential, token),
         )
-        setCodebuddyMessagesConversation(headers, params)
+        setCodebuddyConversation(headers, params, params.payload.messages)
         headers.set("Accept", "text/event-stream")
         headers.set(
           "anthropic-version",
@@ -1114,13 +1128,8 @@ export const codebuddyNativeAdapter: ProtocolAdapter = {
     }
   },
 
-  async createChatCompletions({
-    target,
-    connection,
-    credential,
-    payload,
-    signal,
-  }) {
+  async createChatCompletions(params) {
+    const { target, connection, credential, payload, signal } = params
     // CodeBuddy 后端只支持流式，强制 stream: true。
     // 通用归一化（克隆 + 角色/tool_choice/image_url/空 content/tool 配对）
     // 由共享模块完成，且不污染调用方用于 failover 的原始 payload。
@@ -1179,8 +1188,11 @@ export const codebuddyNativeAdapter: ProtocolAdapter = {
         credential,
         signal,
         (token) => {
-          const headers = buildCodebuddyHeaders(connection, credential, token)
-          headers.Accept = "application/json, text/event-stream"
+          const headers = new Headers(
+            buildCodebuddyHeaders(connection, credential, token),
+          )
+          setCodebuddyConversation(headers, params, payload.messages)
+          headers.set("Accept", "application/json, text/event-stream")
           return fetch(
             url,
             connectionFetchInit(connection, {
