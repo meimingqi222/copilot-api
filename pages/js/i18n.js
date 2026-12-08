@@ -847,11 +847,18 @@ const i18n = {
         "粘贴授权码、回调 URL 或 devin-session-token$...",
       "accounts.oauth.windsurfCallbackHint":
         "在打开的 Devin 页面完成登录后，将授权码（或 session token）粘贴到这里；token 粘贴可跳过换取步骤。",
-      "accounts.oauth.claudeCallbackLabel": "Claude 回调地址",
-      "accounts.oauth.claudeCallbackPlaceholder":
-        "http://localhost:54545/callback?code=...&state=...",
+      "accounts.oauth.claudeManualInstruction":
+        "请在自己的浏览器中打开授权页面并同意授权，页面会显示一段授权码。登录由服务器上的 Claude Code 完成，无需开放回调端口。",
+      "accounts.oauth.claudeCallbackLabel": "Claude 授权码",
+      "accounts.oauth.claudeCallbackPlaceholder": "粘贴授权页显示的 code#state",
       "accounts.oauth.claudeCallbackHint":
-        "授权后浏览器会跳转到 localhost，复制完整地址粘贴到这里。",
+        "登录由服务器上的 Claude Code（claude auth login）完成：在打开的页面授权后，复制页面显示的授权码粘贴到这里。",
+      "accounts.pat.claude.login": "Setup Token",
+      "accounts.pat.claude.label": "Claude setup-token",
+      "accounts.pat.claude.placeholder": "sk-ant-oat01-...",
+      "accounts.pat.claude.hint":
+        "在装了 Claude Code 的电脑上运行 claude setup-token，把打印的 token 粘贴到这里。它只有推理权限，有效期一年：不会自动续期，额度卡片也读不到。",
+      "accounts.pat.claude.required": "请粘贴 claude setup-token 打印的 token",
       "accounts.oauth.codexCallbackLabel": "Codex 回调地址",
       "accounts.oauth.codexCallbackPlaceholder":
         "http://localhost:1455/auth/callback?code=...&state=...",
@@ -3147,11 +3154,20 @@ const i18n = {
         "Paste auth code, callback URL, or devin-session-token$...",
       "accounts.oauth.windsurfCallbackHint":
         "After signing in on the Devin page, paste the auth code (or session token) here; pasting a token skips the exchange step.",
-      "accounts.oauth.claudeCallbackLabel": "Claude callback URL",
+      "accounts.oauth.claudeManualInstruction":
+        "Open the authorization page in your own browser and approve it; the page then shows an authorization code. Claude Code on the server completes the sign-in, so no callback port is needed.",
+      "accounts.oauth.claudeCallbackLabel": "Claude authorization code",
       "accounts.oauth.claudeCallbackPlaceholder":
-        "http://localhost:54545/callback?code=...&state=...",
+        "Paste the code#state the page shows",
       "accounts.oauth.claudeCallbackHint":
-        "After authorization, copy the full localhost callback URL from your browser.",
+        "Claude Code on the server signs in (claude auth login): authorize on the page that opened, then paste the code it shows here.",
+      "accounts.pat.claude.login": "Setup token",
+      "accounts.pat.claude.label": "Claude setup-token",
+      "accounts.pat.claude.placeholder": "sk-ant-oat01-...",
+      "accounts.pat.claude.hint":
+        "Run claude setup-token on any computer with Claude Code and paste the token it prints. It can only run models and lasts a year: it is never renewed, and its usage card can't be read.",
+      "accounts.pat.claude.required":
+        "Paste the token claude setup-token printed",
       "accounts.oauth.codexCallbackLabel": "Codex callback URL",
       "accounts.oauth.codexCallbackPlaceholder":
         "http://localhost:1455/auth/callback?code=...&state=...",

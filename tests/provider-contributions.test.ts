@@ -35,7 +35,6 @@ describe("provider contributions", () => {
 
   test("callback compatibility view enumerates only owners and preserves provider-specific options", () => {
     const ids = [
-      "claude",
       "codex",
       "xai",
       "antigravity",
@@ -54,6 +53,8 @@ describe("provider contributions", () => {
     ]
     expect(Object.keys(OAUTH_CALLBACK_CONFIGS).sort()).toEqual(ids.sort())
     expect("copilot" in OAUTH_CALLBACK_CONFIGS).toBe(false)
+    // Claude Code's own `auth login` takes the pasted code; nothing listens here.
+    expect("claude" in OAUTH_CALLBACK_CONFIGS).toBe(false)
     expect("codex" in OAUTH_CALLBACK_CONFIGS).toBe(true)
     expect(
       Object.getOwnPropertyDescriptor(OAUTH_CALLBACK_CONFIGS, "kimi"),

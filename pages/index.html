@@ -2406,7 +2406,7 @@
                     >
                       <i data-lucide="file-key" class="w-3.5 h-3.5"></i>
                       <span
-                        x-text="t(getProviderMeta(newAccount.provider).importMethod === 'pat' ? 'accounts.pat.login' : 'accounts.authMethod.manual')"
+                        x-text="getProviderMeta(newAccount.provider).importMethod === 'pat' ? patText('login') : t('accounts.authMethod.manual')"
                       ></span>
                     </button>
                   </div>
@@ -2576,7 +2576,7 @@
                     <label
                       for="account-pat"
                       class="form-label"
-                      x-text="t('accounts.pat.label')"
+                      x-text="patText('label')"
                     ></label>
                     <input
                       id="account-pat"
@@ -2585,14 +2585,14 @@
                       autocomplete="off"
                       spellcheck="false"
                       class="form-input font-mono text-sm"
-                      :placeholder="t('accounts.pat.placeholder')"
+                      :placeholder="patText('placeholder')"
                       :disabled="patSubmitting"
                       aria-describedby="account-pat-hint"
                     />
                     <p
                       id="account-pat-hint"
                       class="text-xs text-[var(--apple-text-secondary)]"
-                      x-text="t('accounts.pat.hint')"
+                      x-text="patText('hint')"
                     ></p>
                   </div>
 
@@ -2732,7 +2732,7 @@
                     <div>
                       <p
                         class="text-body text-[var(--apple-text-secondary)] mb-4"
-                        x-text="needsManualOAuthCallback() ? t('accounts.oauth.manualInstruction') : t('accounts.oauth.instruction')"
+                        x-text="needsManualOAuthCallback() ? oauthManualInstruction() : t('accounts.oauth.instruction')"
                       ></p>
                       <a
                         :href="oauthFlowData.authUrl"

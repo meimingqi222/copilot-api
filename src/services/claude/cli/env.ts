@@ -8,9 +8,10 @@
  *    这些变量如果漏进子进程，真 Claude Code 会反过来打 copilot-api，
  *    形成自环；`CLAUDECODE*` 那组则会让 CLI 以为自己在嵌套会话里。
  *
- * 2. **注入账号**：`CLAUDE_CODE_OAUTH_TOKEN` 是 CLI 的"直接给定 OAuth token、
- *    绕过凭证存储"开关。旁挂账号靠它注入，CLI 因此不读也不写 `~/.claude`
- *    里的凭证 —— refresh token 的唯一持有者仍然是 copilot-api 的刷新链路。
+ * 2. **注入账号**：有 refresh token 的账号把登录放在自己的 `CLAUDE_CONFIG_DIR`
+ *    里，由 Claude Code 自己续期（./credentials）。只有 setup-token 这类没有
+ *    refresh token 的账号才经 `CLAUDE_CODE_OAUTH_TOKEN`（"直接给定 OAuth token、
+ *    绕过凭证存储"开关）注入。
  */
 
 import { CLAUDE_START_VALUE_MAX } from "~/services/claude/cli/args"

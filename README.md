@@ -447,8 +447,11 @@ third-party traffic and routed to Extra Usage, however perfect the wire
 fingerprint is. Driving the real binary keeps the request genuinely Claude
 Code's own.
 
-The `cli` transport needs Claude Code installed and signed in
-(`claude auth login`). Overrides:
+Claude accounts need Claude Code installed on the server, whichever transport
+they use: adding an account runs `claude auth login --claudeai` there (paste
+the code the page shows), and Claude Code renews each account's sign-in in that
+account's own config directory. A `claude setup-token` can be added instead;
+it is used as is and never renewed. Overrides:
 
 ```bash
 # force the legacy HTTP transport globally (also a rollback switch)

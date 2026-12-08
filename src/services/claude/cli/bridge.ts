@@ -22,7 +22,11 @@ import os from "node:os"
 import path from "node:path"
 
 import { createLogger } from "~/lib/logger"
-import { getConnectionProxyUrl } from "~/lib/provider-connections"
+import {
+  getConnectionProxyUrl,
+  getCredentialContextString,
+} from "~/lib/provider-connections"
+import { claudeUsesTokenEnv } from "~/services/claude/cli/credentials"
 import type {
   ApiCredential,
   ProviderConnection,
@@ -170,7 +174,7 @@ export interface ClaudeCliRunContext {
   credential: ApiCredential
   /** 调用方请求的模型 id。 */
   model: string
-  /** 该 connection 的 OAuth access token。 */
+  /** 该 connection 当前的 access token；只在 token 模式下交给 CLI。 */
   accessToken: string
   userAgent?: string
   callerId?: string
@@ -290,7 +294,10 @@ function sessionOwner(
         context.credential.id,
         context.callerId,
         context.model,
-        context.accessToken,
+        // Claude Code 自己刷新的 token 每次都变；按登录的账号区分即可。
+        claudeUsesTokenEnv(context.connection) ?
+          context.accessToken
+        : getCredentialContextString(context.connection, "oauthAccountId"),
         configuredClaudeCliMode(context.connection),
         selectClaudeCliMode(context.connection, payload).mode,
         getConnectionProxyUrl(context.connection),
@@ -1228,7 +1235,12 @@ async function spawnRun(
     const proc = Bun.spawn(command, {
       cwd: home,
       env: cleanClaudeEnv(process.env, {
-        oauthToken: context.accessToken,
+        // 有 refresh token 的账号由 Claude Code 在配置目录里自己续期；
+        // 只有 setup-token / 只给了 access token 的账号经环境变量注入。
+        oauthToken:
+          claudeUsesTokenEnv(context.connection) ?
+            context.accessToken
+          : undefined,
         proxyUrl: getConnectionProxyUrl(context.connection),
         // 让 CLI 的配置与会话（含对话转录）落在我们自己的目录里，
         // 而不是用户的 ~/.claude。已实测确认不影响 token 认证。

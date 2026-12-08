@@ -27,6 +27,10 @@ import {
 import { serializeAndPatchCchBody, createClaudeBillingHeader } from "./cch"
 import { collectClaudeCliMessages, streamClaudeCliMessages } from "./cli/bridge"
 import { toHttpError } from "./cli/errors"
+import {
+  ClaudeSignInClearedError,
+  prepareClaudeCliSignIn,
+} from "./cli/credentials"
 import { resolveClaudeTransport } from "./cli/transport"
 import {
   CLAUDE_CODE_MAX_OUTPUT_TOKENS,
@@ -363,6 +367,11 @@ export async function createClaudeMessagesOnce(
     throw toHttpError(error)
   }
   if (transport === "cli") {
+    try {
+      await prepareClaudeCliSignIn(connection)
+    } catch (error) {
+      throw toHttpError(error, error instanceof ClaudeSignInClearedError)
+    }
     // Protect the caller payload before rendering stdin, MCP definitions or resumed tool results.
     payload = maskUpstream(payload)
     const user = ctx?.c?.get("userId") as string | undefined

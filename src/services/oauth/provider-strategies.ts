@@ -33,6 +33,8 @@ export function isCallbackOAuthCapableProvider(
 ): provider is OAuthFlowProvider {
   const strategy = getOAuthStrategy(provider)
   return (
-    strategy?.flowType === "pkce-callback" || strategy?.flowType === "callback"
+    strategy?.flowType === "pkce-callback"
+    || strategy?.flowType === "callback"
+    || strategy?.flowType === "paste"
   )
 }
