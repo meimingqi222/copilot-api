@@ -229,6 +229,7 @@ export interface ResponsesPayload {
   metadata?: Record<string, unknown>
   parallel_tool_calls?: boolean | null
   previous_response_id?: string | null
+  prompt_cache_key?: string | null
   stream?: boolean | null
   service_tier?: OpenAIServiceTier | null
   store?: boolean | null
