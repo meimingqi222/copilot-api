@@ -53,6 +53,11 @@ copilot-api 的 Aeon 是 Magpie codex-aeon 插件的早期移植子集。真机�
   usage 重放、停靠时无 usage 时合成估算 usage；EOF 时零输出重
   Attach 一次，已有最终输出但无 `turnCompleted` 按完成处理，否则
   502，不再回空答案。
+- 停靠续轮的判定先于配置指纹：客户端第二轮常省略第一轮的
+  `tool_choice`，若指纹不匹配就新开线程重放，模型会无视 transcript
+  里的工具结果重新调用——CCS 真机复现过（`dc5a9076` 修）。续轮仍
+  要求历史前缀哈希对齐；漂移时落盘保留线程 Prewarm 时的指纹，
+  不要把续轮的新配置写成线程指纹。
 - `previous_response_id`：响应 id 仍是稳定的 `resp_<threadId>`
   （线程键的一部分，不要改成每轮唯一）；`shouldUseAeon` 认本连接
   已登记的链，`planAeonChainedTurn` 把 delta 直接落到云线程。
@@ -92,8 +97,9 @@ Aeon 与插件在真机上验证过的行为对齐：同名工具不再被云内
 
 - `tests/codex-aeon.test.ts`
 
-Proved: 12/12 通过 —— 原 3 个（增量复用、停靠应答/过期回退、
-编辑历史重放）加上本批 9 个：RPC 200+code5 的停靠过期回退、
+Proved: 13/13 通过 —— 原 3 个（增量复用、停靠应答/过期回退、
+编辑历史重放）加上本批 10 个（含 `tool_choice` 漂移不绑架停靠续轮）：
+RPC 200+code5 的停靠过期回退、
 内置工具别名与 custom 往返、命名空间分组往返、工具输出截断、
 `ultra`→`max` 与 `priority`→`fast`、链式 delta 复用与外来 id
 拒绝、空 EOF 重 Attach 与 `itemCompleted` 对账、`tool_choice:
@@ -101,3 +107,5 @@ none` 不下发、Prewarm 403 去覆盖重试。`lint`、`typecheck`、
 `knip`、`prettier --check`（改动文件）全过；`reasoning-effort.test.ts`
 有一个与本改动无关的既有失败（Windows `EBUSY` 删临时目录，
 stash 掉本改动后同样复现）。
+真机：CCS（`gpt-6.2-sol`，Aeon 账号）强制 `read_file` 两轮——
+修复前第二轮重复调用工具，修复后直接以工具结果作答。
