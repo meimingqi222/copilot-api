@@ -957,6 +957,12 @@ const i18n = {
       "accounts.antigravityTransportHint":
         "检测到本机 agy CLI 时默认走 ACP 协议以降低直连封号风险，未安装则回退 HTTP。点击按钮可切换，全局环境变量 COPILOT_API_ANTIGRAVITY_TRANSPORT 会覆盖此设置。",
       "accounts.antigravityTransportSuccess": "Antigravity 接入方式已更新",
+      "accounts.codexTransport": "Codex 接入方式",
+      "accounts.codexTransport.responses": "Responses（默认）",
+      "accounts.codexTransport.aeon": "Codex Aeon 云线程",
+      "accounts.codexTransportHint":
+        "Aeon 走 Codex 桌面版的云端线程：会话保存在上游，每轮只发新增内容，缓存命中更高。联网搜索、压缩等请求仍走 Responses。全局环境变量 COPILOT_API_CODEX_TRANSPORT 会覆盖此设置。",
+      "accounts.codexTransportSuccess": "Codex 接入方式已更新",
       "accounts.claudeCliMode": "Claude Code 运行模式",
       "accounts.claudeCliMode.print": "-p 模式",
       "accounts.claudeCliMode.interactive": "交互式 TUI 模式（默认）",
@@ -3270,6 +3276,12 @@ const i18n = {
       "accounts.antigravityTransportHint":
         "Defaults to ACP via local agy CLI when installed to reduce direct-API ban risk, or falls back to HTTP. Click to switch. COPILOT_API_ANTIGRAVITY_TRANSPORT overrides this choice.",
       "accounts.antigravityTransportSuccess": "Antigravity transport updated",
+      "accounts.codexTransport": "Codex transport",
+      "accounts.codexTransport.responses": "Responses (default)",
+      "accounts.codexTransport.aeon": "Codex Aeon cloud threads",
+      "accounts.codexTransportHint":
+        "Aeon uses the cloud threads of Codex Desktop: the upstream keeps the conversation and each turn sends only what is new, so the prompt cache hits more. Web search and compaction still use Responses. COPILOT_API_CODEX_TRANSPORT overrides this choice.",
+      "accounts.codexTransportSuccess": "Codex transport updated",
       "accounts.claudeCliMode": "Claude Code run mode",
       "accounts.claudeCliMode.print": "Print (-p)",
       "accounts.claudeCliMode.interactive": "Interactive TUI (default)",

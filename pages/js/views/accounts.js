@@ -1339,6 +1339,24 @@ function accountsView() {
       }
     },
 
+    codexTransport(account) {
+      return account.settings?.codexTransport === "aeon" ? "aeon" : "responses"
+    },
+
+    async toggleCodexTransport(account) {
+      const nextTransport =
+        this.codexTransport(account) === "aeon" ? "responses" : "aeon"
+      try {
+        const result = await API.accounts.update(account.id, {
+          settings: { codexTransport: nextTransport },
+        })
+        account.settings = result.account.settings
+        this.showToast(I18n.t("accounts.codexTransportSuccess"), "success")
+      } catch {
+        this.showToast(I18n.t("error.update"), "error")
+      }
+    },
+
     async decreasePriority(account) {
       const newPriority = Math.max(0, (account.priority ?? 0) - 1)
       account.priority = newPriority

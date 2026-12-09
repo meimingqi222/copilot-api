@@ -73,6 +73,11 @@ export function publicAccountFromConnection(
       settings.antigravityTransport = conn.metadata.antigravityTransport
     }
   }
+  if (provider === "codex") {
+    delete settings.codexTransport
+    if (conn.metadata?.codexTransport === "aeon")
+      settings.codexTransport = "aeon"
+  }
   const authStatus = getConnectionAuthStatus(conn)
   const authError = getConnectionAuthError(conn)
   const quotaState = getConnectionQuotaState(conn)

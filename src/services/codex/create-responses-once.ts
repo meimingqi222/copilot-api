@@ -76,6 +76,8 @@ import {
   postCodexResponses,
   runLegacyCompactEntry,
 } from "./compact"
+import { shouldUseAeon } from "./aeon/transport"
+import { createAeonResponses } from "./aeon/turn"
 import { buildCodexHeaders } from "./headers"
 import {
   resolveCodexExtraHeaders,
@@ -175,6 +177,10 @@ async function createCodexResponsesOnceImpl(
 ): Promise<AsyncIterable<CopilotStreamEventLike> | ResponsesResponse> {
   if (connection.protocol !== "codex-native") {
     throw new Error("Codex responses requires a Codex OAuth connection")
+  }
+
+  if (shouldUseAeon(connection, payload, ctx)) {
+    return createAeonResponses({ connection, credential }, payload, signal, ctx)
   }
 
   if (ctx?.compact) {
