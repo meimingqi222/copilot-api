@@ -7,6 +7,12 @@
  * prompt cache warm. A request whose history no longer matches what the
  * thread holds (edited, compacted, another model or tool set) starts a fresh
  * thread and replays the history as one message.
+ *
+ * A `previous_response_id` chaining client sends only its delta and never
+ * the history this module hashes, so a thread reached that way is marked
+ * `historyHash: null`: the delta still lands on the right cloud thread, but
+ * the next full-history request can no longer prove the prefix and starts
+ * fresh instead of guessing.
  */
 import { createHash } from "node:crypto"
 
@@ -24,32 +30,50 @@ export interface PendingToolCall {
   requestId: string
 }
 
+/** The last usage snapshot a thread reported; used to spot stale replays. */
+export interface AeonUsageSnapshot {
+  inputTokens: number
+  cachedInputTokens: number
+  outputTokens: number
+  reasoningOutputTokens: number
+}
+
 interface AeonThreadState {
   threadId: string
   /** Model, instructions and tools the thread was created with. */
   fingerprint: string
-  /** Hash and length of the flattened history the thread already holds. */
-  historyHash: string
+  /** Hash of the flattened history the thread holds; null after a chained turn. */
+  historyHash: string | null
   historyLength: number
   /** Tool calls the parked turn waits for; empty when the turn completed. */
   pending: Array<PendingToolCall>
   turnId?: string
+  lastUsage?: AeonUsageSnapshot
   inFlight: boolean
   updatedAt: number
 }
 
 export type AeonTurnPlan =
   | { kind: "fresh" }
-  | { kind: "message"; state: AeonThreadState; parts: Array<IRPart> }
+  | {
+      kind: "message"
+      state: AeonThreadState
+      parts: Array<IRPart>
+      /** Reached via `previous_response_id`; the entries were delta-only. */
+      chained?: boolean
+    }
   | {
       kind: "tool_results"
       state: AeonThreadState
       results: Array<Extract<IRPart, { type: "tool_result" }>>
+      chained?: boolean
     }
 
 const TTL_MS = 30 * 60 * 1000
 const MAX_THREADS = 500
 const threads = new Map<string, AeonThreadState>()
+/** Principals whose workspace rejected the permissive sandbox override (403). */
+const relaxedSandboxPrincipals = new Set<string>()
 
 function partSignature(part: IRPart): string | undefined {
   switch (part.type) {
@@ -116,7 +140,15 @@ export function threadFingerprint(ir: RequestIR, serviceTier?: string): string {
         ir.model,
         serviceTier ?? "",
         ir.instructions,
-        (ir.tools ?? []).map((tool) => [tool.name, tool.parameters]),
+        (ir.tools ?? []).map((tool) => [
+          tool.name,
+          tool.description ?? "",
+          tool.parameters,
+          tool.namespace ?? "",
+          tool.originalName ?? "",
+          tool.responsesType ?? "",
+        ]),
+        ir.toolChoice ?? null,
       ]),
     )
     .digest("hex")
@@ -134,6 +166,18 @@ function prune(now: number): void {
   }
 }
 
+function toolResultsFor(
+  state: AeonThreadState,
+  entries: Array<Entry>,
+): Array<Extract<IRPart, { type: "tool_result" }>> {
+  const pendingIds = new Set(state.pending.map((call) => call.callId))
+  return entries.flatMap((entry) =>
+    entry.parts.flatMap((part) =>
+      part.type === "tool_result" && pendingIds.has(part.callId) ? [part] : [],
+    ),
+  )
+}
+
 /**
  * Decides how to send this request. A reusable thread is marked in flight;
  * the caller must call {@link saveAeonThread} or {@link dropAeonThread}.
@@ -149,6 +193,7 @@ export function planAeonTurn(
     !state
     || state.inFlight
     || state.fingerprint !== fingerprint
+    || !state.historyHash
     || entries.length <= state.historyLength
     || hashHistory(entries.slice(0, state.historyLength)) !== state.historyHash
   ) {
@@ -156,14 +201,7 @@ export function planAeonTurn(
   }
   const tail = entries.slice(state.historyLength)
   if (state.pending.length > 0) {
-    const pendingIds = new Set(state.pending.map((call) => call.callId))
-    const results = tail.flatMap((entry) =>
-      entry.parts.flatMap((part) =>
-        part.type === "tool_result" && pendingIds.has(part.callId) ?
-          [part]
-        : [],
-      ),
-    )
+    const results = toolResultsFor(state, tail)
     // Anything besides the awaited results cannot reach a parked turn.
     if (results.length !== tail.length) return { kind: "fresh" }
     state.inFlight = true
@@ -172,6 +210,71 @@ export function planAeonTurn(
   if (!tail.every((entry) => entry.role === "user")) return { kind: "fresh" }
   state.inFlight = true
   return { kind: "message", state, parts: tail.flatMap((entry) => entry.parts) }
+}
+
+/**
+ * Plans a `previous_response_id` turn: `entries` are the client's delta
+ * only, so there is no prefix to verify — the chain lookup itself (scoped
+ * to this connection) is the evidence. Anything the parked cloud turn
+ * cannot accept (a new user message instead of the awaited results, stray
+ * tool output) falls back to a fresh thread.
+ */
+export function planAeonChainedTurn(
+  key: string,
+  fingerprint: string,
+  entries: Array<Entry>,
+): AeonTurnPlan {
+  prune(Date.now())
+  const state = threads.get(key)
+  if (
+    !state
+    || state.inFlight
+    || state.fingerprint !== fingerprint
+    || entries.length === 0
+  ) {
+    return { kind: "fresh" }
+  }
+  if (state.pending.length > 0) {
+    const results = toolResultsFor(state, entries)
+    const allParts = entries.flatMap((entry) => entry.parts)
+    if (
+      results.length === 0
+      || !allParts.every((part) => part.type === "tool_result")
+    )
+      return { kind: "fresh" }
+    state.inFlight = true
+    return { kind: "tool_results", state, results, chained: true }
+  }
+  if (!entries.every((entry) => entry.role === "user")) return { kind: "fresh" }
+  state.inFlight = true
+  return {
+    kind: "message",
+    state,
+    parts: entries.flatMap((entry) => entry.parts),
+    chained: true,
+  }
+}
+
+/** The thread id an Aeon response id (`resp_<threadId>`) points at. */
+export function aeonThreadIdFromResponseId(
+  responseId: string | null | undefined,
+): string | undefined {
+  if (!responseId?.startsWith("resp_")) return undefined
+  const threadId = responseId.slice("resp_".length)
+  return threadId || undefined
+}
+
+/** Finds the session key holding `threadId` for this connection, if any. */
+export function findAeonThreadKeyByThreadId(
+  connectionId: string,
+  threadId: string | undefined,
+): string | undefined {
+  if (!threadId) return undefined
+  const prefix = `${connectionId}::`
+  for (const [key, state] of threads) {
+    if (key.startsWith(prefix) && state.threadId === threadId) return key
+  }
+  return undefined
 }
 
 export function saveAeonThread(
@@ -187,6 +290,16 @@ export function dropAeonThread(key: string | undefined): void {
   if (key) threads.delete(key)
 }
 
+/** Whether this principal already proved the sandbox override is refused. */
+export function isAeonSandboxRelaxed(principalKey: string): boolean {
+  return relaxedSandboxPrincipals.has(principalKey)
+}
+
+export function markAeonSandboxRelaxed(principalKey: string): void {
+  relaxedSandboxPrincipals.add(principalKey)
+}
+
 export function clearAeonThreadsForTest(): void {
   threads.clear()
+  relaxedSandboxPrincipals.clear()
 }
