@@ -21,6 +21,8 @@ import {
   DEFAULTS,
   getConnectionExhaustedAt,
   getConnectionRoutability,
+  getCredentialContextNumber,
+  getCredentialContextString,
   getProviderConnection,
   isCodexUsageLimitError,
   isCredentialAvailable,
@@ -33,9 +35,12 @@ import {
   refreshConnectionAvailability,
   refreshCredentialAvailability,
   resetCredentialStatus,
+  setConnectionAuthStatus,
   setConnectionCooldownUntil,
   setConnectionQuotaState,
+  setCredentialContextField,
   setCredentialEnabled,
+  setCredentialValue,
   type ApiCredential,
   type ProviderConnection,
   updateConnection,
@@ -1135,5 +1140,35 @@ describe("legacy provider prefix deprecation", () => {
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+describe("connection-metadata credential-less guards", () => {
+  test("does not throw when reading or writing credential fields on a credential-less connection", () => {
+    const emptyConn: ProviderConnection = {
+      id: "no-creds",
+      name: "No Credentials",
+      protocol: "openai-compatible",
+      baseUrl: "https://example.test",
+      enabled: true,
+      priority: 100,
+      weight: 1,
+      credentials: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+
+    expect(
+      getCredentialContextString(emptyConn, "refreshToken"),
+    ).toBeUndefined()
+    expect(getCredentialContextNumber(emptyConn, "expiresAt")).toBeUndefined()
+    expect(() =>
+      setConnectionCooldownUntil(emptyConn, Date.now() + 1000),
+    ).not.toThrow()
+    expect(() =>
+      setConnectionAuthStatus(emptyConn, "error", "boom"),
+    ).not.toThrow()
+    expect(() => setCredentialValue(emptyConn, "tok")).not.toThrow()
+    expect(() => setCredentialContextField(emptyConn, "k", "v")).not.toThrow()
   })
 })

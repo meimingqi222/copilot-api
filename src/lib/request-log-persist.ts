@@ -15,7 +15,16 @@ import { logger } from "~/lib/logger"
 import { isLlmRequest } from "~/lib/llm-request"
 import { createDumpSanitizer } from "~/lib/request-dump-sanitizer"
 
+interface ActiveLogTarget {
+  logDir: string
+  dateKey: string
+  segment: number
+  file: string
+  size: number
+}
+
 let appendQueue = Promise.resolve()
+let activeTarget: ActiveLogTarget | undefined
 
 function isPersistEnabled(): boolean {
   const value = process.env["LOG_PERSIST"]
@@ -37,42 +46,89 @@ async function appendRequestLogSerialized(
   config: ReturnType<typeof readLogRotationConfig>,
 ): Promise<void> {
   try {
-    await mkdir(config.logDir, { recursive: true })
     const line = `${JSON.stringify(sanitizePersistedEntry(entry))}\n`
+    const lineBytes = Buffer.byteLength(line)
     const dateKey = dateKeyFromDate(new Date(entry.timestamp))
-    const file = await selectAppendFile(
+    const target = await resolveAppendTarget(
       config.logDir,
       dateKey,
-      Buffer.byteLength(line),
+      lineBytes,
       config.maxFileBytes,
     )
-    await appendFile(file, line, "utf8")
-    maybeEnforceLogStorageLimits(config, Buffer.byteLength(line))
+    try {
+      await appendFile(target.file, line, "utf8")
+    } catch (error) {
+      if ((error as { code?: string } | undefined)?.code !== "ENOENT") {
+        throw error
+      }
+      // Directory or active segment disappeared externally — re-initialize once.
+      activeTarget = undefined
+      const fresh = await resolveAppendTarget(
+        config.logDir,
+        dateKey,
+        lineBytes,
+        config.maxFileBytes,
+      )
+      await appendFile(fresh.file, line, "utf8")
+      fresh.size += lineBytes
+      if (maybeEnforceLogStorageLimits(config, lineBytes)) {
+        activeTarget = undefined
+      }
+      return
+    }
+    target.size += lineBytes
+    if (maybeEnforceLogStorageLimits(config, lineBytes)) {
+      activeTarget = undefined
+    }
   } catch (error) {
+    activeTarget = undefined
     logger.warn("Failed to persist request log:", error)
   }
 }
 
-async function selectAppendFile(
+async function resolveAppendTarget(
   logDir: string,
   dateKey: string,
   lineBytes: number,
   maxFileBytes: number,
-): Promise<string> {
+): Promise<ActiveLogTarget> {
+  if (
+    activeTarget
+    && activeTarget.logDir === logDir
+    && activeTarget.dateKey === dateKey
+  ) {
+    if (activeTarget.size > 0 && activeTarget.size + lineBytes > maxFileBytes) {
+      const nextSegment = activeTarget.segment + 1
+      activeTarget = {
+        logDir,
+        dateKey,
+        segment: nextSegment,
+        file: join(logDir, buildRequestLogFileName(dateKey, nextSegment)),
+        size: 0,
+      }
+    }
+    return activeTarget
+  }
+
+  await mkdir(logDir, { recursive: true })
   const segments = (await listRequestLogFiles(logDir))
     .filter((file) => file.dateKey === dateKey)
     .sort((a, b) => a.segment - b.segment)
-  const segment = segments.at(-1)?.segment ?? 0
-  const candidate = join(logDir, buildRequestLogFileName(dateKey, segment))
+  let segment = segments.at(-1)?.segment ?? 0
+  let file = join(logDir, buildRequestLogFileName(dateKey, segment))
   let size = 0
   try {
-    size = (await stat(candidate)).size
+    size = (await stat(file)).size
   } catch {
     // A missing initial segment starts at size zero.
   }
-  return size > 0 && size + lineBytes > maxFileBytes ?
-      join(logDir, buildRequestLogFileName(dateKey, segment + 1))
-    : candidate
+  if (size > 0 && size + lineBytes > maxFileBytes) {
+    segment += 1
+    file = join(logDir, buildRequestLogFileName(dateKey, segment))
+    size = 0
+  }
+  activeTarget = { logDir, dateKey, segment, file, size }
+  return activeTarget
 }
 
 function buildRequestLogFileName(dateKey: string, segment: number): string {

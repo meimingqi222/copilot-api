@@ -40,15 +40,18 @@ export function createSsePingInterval(
   stream: SSEStream,
   intervalMs = DEFAULT_PING_INTERVAL_MS,
 ): ReturnType<typeof setInterval> {
+  let inFlight = false
   return setInterval(async () => {
+    if (inFlight || !stream.write) return
+    inFlight = true
     try {
       // SSE comment format: `: comment\n\n`
       // This is the standard SSE keep-alive mechanism
-      if (stream.write) {
-        await stream.write(": keep-alive\n\n")
-      }
+      await stream.write(": keep-alive\n\n")
     } catch {
       // Stream already closed; the caller clears the interval in finally.
+    } finally {
+      inFlight = false
     }
   }, intervalMs)
 }

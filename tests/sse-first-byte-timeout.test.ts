@@ -66,6 +66,32 @@ describe("safeSseStream first-byte timeout", () => {
     expect(error).toBeInstanceOf(HTTPError)
     expect((error as HTTPError).response.status).toBe(500)
   })
+
+  test("forwards iterator return() to cancel the underlying upstream body on early break", async () => {
+    let cancelled = false
+    const encoder = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"chunk":1}\n\n'))
+        controller.enqueue(encoder.encode('data: {"chunk":2}\n\n'))
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    const stream = await safeSseStream<{ data?: string }>(
+      sseResponse(body),
+      () => null,
+      { firstByteTimeoutMs: 1000 },
+    )
+    const received: Array<string | undefined> = []
+    for await (const event of stream) {
+      received.push(event.data)
+      break
+    }
+    expect(received).toHaveLength(1)
+    expect(cancelled).toBe(true)
+  })
 })
 
 describe("resolveSseFirstByteTimeoutMs", () => {

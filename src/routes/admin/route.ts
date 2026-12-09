@@ -1,7 +1,8 @@
 import { Hono } from "hono"
 import type { Context } from "hono"
 import { createHash } from "node:crypto"
-import { readFileSync, statSync } from "node:fs"
+import { readFileSync } from "node:fs"
+import { readFile, stat } from "node:fs/promises"
 import { resolve } from "node:path"
 
 import {
@@ -64,20 +65,36 @@ interface StaticAsset {
  * unversioned URL still revalidates to a 304, a versioned one can be
  * immutable.
  */
+const MAX_STATIC_ASSET_CACHE = 128
 const staticAssetCache = new Map<string, StaticAsset>()
 
-function readStaticAsset(fullPath: string): StaticAsset | undefined {
+async function readStaticAsset(
+  fullPath: string,
+): Promise<StaticAsset | undefined> {
   try {
-    const stat = statSync(fullPath)
+    const fileStat = await stat(fullPath)
+    if (!fileStat.isFile()) return undefined
     const cached = staticAssetCache.get(fullPath)
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size)
+    if (
+      cached
+      && cached.mtimeMs === fileStat.mtimeMs
+      && cached.size === fileStat.size
+    ) {
       return cached
-    const content = readFileSync(fullPath)
+    }
+    const content = await readFile(fullPath)
     const asset: StaticAsset = {
       content,
       etag: `"${createHash("sha1").update(content).digest("base64url")}"`,
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
+      mtimeMs: fileStat.mtimeMs,
+      size: fileStat.size,
+    }
+    if (
+      !staticAssetCache.has(fullPath)
+      && staticAssetCache.size >= MAX_STATIC_ASSET_CACHE
+    ) {
+      const oldestKey = staticAssetCache.keys().next().value
+      if (oldestKey !== undefined) staticAssetCache.delete(oldestKey)
     }
     staticAssetCache.set(fullPath, asset)
     return asset
@@ -87,7 +104,7 @@ function readStaticAsset(fullPath: string): StaticAsset | undefined {
 }
 
 // Serve static files (CSS/JS)
-adminRoutes.get("/static/*", (c) => {
+adminRoutes.get("/static/*", async (c) => {
   const filePath = c.req.path.replace("/admin/static/", "")
 
   // Prevent path traversal - reject paths with .. or null bytes
@@ -109,7 +126,7 @@ adminRoutes.get("/static/*", (c) => {
       continue
     }
 
-    const asset = readStaticAsset(fullPath)
+    const asset = await readStaticAsset(fullPath)
     if (!asset) continue
 
     let contentType = "application/octet-stream"

@@ -82,14 +82,22 @@ function queryUsageDayRows(
   return stmt.all(...params) as Array<UsageDayRow>
 }
 
-function queryUsageModelsByDate(
+interface UsageDateModelRow extends UsageModelRow {
+  date: string
+}
+
+function queryUsageModelsGroupedByDate(
   db: Database,
-  date: string,
-  accountId?: string,
-  userId?: string,
-): Record<string, UsageModelStats> {
+  filters: {
+    accountId?: string
+    userId?: string
+    startDate?: string
+    endDate?: string
+  },
+): Map<string, Record<string, UsageModelStats>> {
   let query = `
     SELECT
+      date,
       model,
       SUM(request_count) as requests,
       SUM(prompt_tokens) as prompt_tokens,
@@ -101,26 +109,37 @@ function queryUsageModelsByDate(
       SUM(total_tokens) as total_tokens,
       SUM(cost) as cost
     FROM usage_stats
-    WHERE date = ?
+    WHERE 1=1
   `
-  const params = [date]
-  if (accountId) {
-    const ids = usageAccountIds(accountId)
+  const params: Array<string> = []
+  if (filters.accountId) {
+    const ids = usageAccountIds(filters.accountId)
     query += ` AND account_id IN (${ids.map(() => "?").join(",")})`
     params.push(...ids)
   }
-  if (userId) {
+  if (filters.userId) {
     query += " AND user_id = ?"
-    params.push(userId)
+    params.push(filters.userId)
   }
-  query += `
-    GROUP BY model
-  `
-  const modelStmt = db.prepare(query)
-  const modelRows = modelStmt.all(...params) as Array<UsageModelRow>
-  const models: Record<string, UsageModelStats> = {}
+  if (filters.startDate) {
+    query += " AND date >= ?"
+    params.push(filters.startDate)
+  }
+  if (filters.endDate) {
+    query += " AND date <= ?"
+    params.push(filters.endDate)
+  }
+  query += " GROUP BY date, model"
+
+  const modelRows = db.prepare(query).all(...params) as Array<UsageDateModelRow>
+  const byDate = new Map<string, Record<string, UsageModelStats>>()
 
   for (const row of modelRows) {
+    let models = byDate.get(row.date)
+    if (!models) {
+      models = {}
+      byDate.set(row.date, models)
+    }
     models[row.model] = {
       requests: row.requests,
       promptTokens: row.prompt_tokens,
@@ -133,7 +152,7 @@ function queryUsageModelsByDate(
     }
   }
 
-  return models
+  return byDate
 }
 
 function usageDayRowToStats(row: UsageDayRow): Omit<UsageDayStats, "models"> {
@@ -156,15 +175,14 @@ export function getUsageStatsForUserData(
   startDate?: string,
   endDate?: string,
 ): Array<UsageDayStats> {
-  const rows = queryUsageDayRows(db, {
-    userId,
-    startDate,
-    endDate,
-  })
+  const filters = { userId, startDate, endDate }
+  const rows = queryUsageDayRows(db, filters)
+  if (rows.length === 0) return []
+  const modelsByDate = queryUsageModelsGroupedByDate(db, filters)
 
   return rows.map((row) => ({
     ...usageDayRowToStats(row),
-    models: queryUsageModelsByDate(db, row.date, undefined, userId),
+    models: modelsByDate.get(row.date) ?? {},
   }))
 }
 
@@ -174,15 +192,14 @@ export function getUsageStatsData(
   startDate?: string,
   endDate?: string,
 ): Array<UsageDayStats> {
-  const rows = queryUsageDayRows(db, {
-    accountId,
-    startDate,
-    endDate,
-  })
+  const filters = { accountId, startDate, endDate }
+  const rows = queryUsageDayRows(db, filters)
+  if (rows.length === 0) return []
+  const modelsByDate = queryUsageModelsGroupedByDate(db, filters)
 
   return rows.map((row) => ({
     ...usageDayRowToStats(row),
-    models: queryUsageModelsByDate(db, row.date, accountId),
+    models: modelsByDate.get(row.date) ?? {},
   }))
 }
 

@@ -176,6 +176,14 @@ export function createTables(db: Database): void {
     )
   `)
   migrateSwe16UsageLabels(db)
+  runConnectionDependentMigrations(db)
+}
+
+/**
+ * Run one-time migrations that map historical usage rows against live managed
+ * connections. Safe to invoke again after connections finish loading from disk.
+ */
+export function runConnectionDependentMigrations(db: Database): void {
   backfillProviderColumn(db)
   repairCodebuddyProviderAttribution(db)
 }
@@ -210,13 +218,18 @@ function backfillProviderColumn(db: Database): void {
     .get("backfill-usage-provider") as { ok: number } | undefined
   if (applied) return
 
+  const connections = listAccountManagedConnections()
+  // Connections are not loaded yet when statsStore.init() runs early in boot;
+  // leave the migration unapplied until connections are loaded.
+  if (connections.length === 0) return
+
   const stmt = db.query(
     "UPDATE usage_stats SET provider = ? WHERE account_id = ? AND provider IS NULL",
   )
   // 用 connection 原生回填 provider（metadata.provider 优先）。
   // 注意：codebuddy / codebuddy-cn 共用 codebuddy-native，不能用
   // providerFromProtocol（永远得到 codebuddy-cn）。
-  for (const conn of listAccountManagedConnections()) {
+  for (const conn of connections) {
     stmt.run(accountManagedProvider(conn), conn.id)
   }
   db.run("INSERT INTO stats_migrations (name, applied_at) VALUES (?, ?)", [

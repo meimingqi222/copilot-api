@@ -50,11 +50,31 @@ import {
   groupRowsByProvider,
   groupRowsByViewerDate,
 } from "~/lib/stats/range-query"
-import { createTables } from "~/lib/stats/schema"
+import {
+  createTables,
+  runConnectionDependentMigrations,
+} from "~/lib/stats/schema"
 import { runPerformanceBundle } from "~/lib/stats/performance-runner"
+
+type PreparedStmt = ReturnType<Database["prepare"]>
+
+interface CachedStatements {
+  db: Database
+  upsertDailyStats: PreparedStmt
+  insertRequestStats: PreparedStmt
+  insertUsageStats: PreparedStmt
+  recordCountsTx: (
+    date: string,
+    timestamp: number,
+    accountId: string,
+    requests: number,
+    errors: number,
+  ) => void
+}
 
 class StatsStore {
   private db: Database | null = null
+  private cachedStatements: CachedStatements | null = null
   private isTestMode = false
   private usageRevision = 0
 
@@ -63,6 +83,14 @@ class StatsStore {
   }
 
   useTestDb(): void {
+    this.cachedStatements = null
+    if (this.db) {
+      try {
+        this.db.close()
+      } catch {
+        // Ignore close errors on test reset.
+      }
+    }
     this.isTestMode = true
     this.db = new Database(":memory:")
     createTables(this.db)
@@ -82,8 +110,74 @@ class StatsStore {
     return this.db
   }
 
+  private getStatements(db: Database): CachedStatements {
+    if (this.cachedStatements?.db === db) {
+      return this.cachedStatements
+    }
+    const upsertDailyStats = db.prepare(
+      `INSERT INTO daily_stats (date, account_id, requests, errors)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(date, account_id) DO UPDATE SET
+        requests = requests + excluded.requests,
+        errors = errors + excluded.errors`,
+    )
+    const insertRequestStats = db.prepare(
+      "INSERT INTO request_stats (timestamp, account_id, requests, errors) VALUES (?, ?, ?, ?)",
+    )
+    const insertUsageStats = db.prepare(`
+      INSERT INTO usage_stats (
+        date, account_id, user_id, model, provider, connection_id, credential_id,
+        prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens,
+        cache_unknown, total_tokens, cost, timestamp, ttft_ms, tps, streaming,
+        performance_json, request_count
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    const recordCountsTx = db.transaction(
+      (
+        date: string,
+        timestamp: number,
+        accountId: string,
+        requests: number,
+        errors: number,
+      ) => {
+        upsertDailyStats.run(date, accountId, requests, errors)
+        insertRequestStats.run(timestamp, accountId, requests, errors)
+      },
+    )
+    this.cachedStatements = {
+      db,
+      upsertDailyStats,
+      insertRequestStats,
+      insertUsageStats,
+      recordCountsTx,
+    }
+    return this.cachedStatements
+  }
+
   init(): void {
     this.ensureDb()
+  }
+
+  /**
+   * Re-run connection-dependent migrations once managed connections are loaded.
+   * `statsStore.init()` must run early (before logger setup), when connections
+   * have not yet been read from disk.
+   */
+  runConnectionMigrations(): void {
+    const db = this.ensureDb()
+    runConnectionDependentMigrations(db)
+  }
+
+  /** Close the SQLite handle cleanly (checkpointing WAL on graceful shutdown). */
+  close(): void {
+    this.cachedStatements = null
+    if (!this.db) return
+    try {
+      this.db.close()
+    } catch {
+      // Best-effort close on shutdown.
+    }
+    this.db = null
   }
 
   getDateString(timestamp = Date.now()): string {
@@ -113,20 +207,14 @@ class StatsStore {
     timestamp = Date.now(),
   ): void {
     const db = this.ensureDb()
-    db.transaction(() => {
-      db.run(
-        `INSERT INTO daily_stats (date, account_id, requests, errors)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(date, account_id) DO UPDATE SET
-          requests = requests + excluded.requests,
-          errors = errors + excluded.errors`,
-        [this.getDateString(timestamp), accountId, requests, errors],
-      )
-      db.run(
-        "INSERT INTO request_stats (timestamp, account_id, requests, errors) VALUES (?, ?, ?, ?)",
-        [timestamp, accountId, requests, errors],
-      )
-    })()
+    const stmts = this.getStatements(db)
+    stmts.recordCountsTx(
+      this.getDateString(timestamp),
+      timestamp,
+      accountId,
+      requests,
+      errors,
+    )
   }
 
   getRequestCountsInRange(startMs: number, endMs: number) {
@@ -221,15 +309,8 @@ class StatsStore {
   // Usage statistics methods
   recordUsage(stats: UsageStats): void {
     const db = this.ensureDb()
-    const stmt = db.prepare(`
-      INSERT INTO usage_stats (
-        date, account_id, user_id, model, provider, connection_id, credential_id,
-        prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens,
-        cache_unknown, total_tokens, cost, timestamp, ttft_ms, tps, streaming,
-        performance_json, request_count
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    stmt.run(
+    const { insertUsageStats } = this.getStatements(db)
+    insertUsageStats.run(
       stats.date,
       stats.accountId,
       stats.userId ?? null,

@@ -69,10 +69,14 @@ export async function refreshQuotaForConnection(
   )
 }
 
+let quotaScheduleStarted = false
+
 /**
  * 定时检查所有支持配额的账号，按账号刷新间隔探测。
  */
 export function scheduleQuotaRefresh(): void {
+  if (quotaScheduleStarted) return
+  quotaScheduleStarted = true
   initializeProviderRegistry()
   const quota = () =>
     runJob("quota-refresh", refreshAllQuotas, {
@@ -128,9 +132,11 @@ export async function refreshAllQuotas(): Promise<void> {
  * Fields the tick may mutate. Persist + models-stale emit only happen when a
  * fingerprint actually changes — a quiet tick otherwise rewrites the whole
  * connections file and notifies every watcher for nothing.
+ * Skip `models` since quota/balance ticks never modify the model list.
  */
 function connectionFingerprint(conn: ProviderConnection): string {
-  return JSON.stringify(conn)
+  const { models: _models, ...rest } = conn
+  return JSON.stringify(rest)
 }
 
 const QUOTA_REFRESH_WORKERS = 4

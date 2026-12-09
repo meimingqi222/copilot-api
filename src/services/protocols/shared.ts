@@ -330,23 +330,47 @@ export async function safeSseStream<T>(
   isError: (event: T) => HTTPError | null,
   opts?: SafeSseStreamOptions,
 ): Promise<AsyncIterable<T>> {
-  const raw = events(response) as unknown as AsyncIterable<T>
+  const cancelController = new AbortController()
+  const raw = events(
+    response,
+    cancelController.signal,
+  ) as unknown as AsyncIterable<T>
   const iterator = raw[Symbol.asyncIterator]()
   const first = await nextWithFirstByteTimeout(
     iterator,
     opts?.firstByteTimeoutMs,
+    cancelController,
   )
   if (first.done) return raw
   observeDiagnosticWire(first.value)
   observeUpstreamResponse(response)
 
-  const error = isError(first.value)
-  if (error) {
+  let closed = false
+  let reading = false
+  const closeUpstream = async (): Promise<void> => {
+    if (closed) return
+    closed = true
+    cancelController.abort()
+    // fetch-event-stream only calls `reader.cancel()` at the top of its loop
+    // when `signal.aborted` is true. Stepping once from a suspended `yield`
+    // hits that check and cascades cancellation to `response.body`.
+    if (!reading) {
+      try {
+        await iterator.next()
+      } catch {
+        // Preserve caller errors while releasing the upstream response body.
+      }
+    }
     try {
       await iterator.return?.()
     } catch {
-      // Preserve the upstream error while still releasing the response body.
+      // Ignore teardown errors.
     }
+  }
+
+  const error = isError(first.value)
+  if (error) {
+    await closeUpstream()
     throw error
   }
 
@@ -359,9 +383,22 @@ export async function safeSseStream<T>(
             yieldedFirst = true
             return first
           }
-          const next = await iterator.next()
-          if (!next.done) observeDiagnosticWire(next.value)
-          return next
+          reading = true
+          try {
+            const next = await iterator.next()
+            if (!next.done) observeDiagnosticWire(next.value)
+            return next
+          } finally {
+            reading = false
+          }
+        },
+        async return(): Promise<IteratorResult<T>> {
+          await closeUpstream()
+          return { done: true, value: undefined }
+        },
+        async throw(err?: unknown): Promise<IteratorResult<T>> {
+          await closeUpstream()
+          throw err
         },
       }
     },
@@ -376,6 +413,7 @@ export async function safeSseStream<T>(
 async function nextWithFirstByteTimeout<T>(
   iterator: AsyncIterator<T>,
   overrideMs?: number,
+  cancelController?: AbortController,
 ): Promise<IteratorResult<T>> {
   const timeoutMs = overrideMs ?? resolveSseFirstByteTimeoutMs()
   if (!(timeoutMs > 0)) return iterator.next()
@@ -393,6 +431,7 @@ async function nextWithFirstByteTimeout<T>(
     })
     return await Promise.race([iterator.next(), timeout])
   } catch (error) {
+    cancelController?.abort()
     // Release the body without blocking failover on it: `return()` on a
     // stalled SSE iterator may itself never settle (it waits behind the same
     // parked read), so fire-and-forget it. The dangling socket is reclaimed

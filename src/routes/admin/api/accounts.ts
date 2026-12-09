@@ -2,12 +2,11 @@ import { Hono } from "hono"
 
 import { logger } from "~/lib/logger"
 import {
-  type ProviderConnection,
   accountManagedProvider,
   getMutableProviderConnection,
   getProviderConnection,
   isAccountManagedConnection,
-  listProviderConnections,
+  listAccountManagedConnections,
   persistProviderConnections,
   removeProviderConnection,
   serializeConnectionForExport,
@@ -44,10 +43,6 @@ import { pollAccountFlow, deviceFlowRoutes } from "./device-flow"
 
 export const accountApiRoutes = new Hono()
 export const accountFlowApiRoutes = new Hono()
-
-function listAccountManagedConnections(): Array<ProviderConnection> {
-  return listProviderConnections().filter((c) => isAccountManagedConnection(c))
-}
 
 // Mount sub-routers for extracted route modules
 accountApiRoutes.route("/", createAccountRoutes)

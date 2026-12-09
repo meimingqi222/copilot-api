@@ -54,7 +54,7 @@ function rrCursorKey(prefix: string, groupKey: string): string {
   return `${prefix}::${groupKey}`
 }
 
-/** Weighted round-robin:按权重展开后递增游标。 */
+/** Weighted round-robin: cumulative-weight selection without expanding an array. */
 function pickWeighted<T>(
   items: Array<T>,
   weightOf: (item: T) => number,
@@ -65,14 +65,20 @@ function pickWeighted<T>(
     throw new Error("pickWeighted: items array is empty")
   }
 
-  const expanded: Array<T> = []
+  let totalWeight = 0
+  for (const item of items) {
+    totalWeight += Math.max(1, Math.floor(weightOf(item)))
+  }
+  const cursor = (rrState.cursors.get(cursorKey) ?? 0) % totalWeight
+  if (advance) rrState.cursors.set(cursorKey, cursor + 1)
+
+  let remaining = cursor
   for (const item of items) {
     const w = Math.max(1, Math.floor(weightOf(item)))
-    for (let i = 0; i < w; i++) expanded.push(item)
+    if (remaining < w) return item
+    remaining -= w
   }
-  const cursor = (rrState.cursors.get(cursorKey) ?? 0) % expanded.length
-  if (advance) rrState.cursors.set(cursorKey, cursor + 1)
-  return expanded[cursor]
+  return items[items.length - 1]
 }
 
 /** Stable fill-first: sort by id then take the first. */

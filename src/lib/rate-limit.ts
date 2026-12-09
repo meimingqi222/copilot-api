@@ -362,9 +362,11 @@ async function withLimiterLock<T>(
 
   let acquired = false
   try {
-    await (signal ?
-      Promise.race([previousLock, onceAbort(signal)])
-    : previousLock)
+    if (signal) {
+      await raceWithAbort(previousLock, signal)
+    } else {
+      await previousLock
+    }
     acquired = true
 
     throwIfAborted(signal)
@@ -393,11 +395,26 @@ function throwIfAborted(signal?: AbortSignal) {
   }
 }
 
-function onceAbort(signal: AbortSignal): Promise<never> {
-  return new Promise((_, reject) => {
-    signal.addEventListener("abort", () => reject(makeAbortError(signal)), {
-      once: true,
-    })
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(makeAbortError(signal))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(makeAbortError(signal))
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(error)
+      },
+    )
   })
 }
 

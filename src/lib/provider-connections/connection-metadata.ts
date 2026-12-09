@@ -362,7 +362,7 @@ export function getCredentialContextString(
   key: string,
 ): string | undefined {
   const cred = conn.credentials[0]
-  if (!cred.context) return undefined
+  if (!cred?.context) return undefined
   const value = cred.context[key]
   return typeof value === "string" ? value : undefined
 }
@@ -372,7 +372,7 @@ export function getCredentialContextNumber(
   key: string,
 ): number | undefined {
   const cred = conn.credentials[0]
-  if (!cred.context) return undefined
+  if (!cred?.context) return undefined
   const value = cred.context[key]
   return typeof value === "number" ? value : undefined
 }
@@ -424,11 +424,12 @@ export function setConnectionCooldownUntil(
   value: number | undefined,
 ): void {
   const cred = conn.credentials[0]
-  cred.cooldownUntil = value
   // 退役过渡:冷却只落 credential,删除遗留 metadata 镜像(A3 会连删除一起移除)。
   if (conn.metadata) {
     delete (conn.metadata as Record<string, unknown>).cooldownUntil
   }
+  if (!cred) return
+  cred.cooldownUntil = value
   if (
     value
     && value > Date.now()
@@ -561,6 +562,7 @@ export function setConnectionAuthStatus(
   meta.authStatus = status ?? "ready"
   meta.authError = error ?? null
   const cred = conn.credentials[0]
+  if (!cred) return
   if (status === "error") {
     cred.status = "auth_error"
     cred.lastError = error ?? undefined
@@ -575,7 +577,9 @@ export function setCredentialValue(
   conn: ProviderConnection,
   value: string | undefined,
 ): void {
-  conn.credentials[0].value = value ?? ""
+  const cred = conn.credentials[0]
+  if (!cred) return
+  cred.value = value ?? ""
 }
 
 /** 设置 credential.context 中的字段。 */
@@ -585,6 +589,7 @@ export function setCredentialContextField(
   value: string | number | undefined,
 ): void {
   const cred = conn.credentials[0]
+  if (!cred) return
   if (!cred.context) cred.context = {}
   if (value === undefined) {
     cred.context = removeFromRecord(cred.context, key)

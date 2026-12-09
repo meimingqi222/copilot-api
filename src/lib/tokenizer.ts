@@ -139,6 +139,8 @@ function getModelConstants(model: Model) {
       }
 }
 
+const EXCLUDED_PARAMETER_KEYS = new Set(["type", "description", "enum"])
+
 function calculateParameterTokens(
   key: string,
   prop: unknown,
@@ -178,9 +180,8 @@ function calculateParameterTokens(
 
   tokens += counter.count(`${key}:${paramType}:${paramDesc}`)
 
-  const excludedKeys = new Set(["type", "description", "enum"])
   for (const propertyName of Object.keys(param)) {
-    if (!excludedKeys.has(propertyName)) {
+    if (!EXCLUDED_PARAMETER_KEYS.has(propertyName)) {
       const propertyValue = param[propertyName]
       const propertyText =
         typeof propertyValue === "string" ? propertyValue : (

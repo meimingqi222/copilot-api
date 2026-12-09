@@ -138,6 +138,27 @@ describe("checkRateLimit with AbortSignal", () => {
     await checkRateLimit(TEST_ACCOUNT_ID)
     expect(Date.now() - start).toBeLessThan(50)
   })
+
+  test("removes abort listener once lock is acquired", async () => {
+    const ac = new AbortController()
+    let activeListeners = 0
+    const origAdd = ac.signal.addEventListener.bind(ac.signal)
+    const origRemove = ac.signal.removeEventListener.bind(ac.signal)
+    ac.signal.addEventListener = ((...args: Parameters<typeof origAdd>) => {
+      if (args[0] === "abort") activeListeners += 1
+      return origAdd(...args)
+    }) as typeof origAdd
+    ac.signal.removeEventListener = ((
+      ...args: Parameters<typeof origRemove>
+    ) => {
+      if (args[0] === "abort") activeListeners -= 1
+      return origRemove(...args)
+    }) as typeof origRemove
+
+    await checkRateLimit(TEST_ACCOUNT_ID, ac.signal)
+    await checkRateLimit(TEST_ACCOUNT_ID, ac.signal)
+    expect(activeListeners).toBe(0)
+  })
 })
 
 describe("rate limiter queue size limit", () => {

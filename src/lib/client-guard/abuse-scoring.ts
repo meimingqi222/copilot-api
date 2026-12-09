@@ -1,4 +1,4 @@
-import { getGuardConfig } from "~/lib/guard-config"
+import { getGuardConfig, type GuardConfig } from "~/lib/guard-config"
 import { logger } from "~/lib/logger"
 
 import type {
@@ -18,6 +18,7 @@ const warningState = new WeakMap<
 const WARNING_INTERVAL_MS = 5 * 60_000
 
 export function detectSuspicious(snap: ClientSnapshot): SuspiciousAssessment {
+  const cfg = getGuardConfig()
   const reasons: Array<string> = []
   let score = 0
 
@@ -29,12 +30,12 @@ export function detectSuspicious(snap: ClientSnapshot): SuspiciousAssessment {
 
   for (const signal of [
     getUnknownUaSignal(snap),
-    getHighErrorRateSignal(snap, errorRate),
-    getHighFrequencySignal(snap, recentRequests),
-    getBurstTrafficSignal(burstRequests),
+    getHighErrorRateSignal(snap, errorRate, cfg),
+    getHighFrequencySignal(snap, recentRequests, cfg),
+    getBurstTrafficSignal(burstRequests, cfg),
     getNoAuthSignal(snap),
-    getAuthFailureSignal(snap),
-    getPathScanningSignal(snap, distinctPaths),
+    getAuthFailureSignal(snap, cfg),
+    getPathScanningSignal(snap, distinctPaths, cfg),
   ]) {
     if (!signal) continue
     reasons.push(signal.reason)
@@ -43,7 +44,7 @@ export function detectSuspicious(snap: ClientSnapshot): SuspiciousAssessment {
 
   const suspicious = reasons.length > 0
   const riskLevel = getRiskLevel(score)
-  const recommendedAction = getRecommendedAction(score)
+  const recommendedAction = getRecommendedAction(score, cfg)
 
   return {
     suspicious,
@@ -67,8 +68,8 @@ function getUnknownUaSignal(
 function getHighErrorRateSignal(
   snap: ClientSnapshot,
   errorRate: number,
+  cfg: GuardConfig,
 ): SuspiciousSignal | undefined {
-  const cfg = getGuardConfig()
   if (snap.requests < 10 || errorRate < cfg.errorRateThreshold) {
     return undefined
   }
@@ -86,8 +87,9 @@ function getHighErrorRateSignal(
 function getHighFrequencySignal(
   snap: ClientSnapshot,
   recentRequests: number,
+  cfg: GuardConfig,
 ): SuspiciousSignal | undefined {
-  const threshold = getGuardConfig().highFrequencyThreshold
+  const threshold = cfg.highFrequencyThreshold
   if (snap.requests < threshold && recentRequests < RECENT_REQUEST_THRESHOLD) {
     return undefined
   }
@@ -99,8 +101,9 @@ function getHighFrequencySignal(
 
 function getBurstTrafficSignal(
   burstRequests: number,
+  cfg: GuardConfig,
 ): SuspiciousSignal | undefined {
-  const threshold = getGuardConfig().burstRequestThreshold
+  const threshold = cfg.burstRequestThreshold
   if (burstRequests < threshold) return undefined
   return {
     reason: "burst_traffic",
@@ -115,8 +118,9 @@ function getNoAuthSignal(snap: ClientSnapshot): SuspiciousSignal | undefined {
 
 function getAuthFailureSignal(
   snap: ClientSnapshot,
+  cfg: GuardConfig,
 ): SuspiciousSignal | undefined {
-  const threshold = getGuardConfig().authFailureThreshold
+  const threshold = cfg.authFailureThreshold
   if (snap.authFailures < threshold) return undefined
   return {
     reason: "auth_failures",
@@ -127,11 +131,9 @@ function getAuthFailureSignal(
 function getPathScanningSignal(
   snap: ClientSnapshot,
   distinctPaths: number,
+  cfg: GuardConfig,
 ): SuspiciousSignal | undefined {
-  if (
-    snap.notFounds < getGuardConfig().pathScanningThreshold
-    || distinctPaths < 6
-  ) {
+  if (snap.notFounds < cfg.pathScanningThreshold || distinctPaths < 6) {
     return undefined
   }
   return { reason: "path_scanning", score: 24 }
@@ -146,8 +148,9 @@ function getRiskLevel(score: number): "low" | "medium" | "high" | "critical" {
 
 function getRecommendedAction(
   score: number,
+  cfg: GuardConfig,
 ): "allow" | "review" | "temporary_block" {
-  if (score >= getGuardConfig().autoBlockScoreThreshold) {
+  if (score >= cfg.autoBlockScoreThreshold) {
     return "temporary_block"
   }
   if (score >= 30) return "review"

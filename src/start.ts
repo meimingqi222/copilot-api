@@ -52,7 +52,12 @@ import {
 } from "./lib/utils"
 import { server } from "./server"
 import { listBuiltinProviderModules } from "./services/providers/builtins"
-import { refreshCopilotTokenForConnection } from "./services/copilot/token-refresh"
+import {
+  cancelAllConnectionTokenRefreshes,
+  refreshCopilotTokenForConnection,
+} from "./services/copilot/token-refresh"
+import { cancelAllOAuthRefreshTimers } from "./services/oauth/refresh-scheduler"
+import { closeAllWebLoginFlows } from "./services/web-login/flow"
 import { startMimoManager, stopMimoManager } from "./services/mimo/manager"
 import { initializeProtocolAdapters } from "./services/protocols"
 
@@ -249,6 +254,8 @@ async function runServer(options: RunServerOptions): Promise<void> {
 
   // Load provider connections (generic OpenAI/Anthropic-compatible providers)
   await initializeProviderConnections()
+  // Re-run connection-dependent stats migrations now that connections are loaded.
+  statsStore.runConnectionMigrations()
   loadModelAliases()
   initializeProtocolAdapters()
 
@@ -396,7 +403,12 @@ async function runServer(options: RunServerOptions): Promise<void> {
     logger.info("Shutting down...")
     runRegistry.clear()
     antigravityAcpRunRegistry.disposeAll()
+    cancelAllConnectionTokenRefreshes()
+    cancelAllOAuthRefreshTimers()
+    globalTimers.clearAll()
+    stopMimoManager()
     try {
+      await closeAllWebLoginFlows()
       await flushAllPersistentMaps()
       await flushManagedConnectionsOnShutdown()
       await flushUserTokens()
@@ -405,10 +417,9 @@ async function runServer(options: RunServerOptions): Promise<void> {
         error: (error as Error).message,
       })
     }
-    globalTimers.clearAll()
-    stopMimoManager()
+    statsStore.close()
     await releaseServerLock()
-    void bunServer.stop()
+    await Promise.race([bunServer.stop(), Bun.sleep(5_000)])
     process.exit(0)
   }
   process.on("SIGTERM", () => {

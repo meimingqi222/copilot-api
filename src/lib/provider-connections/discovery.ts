@@ -27,12 +27,12 @@ const inFlightConnections = new Set<string>()
 
 async function refreshConnectionModels(
   connection: ProviderConnection,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (inFlightConnections.has(connection.id)) return
+  options: { signal?: AbortSignal; persist?: boolean } = {},
+): Promise<boolean> {
+  if (inFlightConnections.has(connection.id)) return false
   inFlightConnections.add(connection.id)
   try {
-    await refreshConnectionModelsUnsafe(connection, signal)
+    return await refreshConnectionModelsUnsafe(connection, options)
   } finally {
     inFlightConnections.delete(connection.id)
   }
@@ -40,15 +40,16 @@ async function refreshConnectionModels(
 
 async function refreshConnectionModelsUnsafe(
   connection: ProviderConnection,
-  signal?: AbortSignal,
-): Promise<void> {
+  options: { signal?: AbortSignal; persist?: boolean } = {},
+): Promise<boolean> {
+  const { signal, persist = true } = options
   const discovery = connection.modelDiscovery
-  if (!discovery?.enabled) return
-  if (discovery.mode === "manual-only") return
-  if (!connection.enabled) return
+  if (!discovery?.enabled) return false
+  if (discovery.mode === "manual-only") return false
+  if (!connection.enabled) return false
 
   const adapter = getProtocolAdapter(connection.protocol)
-  if (!adapter?.discoverModels) return
+  if (!adapter?.discoverModels) return false
 
   const usable = connection.credentials.filter(
     (c) => c.enabled && c.status !== "auth_error" && c.status !== "disabled",
@@ -64,7 +65,7 @@ async function refreshConnectionModelsUnsafe(
     : undefined
   if (credential === undefined) {
     connection.lastModelDiscoveryError = "no usable credential"
-    return
+    return false
   }
 
   try {
@@ -84,20 +85,26 @@ async function refreshConnectionModelsUnsafe(
     )
     connection.lastModelDiscoveryAt = Date.now()
     connection.lastModelDiscoveryError = undefined
-    await persistProviderConnections()
+    if (persist) {
+      await persistProviderConnections()
+    }
     logger.info(
       `[provider-connections] discovered ${discovered.length} model(s) for "${connection.name}"`,
     )
+    return true
   } catch (error) {
     connection.lastModelDiscoveryError = (error as Error).message
-    await persistProviderConnections().catch((err: unknown) => {
-      logger.debug(
-        `Failed to persist discovery error: ${(err as Error).message}`,
-      )
-    })
+    if (persist) {
+      await persistProviderConnections().catch((err: unknown) => {
+        logger.debug(
+          `Failed to persist discovery error: ${(err as Error).message}`,
+        )
+      })
+    }
     logger.warn(
       `[provider-connections] discovery failed for "${connection.name}": ${(error as Error).message}`,
     )
+    return true
   }
 }
 
@@ -156,8 +163,14 @@ function matchPattern(value: string, pattern: string): boolean {
 }
 
 async function refreshAllConnectionModels(signal?: AbortSignal): Promise<void> {
+  let dirty = false
   for (const connection of listProviderConnections()) {
-    await refreshConnectionModels(connection, signal)
+    if (await refreshConnectionModels(connection, { signal, persist: false })) {
+      dirty = true
+    }
+  }
+  if (dirty) {
+    await persistProviderConnections()
   }
 }
 
@@ -189,16 +202,22 @@ export function scheduleConnectionModelDiscovery(): void {
             cfg.intervalMs ?? DEFAULTS.MODEL_DISCOVERY_INTERVAL_MS
           return now - (connection.lastModelDiscoveryAt ?? 0) >= interval
         })
-        await Promise.all(
+        const results = await Promise.all(
           due.map((connection) =>
-            refreshConnectionModels(connection).catch((err: unknown) => {
-              logger.warn(
-                `Failed to refresh models of "${connection.name}":`,
-                err,
-              )
-            }),
+            refreshConnectionModels(connection, { persist: false }).catch(
+              (err: unknown) => {
+                logger.warn(
+                  `Failed to refresh models of "${connection.name}":`,
+                  err,
+                )
+                return false
+              },
+            ),
           ),
         )
+        if (results.some(Boolean)) {
+          await persistProviderConnections()
+        }
       },
       info,
     )

@@ -18,9 +18,14 @@ import path from "node:path"
 import { PATHS } from "~/lib/paths"
 import { Repository } from "~/lib/repository"
 
-interface Entry<V> {
+interface PersistedEntry<V> {
   value: V
   expire: number // epoch ms
+}
+
+interface Entry<V> extends PersistedEntry<V> {
+  /** Last expiration timestamp written to disk (in-memory only). */
+  persistedExpire: number
 }
 
 const FLUSH_DEBOUNCE_MS = 2_000
@@ -48,7 +53,8 @@ export class PersistentTTLMap<V> {
   private flushPromise: Promise<void> | undefined
   private dirty = false
   private readonly filePath: string
-  private readonly repo: Repository<Record<string, Entry<V>>>
+  private readonly repo: Repository<Record<string, PersistedEntry<V>>>
+  private readonly persistRefreshStepMs: number
 
   constructor(
     name: string,
@@ -57,12 +63,16 @@ export class PersistentTTLMap<V> {
     evictBatch = 128,
   ) {
     this.filePath = path.join(PATHS.CACHE_DIR, `${name}.json`)
-    this.repo = new Repository<Record<string, Entry<V>>>({
+    this.repo = new Repository<Record<string, PersistedEntry<V>>>({
       filePath: () => this.filePath,
       serialize: (data) => JSON.stringify(data),
-      deserialize: (raw) => JSON.parse(raw) as Record<string, Entry<V>>,
+      deserialize: (raw) =>
+        JSON.parse(raw) as Record<string, PersistedEntry<V>>,
+      // Best-effort cache files do not need a full .bak copy on every write.
+      shouldCreateBackup: async () => false,
     })
     this.ttlMs = ttlMs
+    this.persistRefreshStepMs = Math.max(1, Math.floor(ttlMs / 4))
     this.maxEntries = maxEntries
     this.evictBatch = evictBatch
     registeredMaps.add(this as PersistentTTLMap<unknown>)
@@ -110,9 +120,14 @@ export class PersistentTTLMap<V> {
       this.scheduleFlush()
       return undefined
     }
-    // Sliding expiration: refresh TTL on access.
-    entry.expire = now + this.ttlMs
-    this.scheduleFlush()
+    // Sliding expiration: refresh in-memory TTL immediately, but only schedule
+    // a disk flush once the deadline advances meaningfully past the persisted
+    // value so read-heavy traffic does not rewrite the full cache every 2s.
+    const nextExpire = now + this.ttlMs
+    entry.expire = nextExpire
+    if (nextExpire - entry.persistedExpire >= this.persistRefreshStepMs) {
+      this.scheduleFlush()
+    }
     return entry.value
   }
 
@@ -124,12 +139,15 @@ export class PersistentTTLMap<V> {
     const now = Date.now()
     const existing = this.store.get(key)
     if (existing && now < existing.expire) {
-      existing.expire = now + this.ttlMs
-      this.scheduleFlush()
+      const nextExpire = now + this.ttlMs
+      existing.expire = nextExpire
+      if (nextExpire - existing.persistedExpire >= this.persistRefreshStepMs) {
+        this.scheduleFlush()
+      }
       return existing.value
     }
     this.enforceMaxEntries()
-    this.store.set(key, { value, expire: now + this.ttlMs })
+    this.store.set(key, { value, expire: now + this.ttlMs, persistedExpire: 0 })
     this.scheduleFlush()
     return value
   }
@@ -137,7 +155,7 @@ export class PersistentTTLMap<V> {
   set(key: string, value: V): void {
     const now = Date.now()
     this.enforceMaxEntries()
-    this.store.set(key, { value, expire: now + this.ttlMs })
+    this.store.set(key, { value, expire: now + this.ttlMs, persistedExpire: 0 })
     this.scheduleFlush()
   }
 
@@ -250,13 +268,20 @@ export class PersistentTTLMap<V> {
   private async persistSnapshot(): Promise<void> {
     try {
       const now = Date.now()
-      const serializable: Record<string, Entry<V>> = {}
+      const serializable: Record<string, PersistedEntry<V>> = {}
+      const flushed: Array<[Entry<V>, number]> = []
       for (const [key, entry] of this.store) {
         if (now < entry.expire) {
-          serializable[key] = entry
+          serializable[key] = { value: entry.value, expire: entry.expire }
+          flushed.push([entry, entry.expire])
         }
       }
       await this.repo.save(serializable)
+      for (const [entry, writtenExpire] of flushed) {
+        if (writtenExpire > entry.persistedExpire) {
+          entry.persistedExpire = writtenExpire
+        }
+      }
     } catch {
       // Best-effort persistence; ignore write errors.
     }
@@ -269,7 +294,7 @@ export class PersistentTTLMap<V> {
         return
       }
       const raw = await readFile(this.filePath, "utf8")
-      const parsed = JSON.parse(raw) as Record<string, Entry<V>>
+      const parsed = JSON.parse(raw) as Record<string, PersistedEntry<V>>
       const now = Date.now()
       const entries = Object.entries(parsed)
         .filter(
@@ -278,7 +303,11 @@ export class PersistentTTLMap<V> {
         .sort(([, left], [, right]) => left.expire - right.expire)
         .slice(-this.maxEntries)
       for (const [key, entry] of entries) {
-        this.store.set(key, entry)
+        this.store.set(key, {
+          value: entry.value,
+          expire: entry.expire,
+          persistedExpire: entry.expire,
+        })
       }
     } catch {
       // File doesn't exist or is corrupt — start fresh.

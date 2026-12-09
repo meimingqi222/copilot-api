@@ -58,7 +58,24 @@ const TERMINAL_GRACE_MS = 5 * 60_000
  */
 const ABANDONED_AFTER_MS = 120_000
 
+const PURGE_INTERVAL_MS = 30_000
 const flows = new Map<string, WebLoginFlow>()
+let purgeTimer: ReturnType<typeof setInterval> | undefined
+
+function stopPurgeTimerIfIdle(): void {
+  if (flows.size === 0 && purgeTimer) {
+    clearInterval(purgeTimer)
+    purgeTimer = undefined
+  }
+}
+
+function ensurePurgeTimer(): void {
+  if (purgeTimer) return
+  purgeTimer = setInterval(() => {
+    purgeExpiredFlows()
+  }, PURGE_INTERVAL_MS)
+  purgeTimer.unref()
+}
 
 function purgeExpiredFlows(): void {
   const now = Date.now()
@@ -76,6 +93,7 @@ function purgeExpiredFlows(): void {
     }
     flows.delete(id)
   }
+  stopPurgeTimerIfIdle()
 }
 
 /** 该 provider 当前活跃的流程（pending）。 */
@@ -174,6 +192,7 @@ export async function startWebLogin(
     proxyUrl: options.proxyUrl,
   }
   flows.set(flow.id, flow)
+  ensurePurgeTimer()
   try {
     flow.browser = await openSignInPage({
       url: config.loginUrl,
@@ -317,8 +336,17 @@ export async function cancelWebLogin(flowId: string): Promise<void> {
   await settle(flow, "cancelled")
 }
 
+/** 停机清理：关闭所有仍打开的网页登录浏览器并停掉回收定时器。 */
+export async function closeAllWebLoginFlows(): Promise<void> {
+  if (purgeTimer) {
+    clearInterval(purgeTimer)
+    purgeTimer = undefined
+  }
+  await Promise.all([...flows.values()].map((flow) => closeFlow(flow)))
+  flows.clear()
+}
+
 /** 测试用：清掉全部流程与浏览器。 */
 export async function __resetWebLoginFlowsForTest(): Promise<void> {
-  for (const flow of flows.values()) await closeFlow(flow)
-  flows.clear()
+  await closeAllWebLoginFlows()
 }

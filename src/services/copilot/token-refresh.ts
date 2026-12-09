@@ -128,6 +128,7 @@ function scheduleConnectionTokenRefresh(
       scheduleConnectionTokenRefreshRetry(connectionId)
     })
   }, refreshInterval)
+  timerId.unref()
 
   tokenRefreshTimers.set(connectionId, timerId)
   describeJob(copilotTokenJobName(connectionId), {
@@ -164,6 +165,7 @@ function scheduleConnectionTokenRefreshRetry(connectionId: string): void {
       scheduleConnectionTokenRefreshRetry(connectionId)
     })
   }, TOKEN_REFRESH_RETRY_DELAY_MS)
+  retryTimerId.unref()
   tokenRefreshRetries.set(connectionId, retryTimerId)
 }
 
@@ -209,4 +211,15 @@ export function cancelConnectionTokenRefresh(connectionId: string): void {
     clearTimeout(retry)
     tokenRefreshRetries.delete(connectionId)
   }
+}
+
+export function cancelAllConnectionTokenRefreshes(): void {
+  for (const timer of tokenRefreshTimers.values()) {
+    clearTimeout(timer)
+  }
+  tokenRefreshTimers.clear()
+  for (const retry of tokenRefreshRetries.values()) {
+    clearTimeout(retry)
+  }
+  tokenRefreshRetries.clear()
 }

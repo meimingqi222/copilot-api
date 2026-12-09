@@ -41,5 +41,30 @@ describe("PersistentTTLMap", () => {
     // @ts-expect-error JSON.parse() can actually parse buffers
     const parsed = JSON.parse(raw) as Record<string, { value: string }>
     expect(parsed.key.value).toBe("value")
+
+    // Cache files skip .bak duplication on write.
+    await expect(fs.stat(`${filePath}.bak`)).rejects.toThrow()
+  })
+
+  test("read hits do not schedule redundant disk rewrites before the sliding threshold", async () => {
+    const map = new PersistentTTLMap<string>("test-read-throttle", 60_000)
+    await map.init()
+    map.set("k", "v")
+    await map.flushNow()
+
+    const filePath = path.join(tempCacheDir, "test-read-throttle.json")
+    const before = await fs.stat(filePath)
+    expect(map.get("k")).toBe("v")
+    expect(map.get("k")).toBe("v")
+
+    // Verify no immediate flush timer was scheduled for tiny sliding deltas.
+    const internal = map as unknown as {
+      dirty: boolean
+      flushTimer: unknown
+    }
+    expect(internal.dirty).toBe(false)
+    expect(internal.flushTimer).toBeUndefined()
+    const after = await fs.stat(filePath)
+    expect(after.mtimeMs).toBe(before.mtimeMs)
   })
 })

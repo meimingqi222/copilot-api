@@ -103,6 +103,7 @@ export function cancelAllOAuthRefreshTimers(): void {
   for (const accountId of oauthRefreshTimers.keys()) {
     cancelOAuthRefreshTimer(accountId)
   }
+  oauthRetryCounts.clear()
 }
 
 /** 读取 connection 的 OAuth provider(非 OAuth connection 返回 undefined)。 */
@@ -271,6 +272,7 @@ function scheduleOAuthRefreshAttempt(
       }
     })()
   }, timerDelayFor(delayMs))
+  timer.unref()
 
   oauthRefreshTimers.set(accountId, timer)
   describeJob(`oauth-refresh:${accountId}`, {

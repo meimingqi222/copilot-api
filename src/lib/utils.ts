@@ -421,20 +421,31 @@ export async function refreshModelsForConnection(
   }
 }
 
+let modelsRefreshInFlight = false
+let modelsRefreshScheduled = false
+
 export async function refreshModelsForAllAccounts(): Promise<void> {
-  const results = await Promise.allSettled(
-    listAccountManagedConnections().map((conn) =>
-      refreshModelsForConnection(conn),
-    ),
-  )
-  for (const result of results) {
-    if (result.status === "rejected") {
-      logger.warn("Failed to refresh models for connection:", result.reason)
+  if (modelsRefreshInFlight) return
+  modelsRefreshInFlight = true
+  try {
+    const results = await Promise.allSettled(
+      listAccountManagedConnections().map((conn) =>
+        refreshModelsForConnection(conn),
+      ),
+    )
+    for (const result of results) {
+      if (result.status === "rejected") {
+        logger.warn("Failed to refresh models for connection:", result.reason)
+      }
     }
+  } finally {
+    modelsRefreshInFlight = false
   }
 }
 
 export function scheduleModelsRefresh(): void {
+  if (modelsRefreshScheduled) return
+  modelsRefreshScheduled = true
   const refresh = () =>
     runJob("models-refresh", () => refreshModelsForAllAccounts(), {
       label: "Model list refresh",
