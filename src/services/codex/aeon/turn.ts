@@ -1450,8 +1450,22 @@ export async function createAeonResponses(
     started = await startTurn(auth, plan, request)
   }
 
+  // A continuation that answered parked calls despite config drift keeps
+  // the fingerprint the thread was actually prewarmed with; adopting the
+  // new one would silently reuse old tools/instructions under a new label.
+  const savedFingerprint =
+    plan.kind === "tool_results" && plan.fingerprintMismatch ?
+      plan.state.fingerprint
+    : fingerprint
   const events = encodeResponsesStream(
-    pumpTurn({ ...started, fingerprint, key }, { ir, model, signal }),
+    pumpTurn(
+      { ...started, fingerprint: savedFingerprint, key },
+      {
+        ir,
+        model,
+        signal,
+      },
+    ),
     payload,
   )
   if (payload.stream === true) return events

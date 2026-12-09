@@ -532,6 +532,30 @@ test("tool_choice none offers no dynamic tools", async () => {
   expect(sentResult.prewarmed?.request.dynamicTools).toBeUndefined()
 })
 
+test("a tool_choice change does not strand a parked tool call", async () => {
+  script.push(toolCall)
+  await send([user("read motd")], { tool_choice: "required" })
+  script.push([...toolCall, ...reply("Welcome")])
+  const second = await send([
+    user("read motd"),
+    {
+      type: "function_call",
+      call_id: "call-1",
+      name: "read_file",
+      arguments: '{"path":"/etc/motd"}',
+    },
+    {
+      type: "function_call_output",
+      call_id: "call-1",
+      output: "Welcome to Ubuntu",
+    },
+  ])
+  expect(second.sent.some((m) => m.endsWith("Prewarm"))).toBe(false)
+  expect(second.responded.length).toBeGreaterThan(0)
+  expect(second.added).toBeUndefined()
+  expect(JSON.stringify(second.result.output)).toContain("Welcome")
+})
+
 test("a 403 Prewarm retries once without the sandbox override", async () => {
   prewarm403Once = true
   script.push(reply("ok"))

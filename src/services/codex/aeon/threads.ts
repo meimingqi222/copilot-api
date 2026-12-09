@@ -67,6 +67,8 @@ export type AeonTurnPlan =
       state: AeonThreadState
       results: Array<Extract<IRPart, { type: "tool_result" }>>
       chained?: boolean
+      /** Config drifted since Prewarm; keep the thread's own fingerprint. */
+      fingerprintMismatch?: boolean
     }
 
 const TTL_MS = 30 * 60 * 1000
@@ -192,7 +194,6 @@ export function planAeonTurn(
   if (
     !state
     || state.inFlight
-    || state.fingerprint !== fingerprint
     || !state.historyHash
     || entries.length <= state.historyLength
     || hashHistory(entries.slice(0, state.historyLength)) !== state.historyHash
@@ -201,12 +202,22 @@ export function planAeonTurn(
   }
   const tail = entries.slice(state.historyLength)
   if (state.pending.length > 0) {
+    // Answering the parked calls comes first: clients routinely send the
+    // continuation without the tool_choice (or instructions) the parked
+    // turn was created under, and stranding the call on a fingerprint
+    // mismatch would replay the transcript instead of answering it.
     const results = toolResultsFor(state, tail)
     // Anything besides the awaited results cannot reach a parked turn.
     if (results.length !== tail.length) return { kind: "fresh" }
     state.inFlight = true
-    return { kind: "tool_results", state, results }
+    return {
+      kind: "tool_results",
+      state,
+      results,
+      fingerprintMismatch: state.fingerprint !== fingerprint,
+    }
   }
+  if (state.fingerprint !== fingerprint) return { kind: "fresh" }
   if (!tail.every((entry) => entry.role === "user")) return { kind: "fresh" }
   state.inFlight = true
   return { kind: "message", state, parts: tail.flatMap((entry) => entry.parts) }
@@ -226,12 +237,7 @@ export function planAeonChainedTurn(
 ): AeonTurnPlan {
   prune(Date.now())
   const state = threads.get(key)
-  if (
-    !state
-    || state.inFlight
-    || state.fingerprint !== fingerprint
-    || entries.length === 0
-  ) {
+  if (!state || state.inFlight || entries.length === 0) {
     return { kind: "fresh" }
   }
   if (state.pending.length > 0) {
@@ -243,8 +249,15 @@ export function planAeonChainedTurn(
     )
       return { kind: "fresh" }
     state.inFlight = true
-    return { kind: "tool_results", state, results, chained: true }
+    return {
+      kind: "tool_results",
+      state,
+      results,
+      chained: true,
+      fingerprintMismatch: state.fingerprint !== fingerprint,
+    }
   }
+  if (state.fingerprint !== fingerprint) return { kind: "fresh" }
   if (!entries.every((entry) => entry.role === "user")) return { kind: "fresh" }
   state.inFlight = true
   return {
