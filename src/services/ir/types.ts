@@ -206,6 +206,8 @@ export interface IRGenerationOptions {
   truncation?: "auto" | "disabled"
   metadata?: Record<string, unknown>
   user?: string
+  /** OpenAI `prompt_cache_key`; Codex uses it as the session id that keeps the prompt cache warm. */
+  promptCacheKey?: string
   /**
    * The caller asked for upstream-side web search. The proxy does not
    * orchestrate a search loop; the intent is only carried to targets that

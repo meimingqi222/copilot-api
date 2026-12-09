@@ -10,6 +10,9 @@ export const providerMetadata = defineProviderMetadata({
       category: "popular",
       badgeKey: "accounts.badge.oauth",
       manualOAuthCallback: true,
+      // 第二个标签页：导入 `claude setup-token` 打印的长期 token。
+      hasManualMode: true,
+      importMethod: "pat",
     },
     name: "Claude",
     icon: "sparkles",

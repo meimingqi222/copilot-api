@@ -113,7 +113,8 @@ describe("internal provider modules", () => {
       expect(typeof module.refreshAuth).toBe("function")
     }
     expect(OAUTH_REFRESH_LEAD_MS.codex).toBe(24 * 60 * 60 * 1000)
-    expect(OAUTH_REFRESH_LEAD_MS.claude).toBe(4 * 60 * 60 * 1000)
+    // Claude Code renews only within its own 5-minute window.
+    expect(OAUTH_REFRESH_LEAD_MS.claude).toBe(5 * 60 * 1000)
     expect(OAUTH_REFRESH_LEAD_MS.factory).toBe(2 * 60 * 1000)
     expect(OAUTH_REFRESH_LEAD_MS.kimi).toBeUndefined()
   })
@@ -184,11 +185,13 @@ describe("internal provider modules", () => {
       "codebuddy",
       "codebuddy-cn",
       "lobsterai",
+      // a `claude setup-token` beside the sign-in
+      "claude",
     ]) {
       expect(getBuiltinProviderModule(id)?.accountCreation, id).toBeDefined()
     }
     // OAuth 登录的 provider 经 OAuth 兑换建号,不需要直连凭证创建。
-    for (const id of ["codex", "claude", "gemini", "zcode"]) {
+    for (const id of ["codex", "gemini", "zcode"]) {
       expect(getBuiltinProviderModule(id)?.accountCreation, id).toBeUndefined()
     }
   })

@@ -50,6 +50,7 @@ import {
   getWindsurfFirstFrameRetries,
   getWindsurfFirstFrameTimeoutMs,
   getWindsurfStreamIdleTimeoutMs,
+  getWindsurfStreamProgressTimeoutMs,
 } from "./config"
 import {
   WindsurfUpstreamError,
@@ -805,6 +806,8 @@ export async function createWindsurfChatCompletionsOnce(
         const primed = await primeWindsurfStream(source, {
           timeoutMs: firstFrameTimeoutMs,
           idleTimeoutMs: getWindsurfStreamIdleTimeoutMs(),
+          lastActivityAt: () => diagnostics.lastUpstreamReadAt(),
+          progressTimeoutMs: getWindsurfStreamProgressTimeoutMs(),
           onTimeout: (error) => {
             diagnostics.log("warn", "deadline exceeded", {
               deadline:

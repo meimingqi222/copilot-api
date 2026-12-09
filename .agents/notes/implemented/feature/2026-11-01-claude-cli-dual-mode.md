@@ -11,8 +11,8 @@ the JSON pipe; reusing a live run after a card change ignores the saved mode.
 
 ## Decision
 
-`src/services/claude/cli/mode.ts` selects `print` by default and permits
-`interactive` through `connection.metadata.claudeCliMode`. The account card,
+`src/services/claude/cli/mode.ts` selects `interactive` by default and
+`print` only when `connection.metadata.claudeCliMode` is `"print"`. The account card,
 `src/routes/admin/api/account-update.ts` and
 `src/routes/admin/api/account-views.ts` round-trip that setting without a model
 refresh. HTTP selection and the global HTTP override retain precedence.
@@ -33,7 +33,16 @@ checkout or startup. Search retains its existing Print permission protocol so
 domain and max-use constraints cannot disappear. Missing PTY support or failed
 interactive startup is a local unavailable error, without credential cooldown,
 except a confirmed sign-in failure, which is an account 401.
-Print remains an explicit account choice and is still the default.
+Print is an explicit account choice.
+
+Requirement revised on 2026-12-08 to match Magpie (`ClaudePrintMode` off by
+default, main `003ea56`): interactive is the default for accounts with no saved
+choice, including existing ones. Magpie cites anthropics/claude-code#97074: the
+plan counts a `-p` (`sdk-cli` entrypoint) request at about twice an
+interactive (`cli`) one, and a fresh `-p` run lacks the interactive cache. The
+card shows the same default. Print fixtures in `tests/claude-cli-fixtures.ts`
+select `print` explicitly; `tests/claude-cli-tui.test.ts::mode selection defaults to interactive and keeps explicit -p and SDK-only contracts`
+failed on the print default (`"print"` instead of `"interactive"`).
 Claude-native safeguards are passed through the isolated `CLAUDE_CODE_EXTRA_BODY`
 when they fit. Oversized context gets a bounded startup stand-in, restored in
 outgoing requests by the tap from the private guard file. Do not submit the CLI
@@ -156,7 +165,7 @@ multipart request arrived verbatim; a 295,448-character request matched
 after removing only Claude Code's middle paste wrapper. Both wire requests
 carried the full safeguards and the appended prompt, with no real credentials.
 
-Existing accounts keep print mode. Interactive mode needs persistence while a
+Existing accounts without a saved choice switch to interactive. Interactive mode needs persistence while a
 run lives and cannot use `--no-session-persistence`. Its main-stream tap is
 version-dependent, with complete-block transcript output as the fallback.
 The MIT-licensed magpie tap attribution is shipped with the build.

@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 
-import type { TestAccount as OAuthAccount } from "./helpers/set-accounts"
-
 import { listTestAccounts as listAccounts } from "./helpers/set-accounts"
 import { claudeAllowance } from "~/lib/quota/fetchers/claude"
 import { kimiAllowance } from "~/lib/quota/fetchers/kimi"
@@ -11,24 +9,13 @@ import {
   summarizeClaudeQuota,
   summarizeKimiQuota,
 } from "~/lib/quota/parsers"
-import {
-  getConnectionAuthStatus,
-  getMutableProviderConnection,
-  managedConnectionFromInput,
-} from "~/lib/provider-connections"
-import {
-  buildClaudeAuthUrl,
-  exchangeClaudeCodeForTokens,
-  refreshClaudeTokens,
-} from "~/services/oauth/claude"
+import { managedConnectionFromInput } from "~/lib/provider-connections"
 import {
   pollKimiDeviceAuthorization,
   refreshKimiTokens,
   startKimiDeviceFlow,
   stripKimiModelPrefix,
 } from "~/services/oauth/kimi"
-import { generatePkceCodes } from "~/services/oauth/pkce"
-import { refreshOAuthConnectionToken } from "~/services/oauth/refresh-scheduler"
 
 import { setTestAccounts } from "./helpers/set-accounts"
 
@@ -42,58 +29,6 @@ beforeEach(() => {
 afterEach(() => {
   setTestAccounts(originalAccounts)
   globalThis.fetch = originalFetch
-})
-
-describe("Claude OAuth", () => {
-  test("buildClaudeAuthUrl includes PKCE and state", () => {
-    const pkce = generatePkceCodes()
-    const url = new URL(buildClaudeAuthUrl("state-123", pkce))
-    expect(url.searchParams.get("state")).toBe("state-123")
-    expect(url.searchParams.get("code_challenge")).toBe(pkce.codeChallenge)
-    expect(url.searchParams.get("redirect_uri")).toBe(
-      "http://localhost:54545/callback",
-    )
-  })
-
-  test("exchangeClaudeCodeForTokens parses token response", async () => {
-    const pkce = generatePkceCodes()
-    globalThis.fetch = (() =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify({
-            access_token: "access-1",
-            refresh_token: "refresh-1",
-            expires_in: 3600,
-            account: { email_address: "user@example.com" },
-          }),
-          { status: 200 },
-        ),
-      )) as unknown as typeof fetch
-
-    const bundle = await exchangeClaudeCodeForTokens("code-1", "state-1", pkce)
-    expect(bundle.accessToken).toBe("access-1")
-    expect(bundle.refreshToken).toBe("refresh-1")
-    expect(bundle.email).toBe("user@example.com")
-    expect(bundle.expiresAt).toBeGreaterThan(Date.now())
-  })
-
-  test("refreshClaudeTokens updates access token", async () => {
-    globalThis.fetch = (() =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify({
-            access_token: "access-2",
-            refresh_token: "refresh-2",
-            expires_in: 1800,
-          }),
-          { status: 200 },
-        ),
-      )) as unknown as typeof fetch
-
-    const bundle = await refreshClaudeTokens("refresh-1")
-    expect(bundle.accessToken).toBe("access-2")
-    expect(bundle.refreshToken).toBe("refresh-2")
-  })
 })
 
 describe("Kimi OAuth", () => {
@@ -283,43 +218,5 @@ describe("OAuth quota parsers", () => {
     const summary = summarizeKimiQuota(payload)
     expect(summary.remaining).toBe(3)
     expect(summary.total).toBe(50)
-  })
-})
-
-describe("OAuth refresh scheduler", () => {
-  test("refreshOAuthConnectionToken refreshes Claude account tokens", async () => {
-    const account: OAuthAccount = {
-      id: "acct-claude",
-      label: "Claude Test",
-      provider: "claude",
-      enabled: true,
-      priority: 0,
-      quotaState: "unknown",
-      createdAt: Date.now(),
-      credentials: {
-        accessToken: "old-access",
-        refreshToken: "refresh-token",
-      },
-    }
-    setTestAccounts([account])
-
-    globalThis.fetch = (() =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify({
-            access_token: "new-access",
-            refresh_token: "new-refresh",
-            expires_in: 3600,
-          }),
-          { status: 200 },
-        ),
-      )) as unknown as typeof fetch
-
-    const connection = getMutableProviderConnection("acct-claude")
-    if (!connection) throw new Error("connection not found")
-    await refreshOAuthConnectionToken(connection, "test")
-    expect(connection.credentials[0]?.value).toBe("new-access")
-    expect(connection.credentials[0]?.context?.refreshToken).toBe("new-refresh")
-    expect(getConnectionAuthStatus(connection)).toBe("ready")
   })
 })

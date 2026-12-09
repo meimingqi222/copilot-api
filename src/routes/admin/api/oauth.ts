@@ -403,7 +403,7 @@ oauthApiRoutes.post("/:provider/start", async (c) => {
         })
       }
     })()
-  } else if (!manualCompletion) {
+  } else if (!manualCompletion && strategy.flowType !== "paste") {
     if (!start.state) {
       return c.json(
         { error: `${provider} OAuth start did not produce a state value` },

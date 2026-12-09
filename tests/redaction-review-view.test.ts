@@ -275,6 +275,41 @@ test("comparison controls fetch originals on explicit selection and switch all t
     "synthetic home",
   )
   expect(view.excerptSegments(token, false, false)[0].text).toBe(token)
+
+  // Path-shaped user0 HOME tokens highlight and restore in inspection segments too
+  const userToken = "user0_abcdefgh"
+  view.detail = {
+    mappings: [
+      { placeholder: userToken, kind: "HOME", value: "synthetic user" },
+    ],
+    attempts: [],
+  }
+  const maskedSegs = view.excerptSegments(
+    `/Users/${userToken}/work`,
+    false,
+    false,
+  )
+  expect(
+    maskedSegs.some(
+      (s: { kind: string; placeholder?: string; text: string }) =>
+        s.kind === "HOME"
+        && s.placeholder === userToken
+        && s.text === userToken,
+    ),
+  ).toBe(true)
+  const parts = view.contentParts(
+    JSON.stringify({ path: `/Users/${userToken}/work` }),
+    view.detail.mappings,
+  )
+  expect(parts.some((p: { changed?: boolean }) => p.changed)).toBe(true)
+  const restoredSegs = view.excerptSegments(
+    `/Users/${userToken}/work`,
+    false,
+    true,
+  )
+  expect(restoredSegs.map((s: { text: string }) => s.text).join("")).toBe(
+    "/Users/synthetic user/work",
+  )
 })
 
 test("failed comparison fetch leaves the masked mode active and shows its error", async () => {

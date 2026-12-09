@@ -63,7 +63,11 @@ export function flowFetchOptions(
   return flow.proxyUrl ? { proxyUrl: flow.proxyUrl } : undefined
 }
 
-type OAuthFlowType = "pkce-callback" | "callback" | "device"
+/**
+ * `paste`: the sign-in page shows a code the user pastes back, and nothing
+ * listens on this machine (Claude, whose `claude auth login` is the client).
+ */
+type OAuthFlowType = "pkce-callback" | "callback" | "device" | "paste"
 
 interface OAuthStartInput {
   proxyUrl?: string

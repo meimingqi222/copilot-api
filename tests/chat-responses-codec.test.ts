@@ -530,6 +530,31 @@ describe("chat → responses reasoning effort", () => {
   })
 })
 
+describe("chat → responses prompt_cache_key", () => {
+  // Codex uses the body key as its session id; dropping it here made every
+  // Chat-routed Codex request fall back to a content hash.
+  test("carries the client's key to the Responses body", () => {
+    const encoded = toResponsesRequest({
+      model: "gpt-6.2-sol",
+      messages: [{ role: "user", content: "hi" }],
+      prompt_cache_key: " conv-42 ",
+    })
+    expect(encoded.prompt_cache_key).toBe("conv-42")
+    expect(
+      encodeResponsesRequest(decodeResponsesRequest(encoded)).prompt_cache_key,
+    ).toBe("conv-42")
+  })
+
+  test("omits the key when the client sends none", () => {
+    const encoded = toResponsesRequest({
+      model: "gpt-6.2-sol",
+      messages: [{ role: "user", content: "hi" }],
+      prompt_cache_key: "  ",
+    })
+    expect("prompt_cache_key" in encoded).toBe(false)
+  })
+})
+
 describe("chat → responses input translation (historical reasoning)", () => {
   test("uses output_text for assistant history and input_text for user and tool content", () => {
     const out = toResponsesRequest({

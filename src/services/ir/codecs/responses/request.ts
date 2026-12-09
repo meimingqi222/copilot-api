@@ -332,6 +332,8 @@ function decodeGeneration(payload: ResponsesPayload): IRGenerationOptions {
   if (p.truncation) generation.truncation = p.truncation
   if (p.metadata) generation.metadata = p.metadata
   if (typeof p.user === "string") generation.user = p.user
+  if (typeof p.prompt_cache_key === "string" && p.prompt_cache_key.trim())
+    generation.promptCacheKey = p.prompt_cache_key.trim()
   if (Array.isArray(p.tools)) {
     const searchTool = p.tools.find(isResponsesServerTool)
     if (searchTool) {
@@ -962,6 +964,9 @@ export function encodeResponsesRequest(
     ...(generation?.truncation ? { truncation: generation.truncation } : {}),
     ...(generation?.metadata ? { metadata: generation.metadata } : {}),
     ...(generation?.user ? { user: generation.user } : {}),
+    ...(generation?.promptCacheKey ?
+      { prompt_cache_key: generation.promptCacheKey }
+    : {}),
     ...(textFormat ?
       {
         text: {

@@ -113,7 +113,7 @@ loopbackTest.each([false, true])(
       if (redaction) {
         expect(opts.body).not.toContain("ws-user")
         expect(opts.body).not.toContain("privateValue123")
-        expect(opts.body).toContain("{{HOME_")
+        expect(opts.body).toContain("/home/user0_")
         expect(opts.body).toContain("{{SECRET_")
       }
 

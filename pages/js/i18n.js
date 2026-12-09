@@ -847,11 +847,18 @@ const i18n = {
         "粘贴授权码、回调 URL 或 devin-session-token$...",
       "accounts.oauth.windsurfCallbackHint":
         "在打开的 Devin 页面完成登录后，将授权码（或 session token）粘贴到这里；token 粘贴可跳过换取步骤。",
-      "accounts.oauth.claudeCallbackLabel": "Claude 回调地址",
-      "accounts.oauth.claudeCallbackPlaceholder":
-        "http://localhost:54545/callback?code=...&state=...",
+      "accounts.oauth.claudeManualInstruction":
+        "请在自己的浏览器中打开授权页面并同意授权，页面会显示一段授权码。登录由服务器上的 Claude Code 完成，无需开放回调端口。",
+      "accounts.oauth.claudeCallbackLabel": "Claude 授权码",
+      "accounts.oauth.claudeCallbackPlaceholder": "粘贴授权页显示的 code#state",
       "accounts.oauth.claudeCallbackHint":
-        "授权后浏览器会跳转到 localhost，复制完整地址粘贴到这里。",
+        "登录由服务器上的 Claude Code（claude auth login）完成：在打开的页面授权后，复制页面显示的授权码粘贴到这里。",
+      "accounts.pat.claude.login": "Setup Token",
+      "accounts.pat.claude.label": "Claude setup-token",
+      "accounts.pat.claude.placeholder": "sk-ant-oat01-...",
+      "accounts.pat.claude.hint":
+        "在装了 Claude Code 的电脑上运行 claude setup-token，把打印的 token 粘贴到这里。它只有推理权限，有效期一年：不会自动续期，额度卡片也读不到。",
+      "accounts.pat.claude.required": "请粘贴 claude setup-token 打印的 token",
       "accounts.oauth.codexCallbackLabel": "Codex 回调地址",
       "accounts.oauth.codexCallbackPlaceholder":
         "http://localhost:1455/auth/callback?code=...&state=...",
@@ -950,11 +957,17 @@ const i18n = {
       "accounts.antigravityTransportHint":
         "检测到本机 agy CLI 时默认走 ACP 协议以降低直连封号风险，未安装则回退 HTTP。点击按钮可切换，全局环境变量 COPILOT_API_ANTIGRAVITY_TRANSPORT 会覆盖此设置。",
       "accounts.antigravityTransportSuccess": "Antigravity 接入方式已更新",
+      "accounts.codexTransport": "Codex 接入方式",
+      "accounts.codexTransport.responses": "Responses（默认）",
+      "accounts.codexTransport.aeon": "Codex Aeon 云线程",
+      "accounts.codexTransportHint":
+        "Aeon 走 Codex 桌面版的云端线程：会话保存在上游，每轮只发新增内容，缓存命中更高。联网搜索、压缩等请求仍走 Responses。全局环境变量 COPILOT_API_CODEX_TRANSPORT 会覆盖此设置。",
+      "accounts.codexTransportSuccess": "Codex 接入方式已更新",
       "accounts.claudeCliMode": "Claude Code 运行模式",
-      "accounts.claudeCliMode.print": "-p 模式（默认）",
-      "accounts.claudeCliMode.interactive": "交互式 TUI 模式",
+      "accounts.claudeCliMode.print": "-p 模式",
+      "accounts.claudeCliMode.interactive": "交互式 TUI 模式（默认）",
       "accounts.claudeCliModeHint":
-        "保存后对新请求生效。交互模式使用真实伪终端，支持图片与流式输出；不会自动回退到 -p。原生搜索、JSON Schema 和超过 400 KB 的提示词需手动选择 -p 模式。",
+        "保存后对新请求生效。默认交互模式：使用真实伪终端，按普通 CLI 用户计入套餐额度（-p 约占两倍），支持图片与流式输出，不会自动回退到 -p。原生搜索、JSON Schema 和超过 400 KB 的提示词需手动选择 -p 模式。",
       "accounts.claudeCliModeSuccess": "Claude Code 运行模式已更新",
       "accounts.claudeCli.missing":
         "未检测到 Claude Code CLI，当前无法使用 CLI 接入。请在运行 copilot-api 的服务器或容器中安装 Claude Code，并确保服务进程能找到 claude 命令；安装后刷新此页重新检测。也可手动切换为 HTTP（旧版）。",
@@ -1273,6 +1286,7 @@ const i18n = {
       "quota.oauth.trae.seatUsage": "席位用量",
       "quota.oauth.trae.asideCredits": "积分（仅供参考）",
       "quota.oauth.qoder.credits": "Credits",
+      "quota.oauth.codebuddy.credits": "积分余额",
       "quota.oauth.codebuddy.packages": "套餐数",
       "quota.oauth.xai.planLabel": "套餐",
       "quota.oauth.xai.planBasic": "Basic",
@@ -3147,11 +3161,20 @@ const i18n = {
         "Paste auth code, callback URL, or devin-session-token$...",
       "accounts.oauth.windsurfCallbackHint":
         "After signing in on the Devin page, paste the auth code (or session token) here; pasting a token skips the exchange step.",
-      "accounts.oauth.claudeCallbackLabel": "Claude callback URL",
+      "accounts.oauth.claudeManualInstruction":
+        "Open the authorization page in your own browser and approve it; the page then shows an authorization code. Claude Code on the server completes the sign-in, so no callback port is needed.",
+      "accounts.oauth.claudeCallbackLabel": "Claude authorization code",
       "accounts.oauth.claudeCallbackPlaceholder":
-        "http://localhost:54545/callback?code=...&state=...",
+        "Paste the code#state the page shows",
       "accounts.oauth.claudeCallbackHint":
-        "After authorization, copy the full localhost callback URL from your browser.",
+        "Claude Code on the server signs in (claude auth login): authorize on the page that opened, then paste the code it shows here.",
+      "accounts.pat.claude.login": "Setup token",
+      "accounts.pat.claude.label": "Claude setup-token",
+      "accounts.pat.claude.placeholder": "sk-ant-oat01-...",
+      "accounts.pat.claude.hint":
+        "Run claude setup-token on any computer with Claude Code and paste the token it prints. It can only run models and lasts a year: it is never renewed, and its usage card can't be read.",
+      "accounts.pat.claude.required":
+        "Paste the token claude setup-token printed",
       "accounts.oauth.codexCallbackLabel": "Codex callback URL",
       "accounts.oauth.codexCallbackPlaceholder":
         "http://localhost:1455/auth/callback?code=...&state=...",
@@ -3253,11 +3276,17 @@ const i18n = {
       "accounts.antigravityTransportHint":
         "Defaults to ACP via local agy CLI when installed to reduce direct-API ban risk, or falls back to HTTP. Click to switch. COPILOT_API_ANTIGRAVITY_TRANSPORT overrides this choice.",
       "accounts.antigravityTransportSuccess": "Antigravity transport updated",
+      "accounts.codexTransport": "Codex transport",
+      "accounts.codexTransport.responses": "Responses (default)",
+      "accounts.codexTransport.aeon": "Codex Aeon cloud threads",
+      "accounts.codexTransportHint":
+        "Aeon uses the cloud threads of Codex Desktop: the upstream keeps the conversation and each turn sends only what is new, so the prompt cache hits more. Web search and compaction still use Responses. COPILOT_API_CODEX_TRANSPORT overrides this choice.",
+      "accounts.codexTransportSuccess": "Codex transport updated",
       "accounts.claudeCliMode": "Claude Code run mode",
-      "accounts.claudeCliMode.print": "Print (-p, default)",
-      "accounts.claudeCliMode.interactive": "Interactive TUI",
+      "accounts.claudeCliMode.print": "Print (-p)",
+      "accounts.claudeCliMode.interactive": "Interactive TUI (default)",
       "accounts.claudeCliModeHint":
-        "Applies to new requests after saving. Interactive mode uses a real PTY with images and streaming; it never falls back to -p. Select Print manually for native search, JSON Schema or prompts over 400 KB.",
+        "Applies to new requests after saving. Interactive (default) uses a real PTY and counts against the plan as an ordinary CLI user (-p costs about twice as much); it supports images and streaming and never falls back to -p. Select Print manually for native search, JSON Schema or prompts over 400 KB.",
       "accounts.claudeCliModeSuccess": "Claude Code run mode updated",
       "accounts.claudeCli.missing":
         "Claude Code CLI was not found; CLI transport cannot run. Install Claude Code on the server or in the container running copilot-api and make the claude command accessible to the service process. Refresh this page after installation to check again, or manually select HTTP (legacy).",

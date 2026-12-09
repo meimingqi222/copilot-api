@@ -26,7 +26,7 @@ Treat unmapped placeholders as opaque text in both ordinary output and tool argu
 
 ## Consequences
 
-Unknown placeholders remain visible as placeholders; lost originals cannot be reconstructed. This removes both the ordinary-text 422 and agent failures when source-code examples are copied into tool arguments. Lost originals remain literal placeholders; this does not promise durable original-value restoration or recovery of signed replay history. Caller isolation, bounded memory and signature validation remain in force.
+Unknown placeholders remain visible as placeholders; lost originals cannot be reconstructed. This removes both the ordinary-text 422 and agent failures when source-code examples are copied into tool arguments. Lost originals remain literal placeholders; this does not promise durable original-value restoration or recovery of signed replay history. Caller isolation, bounded memory and signature validation remain in force. Unmapped `user0_<base32>` path-shaped home tokens follow this same opaque post-restart contract without double-masking, and the bound missing-brace HOME tests use configured `homePrefixes` to keep testing braced `{{HOME_...}}` restoration.
 
 ## Verification
 

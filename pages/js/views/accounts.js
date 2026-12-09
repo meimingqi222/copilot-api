@@ -493,6 +493,19 @@ function accountsView() {
       return this.getProviderMeta(provider).webLogin === true
     },
 
+    /** Token-import text: the provider's own wording when it has one (Claude's setup-token), else the PAT wording. */
+    patText(key) {
+      const own = `accounts.pat.${this.newAccount.provider}.${key}`
+      const text = I18n.t(own)
+      return text === own ? I18n.t(`accounts.pat.${key}`) : text
+    },
+
+    oauthManualInstruction() {
+      const own = `accounts.oauth.${this.newAccount.provider}ManualInstruction`
+      const text = I18n.t(own)
+      return text === own ? I18n.t("accounts.oauth.manualInstruction") : text
+    },
+
     oauthCallbackLabel() {
       const provider = this.newAccount.provider
       const key = `accounts.oauth.${provider}CallbackLabel`
@@ -724,7 +737,7 @@ function accountsView() {
       }
       const meta = this.getProviderMeta(this.newAccount.provider)
       if (meta.hasManualMode && this.authMethodTab === "manual") {
-        if (meta.importMethod === "pat") return I18n.t("accounts.pat.login")
+        if (meta.importMethod === "pat") return this.patText("login")
         return I18n.t("accounts.saveAndImport") || "保存并导入"
       }
       const authMode = this.selectedProvider()?.authMode
@@ -747,7 +760,7 @@ function accountsView() {
         if (this.patSubmitting) return
         const pat = (this.newAccount.credentials.pat || "").trim()
         if (!pat) {
-          this.showToast(I18n.t("accounts.pat.required"), "error")
+          this.showToast(this.patText("required"), "error")
           return
         }
         this.newAccount.credentials.pat = pat
@@ -1266,9 +1279,9 @@ function accountsView() {
     },
 
     claudeCliMode(account) {
-      return account.settings?.claudeCliMode === "interactive" ?
-          "interactive"
-        : "print"
+      return account.settings?.claudeCliMode === "print" ?
+          "print"
+        : "interactive"
     },
 
     async setClaudeCliMode(account, mode) {
@@ -1321,6 +1334,24 @@ function accountsView() {
           I18n.t("accounts.antigravityTransportSuccess"),
           "success",
         )
+      } catch {
+        this.showToast(I18n.t("error.update"), "error")
+      }
+    },
+
+    codexTransport(account) {
+      return account.settings?.codexTransport === "aeon" ? "aeon" : "responses"
+    },
+
+    async toggleCodexTransport(account) {
+      const nextTransport =
+        this.codexTransport(account) === "aeon" ? "responses" : "aeon"
+      try {
+        const result = await API.accounts.update(account.id, {
+          settings: { codexTransport: nextTransport },
+        })
+        account.settings = result.account.settings
+        this.showToast(I18n.t("accounts.codexTransportSuccess"), "success")
       } catch {
         this.showToast(I18n.t("error.update"), "error")
       }

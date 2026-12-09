@@ -34,6 +34,18 @@ the Windows Users spelling is case-insensitive. Other roots require configured
 prefixes. Restoration keeps the exact path spelling and does not rewrite tool
 output structure.
 
+Standard OS home paths keep their non-sensitive OS root prefix intact and
+replace only the username segment with a path-shaped `user0_<8|16-base32>`
+token (`src/lib/redaction/context.ts`, `src/lib/redaction/token.ts`, mirrored in
+`pages/js/views/redaction.js`), so coding agents still see valid paths instead
+of treating `{{HOME_...}}` as an unexpanded template placeholder. `HOME_PATTERN`
+stops strictly before backticks, parentheses/brackets, CJK/prose punctuation and
+trailing sentence periods, matching spaced usernames only when immediately
+followed by `/` or `\` or enclosed in matching quotes or tags; bare builtin
+usernames are never propagated as standalone prose words. Configured
+`homePrefixes` continue emitting `{{HOME_<base32>}}` bounded by
+`isHomePathBoundary`.
+
 ### Counters and evidence
 
 `src/lib/redaction/context.ts` separates detected, masked, warned and blocked
@@ -174,6 +186,9 @@ originals are fetched once when needed and failed loads keep the previous mode.
 - `tests/system-config-view.test.ts`
 - `tests/redaction-excerpts.test.ts::repeated home hits cannot crowd out distinct late placeholders across fields or HTTP bodies`
 - `tests/redaction-review.test.ts::masked HTTP inspection retains distinct late mappings after repeated home hits`
+- `tests/redaction-review.test.ts::HOME_PATTERN stops at prose, backticks, CJK punctuation, parentheses and periods without swallowing text`
+- `tests/redaction-kinds.test.ts::builtin HOME paths keep OS root prefixes, isolate bare usernames from prose, and honor allowlists`
+- `tests/redaction-stream-progress.test.ts::%s tool streams restore path-shaped user0 HOME tokens across every split`
 
 Proved: before the distinct-placeholder sampling fix, running
 `bun test tests/redaction-excerpts.test.ts tests/redaction-review.test.ts`

@@ -13,7 +13,10 @@ Lightning tier IDs as independent model families, each advertised with only
 `src/services/windsurf/variant-collapse.ts` treats trailing Lightning as a lane
 for the SWE-2 family and its variants, and exposes one Lightning head per
 family and context tier. Explicit effort SKUs win over the unqualified SKU;
-the latter fills `high` only if no explicit `high` exists. The tier IDs remain
+the latter fills `high` only if no explicit `high` exists. This holds for
+every lane, not only Lightning: Devin's catalog labels bare `swe-2-1` as Low
+effort, and letting it claim `high` sent 2,400 "high" requests to Low
+(2026-12-07). The tier IDs remain
 hidden mappings that route to their exact upstream IDs.
 
 ## Alternatives considered
@@ -37,3 +40,5 @@ Persisted catalogs pick up the new mappings on a successful model refresh.
 Proved: `bun test tests/windsurf-models.test.ts -t 'SWE Lightning variants'`
 failed on the unchanged parser: six Lightning entries were listed instead of
 one. The fixed test passes and checks all five effort routes and exact pins.
+The standard-lane case (bare `swe-2-1` beside `swe-2-1-high`) failed on the
+Lightning-only rule with `swe-2-1` and passes with `swe-2-1-high`.

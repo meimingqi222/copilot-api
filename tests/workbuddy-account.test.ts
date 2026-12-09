@@ -409,3 +409,77 @@ test("CN native Messages preserves system, effort and signed thinking while fold
   )
   expect(seen[0].get("x-request-id")).not.toBe(seen[1].get("x-request-id"))
 })
+
+test("chat keeps one conversation id across turns and restarts, as WorkBuddy caches by it", async () => {
+  const connection = managedConnectionFromInput({
+    ...(await keyInput("codebuddy-cn", fixtureKey)),
+    id: "wb-chat-conversation",
+  })
+  const [credential] = connection.credentials
+  const seen: Array<Headers> = []
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    seen.push(new Headers(init.headers))
+    return new Response(
+      'data: {"id":"c","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { headers: { "content-type": "text/event-stream" } },
+    )
+  }) as unknown as typeof fetch
+  const model = "hy4flash"
+  const send = (messages: Array<Record<string, unknown>>) =>
+    codebuddyNativeAdapter.createChatCompletions!({
+      target: { upstreamModelId: model } as RouteTarget,
+      connection,
+      credential,
+      payload: { model, messages } as never,
+    })
+  const first = [{ role: "user", content: "first question" }]
+  const call = {
+    role: "assistant",
+    content: null,
+    tool_calls: [
+      {
+        id: "call_1",
+        type: "function",
+        function: { name: "t", arguments: "{}" },
+      },
+    ],
+  }
+  await send(first)
+  await send([
+    ...first,
+    call,
+    { role: "tool", tool_call_id: "call_1", content: "ok" },
+  ])
+  await send([
+    ...first,
+    { role: "assistant", content: "done" },
+    { role: "user", content: "next" },
+  ])
+  await send([{ role: "user", content: "another conversation" }])
+
+  const conv = seen.map((h) => h.get("x-conversation-id"))
+  const turn = seen.map((h) => h.get("x-conversation-request-id"))
+  expect(new Set(conv.slice(0, 3)).size).toBe(1)
+  expect(conv[3]).not.toBe(conv[0])
+  // a tool result continues the send; the next user message starts another
+  expect(turn[1]).toBe(turn[0])
+  expect(turn[2]).not.toBe(turn[0])
+
+  // A restarted process names the same conversation the same way.
+  const script = `
+    const { managedConnectionFromInput } = await import("~/lib/provider-connections")
+    const input = ${JSON.stringify({ ...(await keyInput("codebuddy-cn", fixtureKey)), id: "wb-chat-conversation" })}
+    const connection = managedConnectionFromInput(input)
+    connection.credentials[0].id = ${JSON.stringify(credential.id)}
+    let id
+    globalThis.fetch = async (_u, init) => { id = new Headers(init.headers).get("x-conversation-id"); return new Response("no", { status: 500 }) }
+    const { codebuddyNativeAdapter } = await import("~/services/protocols/codebuddy-native")
+    await codebuddyNativeAdapter.createChatCompletions({ target: { upstreamModelId: "hy4flash" }, connection, credential: connection.credentials[0], payload: { model: "hy4flash", messages: [{ role: "user", content: "first question" }] } }).catch(() => {})
+    console.log(id)`
+  const fresh = Bun.spawnSync([process.execPath, "--eval", script], {
+    cwd: process.cwd(),
+    env: process.env,
+    timeout: 30_000,
+  })
+  expect(fresh.stdout.toString().trim()).toBe(conv[0] ?? "missing")
+})

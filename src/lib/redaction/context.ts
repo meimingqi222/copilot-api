@@ -27,6 +27,7 @@ import {
   categoryEnabled,
   findRedactions,
   isAllowed,
+  isHomePathBoundary,
   type RedactionConfig,
   type RedactionMatch,
 } from "~/lib/redaction/rules"
@@ -34,6 +35,8 @@ import { asRecord } from "~/lib/json-shape"
 import {
   base32,
   canonicalToken,
+  HOME_USER_TOKEN_PREFIX,
+  isHomeUserToken,
   loosePattern,
   tokenPattern,
 } from "~/lib/redaction/token"
@@ -393,7 +396,10 @@ export class RedactionScope {
     // 8 base32 characters keep prompts short; a collision within this
     // caller's mappings falls back to 16 rather than failing the request.
     for (const length of [8, 16]) {
-      const token = `{{${match.label}_${base32(hash, length)}}}`
+      const token =
+        match.kind === "HOME" && match.source === "builtin" ?
+          `${HOME_USER_TOKEN_PREFIX}${base32(hash, length)}`
+        : `{{${match.label}_${base32(hash, length)}}}`
       const previous = this.tenant.entries.get(token)
       if (!previous || previous.value === match.value) return token
     }
@@ -678,7 +684,16 @@ export class RedactionScope {
     // assignment followed by its bare value must be safe on the first pass too.
     const scanned = new Set<string>()
     const known = new Map<string, Array<Entry | RedactionMatch>>()
-    for (const entry of [...this.tenant.entries.values(), ...matches]) {
+    const candidateEntries: Array<Entry | RedactionMatch> = []
+    for (const [token, entry] of this.tenant.entries) {
+      // Builtin HOME entries only store bare usernames; never propagate them as bare prose words.
+      if (!isHomeUserToken(token)) candidateEntries.push(entry)
+    }
+    for (const match of matches) {
+      if (!(match.kind === "HOME" && match.source === "builtin"))
+        candidateEntries.push(match)
+    }
+    for (const entry of candidateEntries) {
       if (!categoryEnabled(this.config, entry.kind, entry.label)) continue
       if (isAllowed(this.config, entry.value)) continue
       // Contextual identifiers are sensitive only where their rule matched.
@@ -723,9 +738,7 @@ export class RedactionScope {
         let accepted = false
         for (const entry of entries) {
           const pathBoundary =
-            entry.kind !== "HOME"
-            || end === text.length
-            || /[/\\\s"'<>]/.test(text[end])
+            entry.kind !== "HOME" || isHomePathBoundary(text, end)
           if (pathBoundary) {
             matches.push({
               start,
@@ -768,15 +781,26 @@ export class RedactionScope {
     this.tenant.touched = Date.now()
     // Models sometimes echo a placeholder with spaces inside the braces or in
     // another case; those still map back to the exact placeholder sent.
-    return text.replaceAll(loosePattern(), (found, label, suffix) => {
-      const token = canonicalToken(label, suffix)
-      const entry = token ? this.allowed.get(token) : undefined
-      // An unmapped token is opaque text, not a transport failure. Never
-      // borrow an original from another request or abort partial tool output.
-      if (!entry) return found
-      this.metrics.restored++
-      return json ? entry.json : entry.value
-    })
+    return text.replaceAll(
+      loosePattern(),
+      (
+        found,
+        braceLabel: string | undefined,
+        braceSuffix: string | undefined,
+        homeLabel: string | undefined,
+        homeSuffix: string | undefined,
+      ) => {
+        const label = braceLabel ?? homeLabel
+        const suffix = braceSuffix ?? homeSuffix
+        const token = label && suffix ? canonicalToken(label, suffix) : null
+        const entry = token ? this.allowed.get(token) : undefined
+        // An unmapped token is opaque text, not a transport failure. Never
+        // borrow an original from another request or abort partial tool output.
+        if (!entry) return found
+        this.metrics.restored++
+        return json ? entry.json : entry.value
+      },
+    )
   }
 
   mask<T>(value: T, issuer?: string): T {

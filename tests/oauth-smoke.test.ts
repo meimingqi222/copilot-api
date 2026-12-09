@@ -4,6 +4,8 @@ import path from "node:path"
 
 import type { TestAccount as OAuthAccount } from "./helpers/set-accounts"
 
+import { installFakeAccountClaude } from "./claude-cli-fixtures"
+
 import { isOAuthProviderId } from "~/lib/provider-config"
 import { PATHS, redirectPathsToDir } from "~/lib/paths"
 import { getProviderConnection } from "~/lib/provider-connections"
@@ -16,6 +18,7 @@ import {
   flushOAuthFlowSavesForTest,
   resetOAuthFlowsForTest,
 } from "~/services/oauth/flows"
+import { setClaudeCliTestHooks } from "~/services/claude/cli/binary"
 import { initializeProviderRegistry } from "~/services/providers"
 
 import {
@@ -60,6 +63,8 @@ async function adminJson(url: string, init?: RequestInit): Promise<Response> {
     }),
   )
 }
+
+const fakeClaude = await installFakeAccountClaude()
 
 beforeEach(async () => {
   await fs.mkdir(testRoot, { recursive: true })
@@ -344,50 +349,45 @@ describe("OAuth smoke — admin API", () => {
     expect(restart.status).toBe(200)
   })
 
-  test("POST /admin/api/oauth/claude/complete exchanges manual callback", async () => {
-    globalThis.fetch = ((url: string | URL | Request) => {
-      const target = fetchTarget(url)
-      if (target.includes("anthropic.com/v1/oauth/token")) {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              access_token: "claude-access",
-              refresh_token: "claude-refresh",
-              expires_in: 3600,
-            }),
-            { status: 200 },
-          ),
+  test.skipIf(process.platform === "win32")(
+    "POST /admin/api/oauth/claude/complete hands the pasted code to Claude Code's own login",
+    async () => {
+      setClaudeCliTestHooks({ findBinary: () => fakeClaude })
+      try {
+        const start = await adminJson(
+          "http://localhost/admin/api/oauth/claude/start",
+          {
+            method: "POST",
+            body: JSON.stringify({ label: "claude-complete", manual: true }),
+          },
         )
+        const { flowId, authUrl } = (await start.json()) as {
+          flowId: string
+          authUrl: string
+        }
+        // The link Claude Code printed, not one copilot-api built.
+        expect(authUrl).toBe("https://claude.ai/oauth/authorize?short-link-id")
+
+        const complete = await adminJson(
+          "http://localhost/admin/api/oauth/claude/complete",
+          {
+            method: "POST",
+            body: JSON.stringify({ flowId, callback: "good-code#fake-state" }),
+          },
+        )
+        expect(complete.status).toBe(200)
+        const body = (await complete.json()) as { status: string }
+        expect(body.status).toBe("complete")
+        expect(listAccounts()).toHaveLength(1)
+        expect(listAccounts()[0]?.provider).toBe("claude")
+        expect(listAccounts()[0]?.credentials?.refreshToken).toBe(
+          "signed-in-refresh",
+        )
+      } finally {
+        setClaudeCliTestHooks({})
       }
-      return Promise.resolve(new Response("{}", { status: 404 }))
-    }) as unknown as typeof fetch
-
-    const start = await adminJson(
-      "http://localhost/admin/api/oauth/claude/start",
-      {
-        method: "POST",
-        body: JSON.stringify({ label: "claude-complete", manual: true }),
-      },
-    )
-    const { flowId } = (await start.json()) as { flowId: string }
-
-    const complete = await adminJson(
-      "http://localhost/admin/api/oauth/claude/complete",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          flowId,
-          callback:
-            "http://localhost:54545/callback?code=claude-code-1&state=state-1",
-        }),
-      },
-    )
-    expect(complete.status).toBe(200)
-    const body = (await complete.json()) as { status: string }
-    expect(body.status).toBe("complete")
-    expect(listAccounts()).toHaveLength(1)
-    expect(listAccounts()[0]?.provider).toBe("claude")
-  })
+    },
+  )
 
   test("POST /admin/api/oauth/codex/complete exchanges manual callback", async () => {
     globalThis.fetch = ((url: string | URL | Request) => {
@@ -604,29 +604,6 @@ describe("OAuth smoke — admin API", () => {
       },
     )
     expect(restart.status).toBe(200)
-  })
-
-  test("POST /admin/api/oauth/claude/start returns auth URL", async () => {
-    const response = await adminJson(
-      "http://localhost/admin/api/oauth/claude/start",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          label: "claude-smoke",
-          proxyUrl: "http://proxy.local:8080",
-        }),
-      },
-    )
-
-    expect(response.status).toBe(200)
-    const body = (await response.json()) as {
-      flowId: string
-      authUrl: string
-      status: string
-    }
-    expect(body.status).toBe("pending_auth")
-    expect(body.authUrl).toContain("claude.ai")
-    expect(body.authUrl).toContain("code_challenge")
   })
 
   test("POST /admin/api/accounts/import-cpa imports OAuth account", async () => {

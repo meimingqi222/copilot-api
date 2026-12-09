@@ -425,6 +425,7 @@ export function decodeChatRequest(payload: ChatCompletionsPayload): RequestIR {
           : [payload.stop]
         : undefined,
       user: payload.user ?? undefined,
+      promptCacheKey: payload.prompt_cache_key?.trim() || undefined,
       ...(payload.reasoning_effort && {
         reasoning: { effort: payload.reasoning_effort },
       }),

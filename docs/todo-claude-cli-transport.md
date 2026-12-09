@@ -2,7 +2,7 @@
 
 > 以下记录最初的实施方案。当前 Claude 账号默认固定走 CLI；找不到二进制会报错，不再自动回落 HTTP。管理界面的 Claude 账户卡片可显式切换 CLI/HTTP，详见 README 的 Claude transport 说明。
 
-> CLI 现支持账号级 `claudeCliMode: "print" | "interactive"`，默认保持 `print`。
+> CLI 现支持账号级 `claudeCliMode: "print" | "interactive"`，默认 `interactive`（与 Magpie 一致），`print` 需显式选择。
 > 交互模式使用 PTY/ConPTY 和会话转录，不能使用 `--no-session-persistence`；
 > 运行结束后删除该会话转录。支持内联图片与公网图片 URL；交互模式不会自动
 > 回退到 `-p`。原生搜索、JSON Schema 和超长输入需手动选择 Print。当前规则见 README。
@@ -130,10 +130,11 @@ system prompt 由真 Claude Code 自己构造，内容分类器看到的就是�
    不新增 typed 字段、不 bump schema version、不改 admin API 响应形状
    （admin 响应形状是冻结的，见 `AGENTS.md` 的 G1 约定）。
 
-3. **refresh token 的唯一持有者必须是 copilot-api。**
-   CLI 只通过环境变量 `CLAUDE_CODE_OAUTH_TOKEN` 拿到 access token，**绝不允许 CLI 自己刷新**。
-   现有刷新链路（`src/services/oauth/refresh-strategies.ts` 的 `claude` 分支，
-   lead 4h）保持不变。这个不变量在我们这里由"每个 connection 独立凭证"天然满足。
+3. **refresh token 只有一个持有者。** 自 2026-12-08 起是 Claude Code 本身
+   （与 Magpie 一致，见 `.agents/notes/implemented/spec-change/2026-12-08-claude-code-owns-sign-in.md`）：
+   登录跑 `claude auth login --claudeai`，登录放在每个 connection 自己的
+   `CLAUDE_CONFIG_DIR` 里，由 CLI 自己刷新；copilot-api 只回读，从不调用 token 接口。
+   没有 refresh token 的 setup-token 账号仍经 `CLAUDE_CODE_OAUTH_TOKEN` 注入。
 
 4. **不要动 v1 的任何代码路径。** 只允许在 `createClaudeMessagesOnce()` 顶部加一个分支。
 

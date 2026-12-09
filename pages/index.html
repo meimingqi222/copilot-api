@@ -1983,6 +1983,35 @@
                             x-text="t('accounts.antigravityTransportHint')"
                           ></p>
                         </div>
+                        <!-- Codex Transport Toggle (/responses vs Aeon cloud threads) -->
+                        <div
+                          x-show="account.provider === 'codex'"
+                          class="mb-4 p-3 bg-[var(--apple-bg-secondary)] rounded-lg"
+                        >
+                          <div class="flex items-center justify-between">
+                            <div class="flex items-center gap-2">
+                              <i
+                                data-lucide="route"
+                                class="w-4 h-4 text-[var(--apple-text-secondary)]"
+                              ></i>
+                              <span
+                                class="text-sm text-[var(--apple-text-secondary)]"
+                                x-text="t('accounts.codexTransport')"
+                              ></span>
+                            </div>
+                            <button
+                              @click="toggleCodexTransport(account)"
+                              type="button"
+                              class="btn btn-sm"
+                              :class="codexTransport(account) === 'aeon' ? 'btn-primary' : 'btn-secondary'"
+                              x-text="t('accounts.codexTransport.' + codexTransport(account))"
+                            ></button>
+                          </div>
+                          <p
+                            class="text-xs text-[var(--apple-text-tertiary)] mt-1"
+                            x-text="t('accounts.codexTransportHint')"
+                          ></p>
+                        </div>
                         <!-- Available Models -->
                         <div
                           x-show="account.provider === 'claude'"
@@ -2406,7 +2435,7 @@
                     >
                       <i data-lucide="file-key" class="w-3.5 h-3.5"></i>
                       <span
-                        x-text="t(getProviderMeta(newAccount.provider).importMethod === 'pat' ? 'accounts.pat.login' : 'accounts.authMethod.manual')"
+                        x-text="getProviderMeta(newAccount.provider).importMethod === 'pat' ? patText('login') : t('accounts.authMethod.manual')"
                       ></span>
                     </button>
                   </div>
@@ -2576,7 +2605,7 @@
                     <label
                       for="account-pat"
                       class="form-label"
-                      x-text="t('accounts.pat.label')"
+                      x-text="patText('label')"
                     ></label>
                     <input
                       id="account-pat"
@@ -2585,14 +2614,14 @@
                       autocomplete="off"
                       spellcheck="false"
                       class="form-input font-mono text-sm"
-                      :placeholder="t('accounts.pat.placeholder')"
+                      :placeholder="patText('placeholder')"
                       :disabled="patSubmitting"
                       aria-describedby="account-pat-hint"
                     />
                     <p
                       id="account-pat-hint"
                       class="text-xs text-[var(--apple-text-secondary)]"
-                      x-text="t('accounts.pat.hint')"
+                      x-text="patText('hint')"
                     ></p>
                   </div>
 
@@ -2732,7 +2761,7 @@
                     <div>
                       <p
                         class="text-body text-[var(--apple-text-secondary)] mb-4"
-                        x-text="needsManualOAuthCallback() ? t('accounts.oauth.manualInstruction') : t('accounts.oauth.instruction')"
+                        x-text="needsManualOAuthCallback() ? oauthManualInstruction() : t('accounts.oauth.instruction')"
                       ></p>
                       <a
                         :href="oauthFlowData.authUrl"
@@ -5797,12 +5826,12 @@
                                     <span
                                       x-show="!row.hideBar && isCriticalQuota(row)"
                                       class="quota-meter-badge-critical"
-                                      x-text="t('quota.criticalRemaining', { percent: row.remainingPercent }) || ('仅剩 ' + row.valueText)"
+                                      x-text="t('quota.criticalRemaining', { percent: criticalPercent(row) }) || ('仅剩 ' + row.valueText)"
                                     ></span>
                                     <span
                                       class="quota-meter-percent"
                                       :class="!row.hideBar && row.remainingPercent > 50 ? 'text-[var(--apple-green)]' : ''"
-                                      x-show="row.valueText && (row.hideBar || !isCriticalQuota(row))"
+                                      x-show="row.valueText && (row.hideBar || !isCriticalQuota(row) || !/^\d+(?:\.\d+)?%$/.test(row.valueText))"
                                       x-text="row.valueText"
                                     ></span>
                                     <span

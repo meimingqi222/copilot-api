@@ -199,7 +199,8 @@ export function patchRequiresModelRefresh(patch: ConnectionPatch): boolean {
           (key) =>
             key !== "claudeTransport"
             && key !== "claudeCliMode"
-            && key !== "antigravityTransport",
+            && key !== "antigravityTransport"
+            && key !== "codexTransport",
         ),
     )
   )
@@ -305,6 +306,13 @@ function applySettingsPatchToConnection(
         || settings.antigravityTransport === "http")
     ) {
       meta.antigravityTransport = settings.antigravityTransport
+    }
+    if (
+      provider === "codex"
+      && (settings.codexTransport === "aeon"
+        || settings.codexTransport === "responses")
+    ) {
+      meta.codexTransport = settings.codexTransport
     }
     // OAuth settings 有字段白名单 + 空字符串清除为 undefined 的语义
     // （MiniMax Code 的 region 也在这里：它是与凭证绑定的账号域，

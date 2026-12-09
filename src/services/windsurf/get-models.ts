@@ -249,6 +249,8 @@ export function extractWindsurfModelMappingsFromPayload(
         .varint
     details.set(upstreamId, {
       supportsImages: Number(numberAt("/5") ?? 0) !== 0,
+      // ModelFeatures.supports_parallel_tool_calls (model_info.features.21).
+      supportsParallelToolCalls: Number(numberAt("/23/6/21") ?? 0) !== 0,
       contextWindow: Number(numberAt("/18") ?? 0),
       outputLimit: Number(numberAt("/23/13") ?? 0),
     })

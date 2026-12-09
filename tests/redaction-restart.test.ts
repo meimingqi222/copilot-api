@@ -15,6 +15,7 @@ test("ordinary placeholders survive a real process restart without restoring ano
   const oldInput = runProcess("mask")
   const input = JSON.parse(oldInput) as { password: string; text: string }
   expect(input.password).toStartWith("{{SECRET_")
+  expect(input.text).toContain("/home/user0_")
   expect(input.text).toContain("{{HOME_")
   expect(input.text).toContain("{{WORD_")
   const replay = JSON.parse(runProcess("replay", oldInput)) as {

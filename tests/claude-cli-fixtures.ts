@@ -49,6 +49,9 @@ export function testConnection(
     priority: 1,
     credentials: [testCredential()],
     createdAt: Date.now(),
+    // Interactive is the product default; these fixtures drive the fake
+    // `claude -p`, so they pick print explicitly.
+    metadata: { claudeCliMode: "print" },
     ...overrides,
   }
 }
@@ -82,4 +85,25 @@ export async function drain<T>(source: AsyncIterable<T>): Promise<Array<T>> {
   const out: Array<T> = []
   for await (const item of source) out.push(item)
   return out
+}
+
+/**
+ * A fake `claude` for sign-in and renewal (`fixtures/claude-cli/account.ts`):
+ * `auth login --claudeai` and `-p /usage`. Returns the launcher's path.
+ */
+export async function installFakeAccountClaude(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fake-claude-account-"))
+  const script = path.join(
+    import.meta.dir,
+    "fixtures",
+    "claude-cli",
+    "account.ts",
+  )
+  const launcher = path.join(dir, "claude")
+  await fs.writeFile(
+    launcher,
+    `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
+    { mode: 0o755 },
+  )
+  return launcher
 }

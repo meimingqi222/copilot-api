@@ -116,7 +116,7 @@ describe("ensureOAuthConnectionAccessToken", () => {
         ),
       )) as unknown as typeof fetch
 
-    const conn = createOAuthConnection("acct-1", "claude", {
+    const conn = createOAuthConnection("acct-1", "codex", {
       accessToken: "stale-access",
       refreshToken: "refresh-1",
       expiresAt: Date.now() - 1_000,
@@ -142,7 +142,7 @@ describe("ensureOAuthConnectionAccessToken", () => {
         ),
       )) as unknown as typeof fetch
 
-    const conn = createOAuthConnection("acct-disabled", "claude", {
+    const conn = createOAuthConnection("acct-disabled", "codex", {
       enabled: false,
       accessToken: "stale-access",
       refreshToken: "refresh-1",

@@ -189,7 +189,13 @@ test("a held chat tail never blocks other channels and is sent before the finish
 })
 
 test("trailing braces and fragmented placeholders restore across chat frames, including JSON escaping", async () => {
-  const scope = createScope()
+  const scope = new RedactionScope(
+    redactionConfigSchema.parse({
+      enabled: true,
+      homePrefixes: ["C:\\Users\\Alice"],
+    }),
+    randomUUID(),
+  )
   const value = 'C:\\Users\\Alice\\a"quoted'
   const token = scope.maskText("C:\\Users\\Alice")
   const toolArgs = (text: string) => ({
@@ -297,9 +303,91 @@ test.each(["chat", "legacy-chat", "messages", "responses", "custom"])(
   },
 )
 
+test.each(["chat", "legacy-chat", "messages", "responses", "custom"])(
+  "%s tool streams restore path-shaped user0 HOME tokens across every split",
+  async (wire) => {
+    const scope = createScope()
+    const original = "/Users/stream-user"
+    const maskedHome = scope.maskText(original)
+    expect(maskedHome).toMatch(/^\/Users\/user0_[a-z2-7]{8}$/)
+    const foreignScope = createScope()
+    const unknownHome = foreignScope.maskText("/Users/foreign-stream-user")
+    const frame = (fragment: string) => {
+      if (wire === "chat")
+        return chat({
+          tool_calls: [{ index: 0, function: { arguments: fragment } }],
+        })
+      if (wire === "legacy-chat")
+        return chat({ function_call: { arguments: fragment } })
+      if (wire === "messages")
+        return {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: fragment },
+        }
+      return {
+        type:
+          wire === "custom" ?
+            "response.custom_tool_call_input.delta"
+          : "response.function_call_arguments.delta",
+        item_id: "call_home_fixture",
+        delta: fragment,
+      }
+    }
+    const read = (packet: Packet): string => {
+      if (wire === "chat")
+        return (
+          packet.choices?.[0]?.delta.tool_calls?.[0]?.function.arguments ?? ""
+        )
+      if (wire === "legacy-chat") {
+        const call = packet.choices?.[0]?.delta.function_call as
+          | Packet
+          | undefined
+        return (call?.arguments as string | undefined) ?? ""
+      }
+      if (typeof packet.delta === "string") return packet.delta
+      return (packet.delta?.partial_json as string | undefined) ?? ""
+    }
+    for (const [echoed, value] of [
+      [maskedHome, original],
+      [unknownHome, unknownHome],
+    ]) {
+      const command = `cd ${echoed}/work`
+      const expected = `cd ${value}/work`
+      const args = wire === "custom" ? command : JSON.stringify({ command })
+      for (let split = 0; split <= args.length; split++) {
+        const outputs = await run(
+          [
+            sse(frame(args.slice(0, split))),
+            sse(frame(args.slice(split))),
+            DONE,
+          ],
+          scope,
+        )
+        const restored = outputs
+          .map(({ packet }) => (packet ? read(packet) : ""))
+          .join("")
+        if (wire === "custom") expect(restored).toBe(expected)
+        else expect(JSON.parse(restored)).toEqual({ command: expected })
+      }
+    }
+    const eof = await run(
+      [sse(frame(wire === "custom" ? maskedHome : `{"p":"${maskedHome}`))],
+      scope,
+    )
+    const eofText = eof
+      .map(({ packet }) => (packet ? read(packet) : ""))
+      .join("")
+    expect(eofText).toBe(wire === "custom" ? original : `{"p":"${original}`)
+  },
+)
+
 test("a missing closing brace at stream end restores without leaking a held token", async () => {
-  const scope = createScope()
   const original = ["/Users", "terminal-brace-fixture"].join("/")
+  const scope = new RedactionScope(
+    redactionConfigSchema.parse({ enabled: true, homePrefixes: [original] }),
+    randomUUID(),
+  )
   const token = scope.maskText(original)
   for (const terminal of [undefined, DONE, sse(chat({}, "stop"))]) {
     const frames = [sse(chat({ content: `read ${token.slice(0, -1)}` }))]
@@ -335,7 +423,13 @@ test("a missing closing brace at stream end restores without leaking a held toke
 })
 
 test("EOF and [DONE] flush every pending tail before ending, in emission order", async () => {
-  const scope = createScope()
+  const scope = new RedactionScope(
+    redactionConfigSchema.parse({
+      enabled: true,
+      homePrefixes: ["/home/alice"],
+    }),
+    randomUUID(),
+  )
   const token = scope.maskText("/home/alice")
   const eof = await run(
     [sse(chat({ content: "a {" })), sse(chat({ content: token.slice(0, 10) }))],

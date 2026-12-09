@@ -21,6 +21,14 @@ export class WindsurfStreamIdleTimeoutError extends Error {
 interface PrimeStreamOptions {
   timeoutMs: number
   idleTimeoutMs?: number
+  /**
+   * `performance.now()` of the last upstream byte. Devin sends identical
+   * heartbeat frames while a model thinks and emits thinking text only every
+   * tens of seconds, so a wait with live bytes extends to `progressTimeoutMs`.
+   */
+  lastActivityAt?: () => number | undefined
+  /** Longest wait for an event while upstream bytes keep arriving. */
+  progressTimeoutMs?: number
   onTimeout?: (
     error: WindsurfFirstFrameTimeoutError | WindsurfStreamIdleTimeoutError,
   ) => void
@@ -47,16 +55,34 @@ export async function primeWindsurfStream<T>(
     try {
       const pending = iterator.next()
       if (timeoutMs === 0) return await pending
+      const startedAt = performance.now()
+      const progressTimeoutMs = Math.max(
+        timeoutMs,
+        options.progressTimeoutMs ?? 0,
+      )
       const timeout = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
+        const check = () => {
+          const now = performance.now()
+          const waited = now - startedAt
+          const idle =
+            now - Math.max(startedAt, options.lastActivityAt?.() ?? startedAt)
+          if (idle < timeoutMs && waited < progressTimeoutMs) {
+            timer = setTimeout(
+              check,
+              Math.min(timeoutMs - idle, progressTimeoutMs - waited),
+            )
+            return
+          }
+          const limit = idle >= timeoutMs ? timeoutMs : progressTimeoutMs
           const error =
             first ?
-              new WindsurfFirstFrameTimeoutError(timeoutMs)
-            : new WindsurfStreamIdleTimeoutError(timeoutMs)
+              new WindsurfFirstFrameTimeoutError(limit)
+            : new WindsurfStreamIdleTimeoutError(limit)
           timeoutError = error
           reject(error)
           options.onTimeout?.(error)
-        }, timeoutMs)
+        }
+        timer = setTimeout(check, timeoutMs)
       })
       return await Promise.race([pending, timeout])
     } catch (error) {

@@ -326,6 +326,14 @@ const QuotaDisplay = {
     }
   },
 
+  /** Percent for the low-quota badge: one decimal under 1%, else whole numbers. */
+  formatCriticalPercent(percent) {
+    const p = this.normalizeNumber(percent)
+    if (p === undefined) return "--"
+    if (p > 0 && p < 1) return String(Math.max(0.1, Math.round(p * 10) / 10))
+    return String(Math.round(p))
+  },
+
   isCriticalQuota(row) {
     if (!row || row.hideBar) return false
     const p = row.remainingPercent
@@ -1087,8 +1095,8 @@ const QuotaDisplay = {
         used,
         valueText:
           total !== undefined ?
-            `${remain ?? "N/A"} / ${total}`
-          : String(remain ?? "N/A"),
+            `${this.formatCredits(remain)} / ${this.formatCredits(total)}`
+          : this.formatCredits(remain),
         remainingPercent:
           total && total > 0 && remain !== undefined ?
             Math.max(0, Math.min(100, (remain / total) * 100))

@@ -102,15 +102,16 @@ test("account card saves the run mode and keeps the saved value on failure", asy
     id: "claude",
     settings: { claudeTransport: "cli" } as Record<string, string>,
   }
-  expect(view.claudeCliMode(account)).toBe("print")
-  await view.setClaudeCliMode(account, "interactive")
+  // Interactive is the default, as in Magpie.
   expect(view.claudeCliMode(account)).toBe("interactive")
+  await view.setClaudeCliMode(account, "print")
+  expect(view.claudeCliMode(account)).toBe("print")
   expect(updates).toEqual([
-    { id: "claude", patch: { settings: { claudeCliMode: "interactive" } } },
+    { id: "claude", patch: { settings: { claudeCliMode: "print" } } },
   ])
   fail = true
-  await view.setClaudeCliMode(account, "print")
-  expect(view.claudeCliMode(account)).toBe("interactive")
+  await view.setClaudeCliMode(account, "interactive")
+  expect(view.claudeCliMode(account)).toBe("print")
   await view.setClaudeCliMode(account, "invalid")
   expect(updates).toHaveLength(2)
 })

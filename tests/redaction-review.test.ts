@@ -66,6 +66,43 @@ test("spaced home names are masked completely in plain text, shell arguments and
   }
 })
 
+test("HOME_PATTERN stops at prose, backticks, CJK punctuation, parentheses and periods without swallowing text", () => {
+  const scope = new RedactionScope(
+    redactionConfigSchema.parse({ enabled: true }),
+  )
+  const samples = [
+    "`/Users/other-user` are blocked for subagents. The `write` tool should prompt for permission.",
+    "/Users/other-user，写入被 OS 拒绝。home is /Users/sample-user. Next sentence",
+    "(this user's home is /Users/other-user) and /Users/sample-user... Compare /Users/alice and /Users/bob/work",
+    "Check /Users/alice in dir/subdir and /Users/alice.smith/work",
+    "Ignore dots /Users/. and /Users/..",
+    JSON.stringify({ home: "C:\\Users\\Fixture Person" }),
+    "'/Users/Fixture Person'",
+    "<home>/Users/Fixture Person</home>",
+  ]
+  for (const input of samples) {
+    const masked = scope.maskText(input)
+    if (!input.includes("/Users/.")) {
+      expect(masked).not.toContain("other-user")
+      expect(masked).not.toContain("sample-user")
+      expect(masked).not.toContain("alice")
+      expect(masked).not.toContain("bob")
+      expect(masked).not.toContain("Fixture Person")
+    }
+    expect(scope.restoreText(masked)).toBe(input)
+  }
+  const proseCheck = scope.maskText(
+    "`/Users/other-user` are blocked for subagents. The `write` tool; /Users/other-user，写入被 OS 拒绝。home is /Users/sample-user.",
+  )
+  expect(proseCheck).toContain("are blocked for subagents. The `write` tool;")
+  expect(proseCheck).toContain("写入被 OS 拒绝。home is ")
+  expect(proseCheck).toEndWith(".")
+  expect(proseCheck.match(/\/Users\/user0_[a-z2-7]{8}/g)).toHaveLength(3)
+  expect(scope.maskText("Ignore /Users/. and /Users/..")).toBe(
+    "Ignore /Users/. and /Users/..",
+  )
+})
+
 test("inspection policy defaults to continuous masked evidence and never retains raw client input", async () => {
   process.env.UPSTREAM_REDACTION = '{"enabled":true}'
   initializeSystemConfig({ save: () => {}, onChange: () => {} })
@@ -79,7 +116,9 @@ test("inspection policy defaults to continuous masked evidence and never retains
   const detail = getRedactionInspection(entry.id, true)!
   expect(detail.input).toBeNull()
   expect(detail.mappings).toHaveLength(1)
-  expect("value" in detail.mappings[0] && detail.mappings[0].value).toBe(home)
+  expect("value" in detail.mappings[0] && detail.mappings[0].value).toBe(
+    "Fixture Person",
+  )
   expect(detail.version).toBeGreaterThan(0)
   expect(entry.contentVersion).toBe(detail.version)
   clearRedactionInspection()

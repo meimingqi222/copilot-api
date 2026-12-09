@@ -1,10 +1,11 @@
 import { isIPv6 } from "node:net"
 import { z } from "zod"
 
-import type {
-  PersonalLabel,
-  RedactionKind,
-  RedactionLabel,
+import {
+  isHomeUserToken,
+  type PersonalLabel,
+  type RedactionKind,
+  type RedactionLabel,
 } from "~/lib/redaction/token"
 
 const actionSchema = z.enum(["mask", "warn", "block"])
@@ -134,11 +135,38 @@ export const SECRET_PATTERNS: Array<[RegExp, RedactionLabel, Array<string>?]> =
     ],
   ]
 
-// Tool output may itself contain JSON text, so Windows separators can be
-// escaped more than once. Keep that spelling intact for exact restoration.
-// Matching the complete home prefix avoids replacing usernames in prose.
-const HOME_PATTERN =
-  /(?:[A-Za-z]:(?:\/|\\+)[Uu][Ss][Ee][Rr][Ss](?:\/|\\+)|\/home\/|\/Users\/)(?:[^\s\\/"'<>:]+(?:[ \t]+[^\s\\/"'<>:]+)*(?=[/\\"'<>]|$)|[^\s\\/"'<>:]+(?=\s))/g
+// Keep OS roots intact so coding agents still recognize real paths, and stop
+// strictly before prose/punctuation/CJK delimiters so sentences are never swallowed.
+const HOME_USER_END_SOURCE =
+  String.raw`[^\s.\\/"'`
+  + "`"
+  + String.raw`<>:;,!?()[\]{}|\u2014\u2018\u2019\u201C\u201D\u2026\u3000-\u303F\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65]`
+const HOME_USER_END_RE = new RegExp(`^${HOME_USER_END_SOURCE}$`)
+const HOME_SEG_SOURCE = `(?:${HOME_USER_END_SOURCE}+(?:\\.+${HOME_USER_END_SOURCE}+)*)`
+const HOME_ROOT_SOURCE = String.raw`(?:[A-Za-z]:(?:\/|\\+)[Uu][Ss][Ee][Rr][Ss](?:\/|\\+)|\/home\/|\/Users\/)`
+const HOME_PATTERN = new RegExp(
+  `(${HOME_ROOT_SOURCE})(${HOME_SEG_SOURCE}[ \\t]+${HOME_SEG_SOURCE}(?=[/\\\\])|${HOME_SEG_SOURCE}(?!(?:\\.*${HOME_USER_END_SOURCE})))`,
+  "g",
+)
+const HOME_QUOTED_SPACED = new RegExp(
+  `^(${HOME_SEG_SOURCE}(?:[ \\t]+${HOME_SEG_SOURCE}){1,2})`,
+)
+const HOME_ENCLOSING_CLOSERS: Record<string, string> = {
+  '"': '"',
+  "'": "'",
+  "`": "`",
+  ">": "<",
+}
+
+/** True when `end` falls on a boundary that cannot continue a home username/dir segment. */
+export function isHomePathBoundary(text: string, end: number): boolean {
+  if (end >= text.length) return true
+  const ch = text[end]
+  if (ch === ".") {
+    return end + 1 >= text.length || !HOME_USER_END_RE.test(text[end + 1])
+  }
+  return !HOME_USER_END_RE.test(ch)
+}
 const SECRET_ASSIGNMENT =
   /\b(?:[\w-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[\w-]*)["']?\s*[:=]\s*["']?([^\s"',;{}]+)/gi
 
@@ -702,12 +730,27 @@ export function findRedactions(
     }
   }
   if (config.homePaths) {
-    for (const match of text.matchAll(HOME_PATTERN))
-      add(match.index, match[0], "HOME", "HOME")
+    for (const match of text.matchAll(HOME_PATTERN)) {
+      const root = match[1]
+      let user = match[2]
+      const closer = HOME_ENCLOSING_CLOSERS[text[match.index - 1]]
+      if (closer && !/[ \t]/.test(user)) {
+        const rest = text.slice(match.index + root.length)
+        const quoted = HOME_QUOTED_SPACED.exec(rest)
+        if (quoted && rest[quoted[1].length] === closer) user = quoted[1]
+      }
+      if (isHomeUserToken(user)) continue
+      const normalizedRoot = root.replaceAll(/\\+/g, "\\")
+      if (
+        patterns.allow.has(root + user)
+        || patterns.allow.has(normalizedRoot + user)
+      )
+        continue
+      add(match.index + root.length, user, "HOME", "HOME", "builtin")
+    }
     for (const pattern of patterns.prefixes) {
       for (const match of text.matchAll(pattern)) {
-        const after = text[match.index + match[0].length]
-        if (after === undefined || /[/\\\s"'<>]/.test(after))
+        if (isHomePathBoundary(text, match.index + match[0].length))
           add(match.index, match[0], "HOME", "HOME", "homePrefix")
       }
     }

@@ -35,6 +35,18 @@ export function getWindsurfStreamIdleTimeoutMs(): number {
   )
 }
 
+/**
+ * Longest wait for a model event while upstream bytes keep arriving: Devin
+ * sends only heartbeat frames for minutes while a model thinks.
+ */
+export function getWindsurfStreamProgressTimeoutMs(): number {
+  return readBoundedInteger(
+    "WINDSURF_STREAM_PROGRESS_TIMEOUT_MS",
+    5 * 60_000,
+    MAX_FIRST_FRAME_TIMEOUT_MS,
+  )
+}
+
 /** Same-account retries after a first-frame timeout. Account failover follows. */
 export function getWindsurfFirstFrameRetries(): number {
   return readBoundedInteger(

@@ -344,21 +344,22 @@ export function collapseWindsurfModelVariants(
   for (const group of groups.values()) {
     const byEffort: Partial<Record<EffortVariantKey, string>> = {}
     const entriesByPublicId = new Map<string, RawWindsurfCatalogEntry>()
-    let bareLightningId: string | undefined
+    let bareId: string | undefined
 
     for (const { entry, effort } of group.entries) {
       const upstreamId = entry.upstreamId || entry.publicId
-      if (group.lane === "lightning" && effort === undefined) {
-        // An unqualified Lightning SKU must not shadow an explicit high SKU.
-        bareLightningId ??= upstreamId
+      if (effort === undefined) {
+        // An unqualified SKU must not shadow an explicit high SKU: Devin
+        // labels bare `swe-2-1` as Low effort next to `swe-2-1-high`.
+        bareId ??= upstreamId
       } else {
-        byEffort[effort ?? "high"] ??= upstreamId
+        byEffort[effort] ??= upstreamId
       }
       if (!entriesByPublicId.has(entry.publicId)) {
         entriesByPublicId.set(entry.publicId, entry)
       }
     }
-    if (bareLightningId) byEffort.high ??= bareLightningId
+    if (bareId) byEffort.high ??= bareId
 
     const defaultEffort = preferDefaultEffort(byEffort)
     const publicId = groupPublicId(group)
