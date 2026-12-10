@@ -8,7 +8,15 @@
  *
  * 远程取回用注入的 `fetch` 与 `lookup`，测试不触网。
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -105,7 +113,35 @@ afterAll(async () => {
   await rm(workspace, { recursive: true, force: true })
 })
 
+describe("local references off by default", () => {
+  test("a remote server never reads the path a client names", async () => {
+    const saved = process.env.COMPAT_INLINE_LOCAL_IMAGES
+    delete process.env.COMPAT_INLINE_LOCAL_IMAGES
+    try {
+      // The path names a file on the client's machine; on a remote server the
+      // same path is the server's own file, readable by any key holder.
+      const messages = [msg([imagePart(pngPath)])]
+      expectDegraded(await inlineCompatImageReferences(messages), 1)
+      expect(JSON.stringify(messages)).not.toContain(PNG_DATA_URL)
+      expect(partAt(messages[0]!).text).toContain("COMPAT_INLINE_LOCAL_IMAGES")
+    } finally {
+      if (saved !== undefined) process.env.COMPAT_INLINE_LOCAL_IMAGES = saved
+    }
+  })
+})
+
 describe("local references", () => {
+  // Opted in, as a proxy running on the client's own machine would be.
+  let saved: string | undefined
+  beforeEach(() => {
+    saved = process.env.COMPAT_INLINE_LOCAL_IMAGES
+    process.env.COMPAT_INLINE_LOCAL_IMAGES = "1"
+  })
+  afterEach(() => {
+    if (saved === undefined) delete process.env.COMPAT_INLINE_LOCAL_IMAGES
+    else process.env.COMPAT_INLINE_LOCAL_IMAGES = saved
+  })
+
   test("inlines an absolute local path to the same bytes", async () => {
     const messages = [msg([imagePart(pngPath)])]
     expectInlined(await inlineCompatImageReferences(messages), 1)
@@ -401,6 +437,7 @@ describe("payload invariants", () => {
     const result = await inlineCompatImageReferences(messages, {
       fetch: stub.fetch,
       lookup: publicLookup,
+      local: true,
     })
     // 两个内联（本地文件、可取回的远程），三个降级（私有地址、裸文件名、空引用），
     // 一个 `data:` 原样保留。

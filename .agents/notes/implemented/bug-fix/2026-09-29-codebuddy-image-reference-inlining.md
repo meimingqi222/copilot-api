@@ -1,6 +1,7 @@
 # Agent Note: CodeBuddy image references are inlined, never forwarded
 
 Status: implemented
+Partly-superseded-by: 2026-12-10-local-image-paths-opt-in.md
 
 ## Problem
 
@@ -65,6 +66,13 @@ Inlining order, per reference:
 
 The signature check is a gate ("may these bytes enter a request body?"), not
 validation; a corrupt image is still the upstream's to reject.
+
+## Superseded
+
+Reading local paths (step 2) now happens only with
+`COMPAT_INLINE_LOCAL_IMAGES=1`, when the proxy runs on the client's machine;
+see `2026-12-10-local-image-paths-opt-in.md`. Remote fetching, its address
+gate, degradation and every other part of this note still hold.
 
 ## Alternatives considered
 

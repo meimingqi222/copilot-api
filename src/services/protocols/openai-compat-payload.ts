@@ -458,6 +458,11 @@ interface InlineCompatImageOptions {
   home?: string
   /** 是否代客户端取回 `http(s)` 引用，默认 `true`。 */
   remote?: boolean
+  /**
+   * 是否读取本机路径引用。默认看 `COMPAT_INLINE_LOCAL_IMAGES=1`，未设置即
+   * 不读：路径指的是客户端那台机器，部署在远端时读到的是服务器上的文件。
+   */
+  local?: boolean
   /** 是否允许取回环回 / 私有 / 链路本地地址，默认 `false`。 */
   allowPrivateHosts?: boolean
   timeoutMs?: number
@@ -483,6 +488,14 @@ export function compatImageReferenceInliningEnabled(): boolean {
   return process.env.COMPAT_INLINE_IMAGE_REFERENCES !== "0"
 }
 
+/**
+ * 只有代理和客户端在同一台机器上时，客户端给的路径才指向它要发的那张图；
+ * 远端部署读到的是服务器自己的文件，任何持 key 的人都能借模型把它读出来。
+ */
+function compatLocalImageReadingEnabled(): boolean {
+  return process.env.COMPAT_INLINE_LOCAL_IMAGES === "1"
+}
+
 function compatAsciiAt(
   bytes: Uint8Array,
   offset: number,
@@ -498,7 +511,9 @@ function compatAsciiAt(
  * 这是**闸门**而不是校验器——它决定"要不要把这段字节读进请求体"，坏图由上游
  * 自己拒绝。
  */
-function detectCompatImageMimeType(bytes: Uint8Array): string | undefined {
+export function detectCompatImageMimeType(
+  bytes: Uint8Array,
+): string | undefined {
   if (
     bytes[0] === 0xff
     && bytes[1] === 0xd8
@@ -763,7 +778,9 @@ function compatDegradeImagePart(
  * 处理顺序：
  *
  * 1. `data:` —— 已经内联，逐字节不动。
- * 2. 本地路径（`file://`、绝对路径、`~`、Windows 盘符）—— 读文件内联。
+ * 2. 本地路径（`file://`、绝对路径、`~`、Windows 盘符）—— 仅在
+ *    `COMPAT_INLINE_LOCAL_IMAGES=1`（代理与客户端同机）时读文件内联，
+ *    否则走第 4 步。
  * 3. `http(s)` —— 代客户端取回后内联，**默认开启**，带地址闸门（见
  *    `compatValidateRemoteUrl`），`COMPAT_INLINE_IMAGE_REFERENCES=0` 可整体关掉。
  * 4. 以上都做不到 —— 降级成 `[image not inlined: …]` 文本，请求仍然成立。
@@ -781,6 +798,7 @@ export async function inlineCompatImageReferences(
   const maxBytes = options.maxBytes ?? COMPAT_INLINE_IMAGE_MAX_BYTES
   const home = options.home ?? homedir()
   const remote = options.remote ?? true
+  const local = options.local ?? compatLocalImageReadingEnabled()
   const remoteOptions = {
     allowPrivateHosts: options.allowPrivateHosts ?? false,
     maxBytes,
@@ -814,8 +832,13 @@ export async function inlineCompatImageReferences(
       let reason = "reference could not be resolved"
       const filePath = compatLocalImagePath(url, home)
       if (filePath !== undefined) {
-        dataUrl = await compatReadLocalImageDataUrl(filePath, maxBytes)
-        reason = "local file missing, not an image, or too large"
+        if (local) {
+          dataUrl = await compatReadLocalImageDataUrl(filePath, maxBytes)
+          reason = "local file missing, not an image, or too large"
+        } else {
+          reason =
+            "local paths are not read; set COMPAT_INLINE_LOCAL_IMAGES=1 when the proxy runs on the client's machine"
+        }
       } else if (remote) {
         dataUrl = await compatFetchRemoteImageDataUrl(url, remoteOptions)
         reason = "remote fetch failed, blocked, or not an image"

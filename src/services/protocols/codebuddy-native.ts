@@ -1158,7 +1158,8 @@ export const codebuddyNativeAdapter: ProtocolAdapter = {
     sanitizeCodebuddyPayload(upstreamPayload.messages)
     if (upstreamPayload.tools) sanitizeCodebuddyPayload(upstreamPayload.tools)
 
-    // 图片引用内联：本地路径读文件、`http(s)` 代取回，都换成语义等价的
+    // 图片引用内联：`http(s)` 代取回（本地路径仅在 `COMPAT_INLINE_LOCAL_IMAGES=1`
+    // 即代理与客户端同机时读文件），都换成语义等价的
     // `data:` URL；实在取不到的降级为文本占位。CodeBuddy 只认内联字节，引用
     // 形态（`file://`、裸路径回 400 11133，`https://` 回 400 11135）会顶死整条
     // 会话。放在风控清洗之后：清洗看到的是用户原本的文本，而不是几百 KB 的
