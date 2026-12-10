@@ -368,7 +368,14 @@ export const geminiAppNativeAdapter = createOnceAdapter({
     // ones after its last reply are uploaded and attached.
     const deltaImages: Array<GeminiAppImage> = []
     const delta =
-      head && plan && buildGeminiAppDeltaPrompt(payload, plan.from, deltaImages)
+      head
+      && plan
+      && buildGeminiAppDeltaPrompt(
+        payload,
+        plan.from,
+        deltaImages,
+        head.trail?.reply?.calls?.map((call) => call.id),
+      )
     let continued = Boolean(head && delta)
     let status =
       !plan ? "bypass"

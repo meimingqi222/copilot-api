@@ -1,0 +1,15 @@
+Red: bun test tests/gemini-app.test.ts -t 'reordered parallel calls'
+Failed at expect(head).toMatchObject(handle): received undefined after replaying
+the same four emitted calls in a different order. 0 pass, 1 fail.
+
+Green: same test passed, including ID, argument, and missing-call controls.
+
+Offline captured-input replay: 10 request bodies, 8 adjacent append-only
+boundaries with unchanged verdicts. For the captured four-call batch, the
+deployed code matched 1 of 24 possible outgoing orderings; new code matched
+24 of 24, each with all four delta result indexes correct. Four changed-batch
+controls still missed. Full prompt: 720747 chars; delta: 14466 chars.
+
+The dump includes the incoming echo, not the original outgoing SSE. Enumerating
+possible outgoing orderings tests the reorder mechanism independently of the
+unknown historical emission order. No upstream requests were made.

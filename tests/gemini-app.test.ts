@@ -273,6 +273,105 @@ describe("gemini-app prefix reuse", () => {
     expect(delta).toContain("[Tool Protocol Reminder]")
   })
 
+  test("reordered parallel calls reuse the head and keep their original result indexes", async () => {
+    // Like Maka's captured turn: four calls, two per tool, and results in
+    // the same order as the replayed assistant array, not the provider order.
+    const batch = [
+      ["read_file", "a"],
+      ["grep", "b"],
+      ["read_file", "c"],
+      ["grep", "d"],
+    ]
+    const first: ChatCompletionsPayload = {
+      ...turn1,
+      tools: [
+        ...tools,
+        {
+          type: "function",
+          function: { name: "grep", parameters: { type: "object" } },
+        },
+      ],
+    }
+    const raw = batch
+      .map(
+        ([name, path]) =>
+          `\x60\x60\x60tool_call\n${JSON.stringify({ name, arguments: { path } })}\n\x60\x60\x60\n`,
+      )
+      .join("\n")
+    const seed = planGeminiAppPrefix("conn", first)!
+    const events = await collect(
+      geminiAppChatEvents(from([raw]), first, {
+        onReply: (reply) =>
+          putGeminiAppHead(
+            seed.nextKey(reply),
+            handle,
+            undefined,
+            seed.nextTrail(reply),
+          ),
+      }),
+    )
+    const emitted = events.flatMap(({ data }) =>
+      data === "[DONE]" ?
+        []
+      : ((JSON.parse(String(data)).choices[0].delta.tool_calls ?? []) as Array<
+          typeof call
+        >),
+    )
+    expect(emitted).toHaveLength(4)
+    const reordered = [emitted[1]!, emitted[0]!, emitted[3]!, emitted[2]!]
+    const next = (calls: Array<typeof call>): ChatCompletionsPayload => ({
+      ...first,
+      messages: [
+        ...first.messages,
+        { role: "assistant", content: null, tool_calls: calls },
+        ...calls.map((c) => ({
+          role: "tool" as const,
+          tool_call_id: c.id,
+          content: `result for ${c.function.arguments}`,
+        })),
+      ],
+    })
+    for (const changed of [
+      reordered.slice(1),
+      [{ ...reordered[0]!, id: "call_other" }, ...reordered.slice(1)],
+      [
+        {
+          ...reordered[0]!,
+          function: { name: "grep", arguments: '{"path":"changed"}' },
+        },
+        ...reordered.slice(1),
+      ],
+      [reordered[1]!, ...reordered.slice(1)],
+    ]) {
+      expect(
+        takeGeminiAppHead(planGeminiAppPrefix("conn", next(changed))!.key!),
+      ).toBeUndefined()
+    }
+    const replay = next(reordered)
+    const plan = planGeminiAppPrefix("conn", replay)!
+    const head = takeGeminiAppHead(plan.key!)
+    expect(head).toMatchObject(handle)
+    const delta = buildGeminiAppDeltaPrompt(
+      replay,
+      plan.from,
+      [],
+      head?.trail?.reply?.calls?.map((c) => c.id),
+    )
+    const results = delta
+      .split("\n")
+      .filter((line) => line.startsWith('{"tool_call_id":'))
+      .map((line) => JSON.parse(line))
+    expect(
+      results.map(({ tool_call_id, call_index }) => [tool_call_id, call_index]),
+    ).toEqual([
+      [emitted[1]!.id, 1],
+      [emitted[0]!.id, 0],
+      [emitted[3]!.id, 3],
+      [emitted[2]!.id, 2],
+    ])
+    expect(takeGeminiAppHead(plan.key!)).toBeUndefined()
+  })
+
   test("another connection, model or edited history misses", () => {
     const first = planGeminiAppPrefix("conn", turn1)!
     putGeminiAppHead(first.nextKey({ content: "Done.", calls: [] }), handle)
@@ -376,7 +475,9 @@ describe("gemini-app prefix reuse", () => {
           { role: "user", content: "Go" },
         ],
       })!.explainMiss(),
-    ).toBe("no stored conversation on this account")
+    ).toBe(
+      "no stored conversation shares its start (new conversation, or state lost on restart)",
+    )
     const reply = { content: "Reading.\n\nDone.", calls: [] }
     const first = planGeminiAppPrefix("conn", turn1)!
     putGeminiAppHead(
@@ -418,6 +519,54 @@ describe("gemini-app prefix reuse", () => {
       })!.explainMiss(),
     ).toBe(
       "1 of 3 stored messages match; message 2 (assistant) differs in role, content",
+    )
+  })
+
+  test("a miss on our reply's tool calls says how the client changed them", () => {
+    const call = (id: string, path: string) => ({
+      id,
+      name: "read_file",
+      arguments: `{"path":"${path}"}`,
+    })
+    const reply = { content: "", calls: [call("a", "1"), call("b", "2")] }
+    const first = planGeminiAppPrefix("conn", turn1)!
+    putGeminiAppHead(
+      first.nextKey(reply),
+      handle,
+      undefined,
+      first.nextTrail(reply),
+    )
+    const echo = (calls: Array<ReturnType<typeof call>>) =>
+      planGeminiAppPrefix("conn", {
+        ...turn1,
+        messages: [
+          ...turn1.messages,
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: calls.map((c) => ({
+              id: c.id,
+              type: "function" as const,
+              function: { name: c.name, arguments: c.arguments },
+            })),
+          },
+          ...calls.map((c) => ({
+            role: "tool" as const,
+            tool_call_id: c.id,
+            content: "ok",
+          })),
+        ],
+      })!.explainMiss()
+    const head =
+      "2 of 3 stored messages match; message 3 (assistant) differs in"
+    expect(echo([call("b", "2"), call("a", "1")])).toBe(
+      `${head} calls, ids (calls: ours 2, theirs 2, 0 dropped, 0 added, 0 changed, reordered)`,
+    )
+    expect(echo([call("a", "1")])).toBe(
+      `${head} calls, ids (calls: ours 2, theirs 1, 1 dropped, 0 added, 0 changed)`,
+    )
+    expect(echo([call("a", "1"), call("b", "3")])).toBe(
+      `${head} calls (calls: ours 2, theirs 2, 0 dropped, 0 added, 1 changed)`,
     )
   })
 

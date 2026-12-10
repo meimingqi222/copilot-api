@@ -39,8 +39,8 @@ interface Trail {
   connectionId: string
   policy: string
   messages: Array<Fingerprint>
-  /** Our reply's text as hashed, to locate where a client's echo differs. */
-  reply?: string
+  /** Our reply as hashed, to locate where a client's echo of it differs. */
+  reply?: { content: string; calls?: Array<CallFingerprint> }
 }
 
 type Fingerprint = Record<
@@ -86,8 +86,19 @@ function canonicalArguments(text: string): string {
 
 type Message = ChatCompletionsPayload["messages"][number]
 
+type NormalizedCall = { id: string; name: string; arguments: string }
+type CallFingerprint = { id: string; signature: string }
+
+interface NormalizedMessage {
+  role: Message["role"]
+  content: string
+  id?: string
+  calls?: Array<NormalizedCall>
+  images?: Array<string>
+}
+
 /** What of a message the upstream conversation depends on. */
-function normalize(message: Message): Record<string, unknown> {
+function normalize(message: Message): NormalizedMessage {
   const images: Array<GeminiAppImage> = []
   const content = messageText(message, { first: 0, images })
   // The placeholder only names an image; its bytes decide what was seen.
@@ -113,16 +124,31 @@ function normalize(message: Message): Record<string, unknown> {
   return { role: message.role, content, ...seen }
 }
 
+/** Maka can replay a parallel batch in ledger commit order. Match by unique
+ * ID and arguments, but only for the reply at the cache boundary. */
+function prefixReply(message: NormalizedMessage): NormalizedMessage {
+  const { calls } = message
+  if (!calls || calls.length < 2) return message
+  const ids = new Set(calls.map((call) => call.id))
+  if (ids.has("") || ids.size !== calls.length) return message
+  return {
+    ...message,
+    calls: calls.toSorted((a, b) =>
+      a.id < b.id ? -1
+      : a.id > b.id ? 1
+      : 0,
+    ),
+  }
+}
+
 const digest = (value: unknown) =>
   createHash("sha256")
     .update(JSON.stringify(value) ?? "")
     .digest("hex")
     .slice(0, 12)
 
-function fingerprint(message: Record<string, unknown>): Fingerprint {
-  const calls = message.calls as
-    | Array<{ id: string; name: string; arguments: string }>
-    | undefined
+function fingerprint(message: NormalizedMessage): Fingerprint {
+  const { calls } = message
   return {
     role: String(message.role),
     content: digest(message.content),
@@ -130,6 +156,17 @@ function fingerprint(message: Record<string, unknown>): Fingerprint {
     ids: digest([message.id, calls?.map((call) => call.id)]),
     images: digest(message.images),
   }
+}
+
+/** The fields are already fingerprints; do not rehash them for each head. */
+function sameFingerprint(a: Fingerprint, b: Fingerprint): boolean {
+  return (
+    a.role === b.role
+    && a.content === b.content
+    && a.calls === b.calls
+    && a.ids === b.ids
+    && a.images === b.images
+  )
 }
 
 /** Where an echoed reply's text left ours, in positions and lengths only. */
@@ -140,11 +177,41 @@ function compareText(ours: string, theirs: string): string {
   return ` (char ${at} of ${ours.length} vs ${theirs.length}${loose(ours) === loose(theirs) ? ", whitespace only" : ""})`
 }
 
+function fingerprintCall({
+  id,
+  name,
+  arguments: args,
+}: NormalizedCall): CallFingerprint {
+  return { id, signature: digest([name, args]) }
+}
+
+/** How an echoed reply's tool calls differ from ours, in counts only. */
+function compareCalls(
+  ours: Array<CallFingerprint>,
+  theirs: Array<CallFingerprint>,
+): string {
+  const echoed = new Map(theirs.map((call) => [call.id, call]))
+  const kept = ours.filter((call) => echoed.has(call.id))
+  const changed = kept.filter(
+    (call) => echoed.get(call.id)!.signature !== call.signature,
+  ).length
+  const keptIds = new Set(kept.map((call) => call.id))
+  const order = theirs
+    .filter((call) => keptIds.has(call.id))
+    .map((call) => call.id)
+  const reordered = kept.some((call, i) => call.id !== order[i])
+  return ` (calls: ours ${ours.length}, theirs ${theirs.length}, ${ours.length - kept.length} dropped, ${theirs.length - kept.length} added, ${changed} changed${reordered ? ", reordered" : ""})`
+}
+
 /**
  * Why `trail` found no head: where the closest stored history diverges.
- * `textAt` reads the request's own normalized text, for comparing our reply.
+ * `messageAt` reads the request's own normalized message, for comparing our
+ * reply with the client's echo of it.
  */
-function explainMiss(trail: Trail, textAt: (index: number) => string): string {
+function explainMiss(
+  trail: Trail,
+  messageAt: (index: number) => NormalizedMessage | undefined,
+): string {
   let best: Trail | undefined
   let shared = -1
   for (const head of heads.values()) {
@@ -154,7 +221,7 @@ function explainMiss(trail: Trail, textAt: (index: number) => string): string {
     while (
       n < stored.length
       && n < trail.messages.length
-      && digest(stored[n]) === digest(trail.messages[n])
+      && sameFingerprint(stored[n]!, trail.messages[n]!)
     )
       n++
     if (n > shared) {
@@ -162,7 +229,9 @@ function explainMiss(trail: Trail, textAt: (index: number) => string): string {
       best = head.trail
     }
   }
-  if (!best) return "no stored conversation on this account"
+  if (!best || shared === 0) {
+    return "no stored conversation shares its start (new conversation, or state lost on restart)"
+  }
   const stored = best.messages
   const total = `${shared} of ${stored.length} stored messages match`
   if (shared === stored.length && shared === trail.messages.length) {
@@ -179,14 +248,18 @@ function explainMiss(trail: Trail, textAt: (index: number) => string): string {
   const fields = (Object.keys(ours) as Array<keyof Fingerprint>).filter(
     (field) => ours[field] !== theirs[field],
   )
-  const detail =
-    (
-      shared === stored.length - 1
-      && best.reply !== undefined
-      && fields.includes("content")
-    ) ?
-      compareText(best.reply, textAt(shared))
-    : ""
+  const reply = shared === stored.length - 1 ? best.reply : undefined
+  const echo = messageAt(shared)
+  let detail = ""
+  if (reply && echo && fields.includes("content")) {
+    detail += compareText(reply.content, echo.content)
+  }
+  if (reply && echo && (fields.includes("calls") || fields.includes("ids"))) {
+    detail += compareCalls(
+      reply.calls ?? [],
+      echo.calls?.map(fingerprintCall) ?? [],
+    )
+  }
   return `${total}; message ${shared + 1} (${theirs.role}) differs in ${fields.join(", ")}${detail}`
 }
 
@@ -256,22 +329,37 @@ export function planGeminiAppPrefix(
       : {}),
     })
   const trail = (
-    messages: Array<Record<string, unknown>>,
-    reply?: Record<string, unknown>,
+    messages: Array<NormalizedMessage>,
+    reply?: NormalizedMessage,
   ): Trail => ({
     connectionId,
     policy: digest(policy),
     messages: [...messages, ...(reply ? [reply] : [])].map(fingerprint),
-    ...(reply ? { reply: String(reply.content) } : {}),
+    ...(reply ?
+      {
+        reply: {
+          content: reply.content,
+          calls: reply.calls?.map(fingerprintCall),
+        },
+      }
+    : {}),
   })
   return {
-    ...(continuable ? { key: hash(normalized.slice(0, last + 1)) } : {}),
+    ...(continuable ?
+      {
+        key: hash([
+          ...normalized.slice(0, last),
+          prefixReply(normalized[last]!),
+        ]),
+      }
+    : {}),
     from: last + 1,
-    nextKey: (reply) => hash([...normalized, replied(reply)]),
+    nextKey: (reply) => hash([...normalized, prefixReply(replied(reply))]),
     nextTrail: (reply) => trail(normalized, replied(reply)),
     explainMiss: () =>
-      explainMiss(trail(normalized.slice(0, last + 1)), (index) =>
-        String(normalized[index]?.content ?? ""),
+      explainMiss(
+        trail(normalized.slice(0, last + 1)),
+        (index) => normalized[index],
       ),
   }
 }

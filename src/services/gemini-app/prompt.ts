@@ -133,11 +133,13 @@ function toolResult(
   message: Message,
   name: string | undefined,
   sink: ImageSink,
+  callIndex?: number,
 ): string {
   return (
     "[Caller tool result]\n"
     + JSON.stringify({
       tool_call_id: message.tool_call_id,
+      ...(callIndex !== undefined ? { call_index: callIndex } : {}),
       ...(name ? { name } : {}),
       content: messageText(message, sink),
     })
@@ -262,6 +264,7 @@ export function buildGeminiAppDeltaPrompt(
   payload: ChatCompletionsPayload,
   from: number,
   images: Array<GeminiAppImage> = [],
+  originalCallIds?: ReadonlyArray<string>,
 ): string {
   const tools = geminiAppTools(payload)
   const sink = { first: countImages(payload.messages.slice(0, from)), images }
@@ -271,6 +274,8 @@ export function buildGeminiAppDeltaPrompt(
       call.function.name,
     ]),
   )
+  // The upstream saw the original fences, not the order in the client's echo.
+  const indexes = new Map(originalCallIds?.map((id, index) => [id, index]))
   const parts = payload.messages
     .slice(from)
     .map((message) =>
@@ -280,6 +285,7 @@ export function buildGeminiAppDeltaPrompt(
           message,
           message.name ?? names.get(message.tool_call_id ?? ""),
           sink,
+          indexes.get(message.tool_call_id ?? ""),
         ),
     )
   const hasResults = payload.messages.slice(from).some((m) => m.role === "tool")
