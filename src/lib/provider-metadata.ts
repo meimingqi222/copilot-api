@@ -18,6 +18,7 @@ import { providerMetadata as doubaoWorkMetadata } from "~/lib/provider-descripto
 import { providerMetadata as dumateMetadata } from "~/lib/provider-descriptors/dumate"
 import { providerMetadata as factoryMetadata } from "~/lib/provider-descriptors/factory"
 import { providerMetadata as geminiMetadata } from "~/lib/provider-descriptors/gemini"
+import { providerMetadata as geminiAppMetadata } from "~/lib/provider-descriptors/gemini-app"
 import { providerMetadata as inkstoneMetadata } from "~/lib/provider-descriptors/inkstone"
 import { providerMetadata as kimiMetadata } from "~/lib/provider-descriptors/kimi"
 import { providerMetadata as lobsteraiMetadata } from "~/lib/provider-descriptors/lobsterai"
@@ -74,6 +75,7 @@ export const PROVIDER_METADATA_ENTRIES = [
   stepfunMetadata,
   awsQuickMetadata,
   croliMetadata,
+  geminiAppMetadata,
 ] as const
 
 export const PROVIDER_METADATA = createProviderMetadataCatalog(

@@ -35,6 +35,10 @@ export default defineConfig({
       to: "dist/AIStudio2API-LICENSE.txt",
     },
     {
+      from: "src/services/gemini-app/GEMINI-APP2API-LICENSE",
+      to: "dist/GEMINI-APP2API-LICENSE.txt",
+    },
+    {
       // account-lifecycle.ts reads this file at runtime via
       // `import.meta.dirname`; the bundled chunk lives at the dist root, and
       // only `dist` is published, so the source tree's copy must ship too.

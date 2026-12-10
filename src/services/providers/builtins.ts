@@ -23,6 +23,7 @@ import { getCommandCodeModule } from "~/services/providers/modules/commandcode-p
 import { getZedModule } from "~/services/providers/modules/zed"
 import { getCroliModule } from "~/services/providers/modules/croli"
 import { getDimagentModule } from "~/services/providers/modules/dimagent"
+import { getGeminiAppModule } from "~/services/providers/modules/gemini-app"
 import { getGeminiModule } from "~/services/providers/modules/gemini"
 import {
   getTraeCnModule,
@@ -77,6 +78,7 @@ const modules: Record<ProviderId, () => ProviderModule> = {
   stepfun: getStepfunModule,
   "aws-quick": getAwsQuickModule,
   croli: getCroliModule,
+  "gemini-app": getGeminiAppModule,
 }
 
 export function listBuiltinProviderModules(): Array<ProviderModule> {

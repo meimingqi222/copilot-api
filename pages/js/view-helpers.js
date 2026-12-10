@@ -44,6 +44,7 @@ const BRAND_ICON_MAP = {
   trae: "trae",
   zed: "zed",
   gemini: "gemini-color",
+  "gemini-app": "gemini-color",
   google: "gemini-color",
   deepseek: "deepseek-color",
   qwen: "qwen-color",

@@ -51,6 +51,7 @@ describe("provider contributions", () => {
       "raccoon",
       "aws-quick",
       "croli",
+      "gemini-app",
     ]
     expect(Object.keys(OAUTH_CALLBACK_CONFIGS).sort()).toEqual(ids.sort())
     expect("copilot" in OAUTH_CALLBACK_CONFIGS).toBe(false)

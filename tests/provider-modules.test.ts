@@ -47,6 +47,7 @@ describe("internal provider modules", () => {
       "mimo-aistudio",
       "aistudio",
       "doubao-work",
+      "gemini-app",
     ] as const
     expect(unsupported.map((module) => module.id).sort()).toEqual(
       [...unsupportedIds].sort(),
