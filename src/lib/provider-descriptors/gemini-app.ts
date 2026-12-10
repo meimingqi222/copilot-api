@@ -15,7 +15,7 @@ export const providerMetadata = defineProviderMetadata({
       hintKey: "accounts.provider.gemini-app.deviceHint",
       manualOAuthCallback: true,
     },
-    features: ["cooldown", "oauth"],
+    features: ["quota", "cooldown", "oauth"],
     accountFields: OAUTH_ACCOUNT_FIELDS,
   },
 })

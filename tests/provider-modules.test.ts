@@ -137,6 +137,17 @@ describe("internal provider modules", () => {
     expect(() => validateProviderModules([codex, codex])).toThrow("Duplicate")
     expect(() =>
       validateProviderModules([
+        {
+          ...codex,
+          descriptor: {
+            ...codex.descriptor,
+            features: codex.descriptor.features.filter((f) => f !== "quota"),
+          },
+        },
+      ]),
+    ).toThrow('without the "quota" feature')
+    expect(() =>
+      validateProviderModules([
         { ...codex, adapter: { ...codex.adapter, protocol: "claude-native" } },
       ]),
     ).toThrow("protocol does not match")

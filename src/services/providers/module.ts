@@ -95,5 +95,15 @@ export function validateProviderModules(
     ) {
       throw new Error(`Callback provider module is incomplete: ${module.id}`)
     }
+    // The admin quota routes gate on the descriptor feature; a polled quota
+    // without it is fetched by nobody.
+    if (
+      module.quota?.source.includes("poll")
+      && !module.descriptor.features.includes("quota")
+    ) {
+      throw new Error(
+        `Provider polls quota without the "quota" feature: ${module.id}`,
+      )
+    }
   }
 }
