@@ -11,5 +11,7 @@ import { createOnceAdapter } from "./once-adapter"
 
 export const claudeNativeAdapter = createOnceAdapter({
   protocol: "claude-native",
+  // create-messages-once mirrors Claude Code's billing header + 1h TTL layout.
+  translation: { ownsPromptCache: true },
   messages: createClaudeMessagesOnce,
 })

@@ -37,24 +37,17 @@ describe("internal provider modules", () => {
   test("numeric quota capability is declared by all modules and assembled onto runtimes", () => {
     initializeProviderRegistry()
     const modules = listBuiltinProviderModules()
-    const unsupported = modules.filter(
-      (module) => module.quota?.source === "none",
-    )
-    const unsupportedIds = [
-      "gemini",
-      "zed",
-      "codebuff",
-      "mimo-aistudio",
-      "aistudio",
-      "doubao-work",
-      "gemini-app",
-    ] as const
-    expect(unsupported.map((module) => module.id).sort()).toEqual(
-      [...unsupportedIds].sort(),
-    )
-    expect(
-      modules.filter((module) => module.quota?.source.includes("poll")),
-    ).toHaveLength(PROVIDER_IDS.length - unsupportedIds.length)
+    // Every module says whether it can measure quota; none is left implicit.
+    for (const module of modules) {
+      expect(
+        module.quota?.source === "none"
+          || module.quota?.source.includes("poll"),
+        module.id,
+      ).toBe(true)
+    }
+    expect(modules).toHaveLength(PROVIDER_IDS.length)
+    expect(getBuiltinProviderModule("gemini")?.quota?.source).toBe("none")
+    expect(getBuiltinProviderModule("croli")?.quota?.source).toBe("poll")
     for (const module of modules) {
       expect(module.quota, module.id).toBeDefined()
       expect(getProviderRuntime(module.id).quota).toEqual(module.quota)

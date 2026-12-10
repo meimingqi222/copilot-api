@@ -12,22 +12,31 @@ const QuotaDisplay = {
     "lobsterai",
   ]),
   CYCLE_USAGE_PROVIDERS: new Set(["codex", "claude", "antigravity", "kimi"]),
-  /**
-   * Providers that report the typed allowance windows and have no bespoke
-   * details renderer; `buildRows` uses it for any provider without its own
-   * case. A provider that gains a dedicated renderer should leave this set.
-   */
-  ALLOWANCE_PROVIDERS: new Set([
-    "raccoon",
-    "codearts",
-    "meoo",
-    "astudio",
-    "dumate",
-    "inkstone",
-    "wps-lingxi",
-    "stepfun",
-    "croli",
+  /** Providers with their own case in `buildRows`. */
+  BESPOKE_ROW_PROVIDERS: new Set([
+    "claude",
+    "codex",
+    "antigravity",
+    "kimi",
+    "minimax",
+    "qoder",
+    "qoder-cn",
+    "codebuddy",
+    "codebuddy-cn",
+    "xai",
+    "windsurf",
+    "lobsterai",
+    "trae-cn",
+    "trae-global",
+    "commandcode-plan",
+    "factory",
+    "zcode",
+    "dimagent",
+    "zed",
+    "gemini",
   ]),
+  /** Copilot's card keeps its premium-interaction counters. */
+  LEGACY_COUNTER_PROVIDERS: new Set(["copilot"]),
 
   displayPercent(remaining, mode = "remaining") {
     if (typeof remaining !== "number" || !Number.isFinite(remaining))
@@ -73,8 +82,15 @@ const QuotaDisplay = {
     return this.OAUTH_PROVIDERS.has(provider)
   },
 
+  /**
+   * Every provider without a bespoke renderer is drawn from its typed
+   * `allowanceWindows`, so a new provider needs no entry in this file.
+   */
   isAllowanceProvider(provider) {
-    return this.ALLOWANCE_PROVIDERS.has(provider)
+    return (
+      !this.BESPOKE_ROW_PROVIDERS.has(provider)
+      && !this.LEGACY_COUNTER_PROVIDERS.has(provider)
+    )
   },
 
   quotaWindowLabel(id, t) {

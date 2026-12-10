@@ -24,6 +24,7 @@ import { ensureCopilotToken } from "~/services/copilot/token-refresh"
 
 export const copilotNativeAdapter: ProtocolAdapter = {
   protocol: "copilot-native",
+  translation: { rejectsHistoricalReasoning: true },
 
   async createChatCompletions({
     connection,

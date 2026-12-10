@@ -152,6 +152,7 @@ function resolveMinimaxBaseUrl(connection: ProviderConnection): string {
 
 export const minimaxNativeAdapter: ProtocolAdapter = {
   protocol: "minimax-native",
+  translation: { promptsForJsonObject: true },
 
   async createMessages({
     target,

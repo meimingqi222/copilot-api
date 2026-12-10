@@ -29,6 +29,7 @@ import type {
   AdapterMessagesResult,
   AdapterResponsesResult,
   ProtocolAdapter,
+  TranslationTraits,
 } from "./types"
 
 type OnceTarget = {
@@ -58,8 +59,12 @@ export function createOnceAdapter(input: {
     AsyncIterable<CopilotStreamEventLike> | ResponsesResponse
   >
   resolveDispatchModel?: (target: RouteTarget) => string
+  translation?: TranslationTraits
 }): ProtocolAdapter {
-  const adapter: ProtocolAdapter = { protocol: input.protocol }
+  const adapter: ProtocolAdapter = {
+    protocol: input.protocol,
+    ...(input.translation && { translation: input.translation }),
+  }
 
   if (input.resolveDispatchModel) {
     adapter.resolveDispatchModel = input.resolveDispatchModel

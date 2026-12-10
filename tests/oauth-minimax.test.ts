@@ -452,9 +452,7 @@ describe("MiniMax Code protocol adapter", () => {
       expect(sent.output_config?.format).toBeUndefined()
       expect(sent.stream).toBe(false)
       if (status !== 200) {
-        expect(await response.text()).toContain(
-          "MiniMax did not return a JSON object",
-        )
+        expect(await response.text()).toContain("did not return a JSON object")
       } else if (stream) {
         const body = await response.text()
         const chunks = body

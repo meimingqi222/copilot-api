@@ -66,6 +66,57 @@ describe("Messages and Chat IR codecs", () => {
     ).rejects.toBeInstanceOf(LocalPayloadUnsupportedError)
     expect(called).toBe(false)
   })
+  test("historical reasoning reaches Chat upstreams except those declaring they reject it", async () => {
+    const sentTo = async (protocol: string) => {
+      let sent: unknown
+      await createMessagesViaChat({
+        target: { upstreamModelId: "test-model", protocol },
+        connection: { id: "chat", protocol },
+        credential: { id: "cred" },
+        payload: {
+          model: "test-model",
+          max_tokens: 100,
+          messages: [
+            { role: "user", content: "hi" },
+            {
+              role: "assistant",
+              content: [
+                { type: "thinking", thinking: "deep thought", signature: "s" },
+                { type: "text", text: "hello" },
+              ],
+            },
+            { role: "user", content: "again" },
+          ],
+        },
+        executor: (params: { payload: unknown }) => {
+          sent = params.payload
+          return Promise.resolve({
+            credentialId: "cred",
+            response: {
+              id: "x",
+              object: "chat.completion",
+              created: 0,
+              model: "test-model",
+              choices: [
+                {
+                  index: 0,
+                  message: { role: "assistant", content: "ok" },
+                  finish_reason: "stop",
+                },
+              ],
+            },
+          })
+        },
+      } as unknown as Parameters<typeof createMessagesViaChat>[0])
+      return JSON.stringify(sent)
+    }
+    expect(await sentTo("openai-chat-compatible")).toContain("deep thought")
+    // copilot-native's adapter declares `rejectsHistoricalReasoning`.
+    const copilot = await sentTo("copilot-native")
+    expect(copilot).toContain("hello")
+    expect(copilot).not.toContain("deep thought")
+  })
+
   test("Responses retains mixed text and tool-result order from a Messages user turn", () => {
     const request = decodeMessagesRequest({
       model: "test",

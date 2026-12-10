@@ -47,7 +47,7 @@ function adminApp() {
           this.quotaDisplayMode = event.detail
         }
       })
-      await this.loadQuotaDisplayMode()
+      await Promise.all([this.loadQuotaDisplayMode(), this.loadProviderIcons()])
       this.visitedViews[this.currentView] = true
       this.initialized = true
       // The x-cloak failsafe in index.html stops waiting for this signal.
@@ -78,6 +78,15 @@ function adminApp() {
           globalThis.location.hash = view
         }
       })
+    },
+
+    /** Provider descriptors carry each provider's icon; views render after this. */
+    async loadProviderIcons() {
+      try {
+        registerProviderIcons((await API.providers.list()).providers)
+      } catch (error) {
+        console.warn("Failed to load provider icons:", error)
+      }
     },
 
     async loadQuotaDisplayMode() {

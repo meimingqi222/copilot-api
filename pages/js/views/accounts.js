@@ -235,6 +235,7 @@ function accountsView() {
         this.accounts = data.accounts || []
         this.claudeCli = data.claudeCli ?? null
         this.providers = providerData.providers || []
+        registerProviderIcons(this.providers)
       } catch {
         this.showToast(I18n.t("error.load"), "error")
       } finally {
@@ -500,28 +501,27 @@ function accountsView() {
       return text === own ? I18n.t(`accounts.pat.${key}`) : text
     },
 
-    oauthManualInstruction() {
-      const own = `accounts.oauth.${this.newAccount.provider}ManualInstruction`
+    /** The provider's own OAuth wording when it has one, else the shared text. */
+    oauthText(suffix, sharedKey) {
+      const own = `accounts.oauth.${this.newAccount.provider}${suffix}`
       const text = I18n.t(own)
-      return text === own ? I18n.t("accounts.oauth.manualInstruction") : text
+      return text === own ? I18n.t(`accounts.oauth.${sharedKey}`) : text
+    },
+
+    oauthManualInstruction() {
+      return this.oauthText("ManualInstruction", "manualInstruction")
     },
 
     oauthCallbackLabel() {
-      const provider = this.newAccount.provider
-      const key = `accounts.oauth.${provider}CallbackLabel`
-      return I18n.t(key) || I18n.t("accounts.oauth.callbackLabel")
+      return this.oauthText("CallbackLabel", "callbackLabel")
     },
 
     oauthCallbackPlaceholder() {
-      const provider = this.newAccount.provider
-      const key = `accounts.oauth.${provider}CallbackPlaceholder`
-      return I18n.t(key) || I18n.t("accounts.oauth.callbackPlaceholder")
+      return this.oauthText("CallbackPlaceholder", "callbackPlaceholder")
     },
 
     oauthCallbackHint() {
-      const provider = this.newAccount.provider
-      const key = `accounts.oauth.${provider}CallbackHint`
-      return I18n.t(key) || I18n.t("accounts.oauth.callbackHint")
+      return this.oauthText("CallbackHint", "callbackHint")
     },
 
     async cancelOAuthFlow() {

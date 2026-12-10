@@ -44,7 +44,6 @@ const BRAND_ICON_MAP = {
   trae: "trae",
   zed: "zed",
   gemini: "gemini-color",
-  "gemini-app": "gemini-color",
   google: "gemini-color",
   deepseek: "deepseek-color",
   qwen: "qwen-color",
@@ -116,6 +115,43 @@ const PNG_BRAND_ICONS = new Set([
   "codebuff",
   "lobsterai",
 ])
+
+/**
+ * Each provider descriptor's `icon` (from /admin/api/providers): a brand
+ * name such as "gemini" or a Lucide icon such as "bot". It lets a new
+ * provider pick its icon without an entry in BRAND_ICON_MAP.
+ */
+const PROVIDER_DESCRIPTOR_ICONS = new Map()
+
+function registerProviderIcons(providers) {
+  for (const provider of providers || []) {
+    if (provider?.id && typeof provider.icon === "string" && provider.icon) {
+      PROVIDER_DESCRIPTOR_ICONS.set(provider.id, provider.icon)
+    }
+  }
+}
+
+/**
+ * A Lucide icon as SVG markup. `x-html` replaces its content on every
+ * re-render, so a `<i data-lucide>` placeholder there would come back
+ * unrendered; inline the SVG when Lucide is loaded.
+ */
+function lucideIconHtml(name, extraClass = "") {
+  const key = name
+    .split("-")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join("")
+  const node = globalThis.lucide?.icons?.[key]
+  if (!node) return `<i data-lucide="${name}" class="${extraClass}"></i>`
+  const svg = globalThis.lucide.createElement(node)
+  svg.setAttribute("class", `lucide lucide-${name} ${extraClass}`.trim())
+  return svg.outerHTML
+}
+
+function brandIconFor(name) {
+  if (BRAND_ICON_MAP[name]) return BRAND_ICON_MAP[name]
+  return Object.values(BRAND_ICON_MAP).includes(name) ? name : ""
+}
 
 const ViewHelpers = {
   async addModelAliasFor(model, options) {
@@ -208,6 +244,8 @@ const ViewHelpers = {
     if (p && BRAND_ICON_MAP[p]) {
       return BRAND_ICON_MAP[p]
     }
+    const declared = brandIconFor(PROVIDER_DESCRIPTOR_ICONS.get(p) ?? "")
+    if (declared) return declared
     const m = String(modelId || "")
       .toLowerCase()
       .trim()
@@ -227,7 +265,15 @@ const ViewHelpers = {
   brandIconHtml(provider, modelId, extraClass = "") {
     const iconName = this.resolveBrandIconName(provider, modelId)
     if (!iconName) {
-      return `<i data-lucide="box" class="${extraClass}"></i>`
+      // A descriptor icon that is not a brand mark is a Lucide name.
+      const p = String(provider || "")
+        .toLowerCase()
+        .trim()
+      const name =
+        /^[a-z0-9-]+$/.test(PROVIDER_DESCRIPTOR_ICONS.get(p) ?? "") ?
+          PROVIDER_DESCRIPTOR_ICONS.get(p)
+        : "box"
+      return lucideIconHtml(name, extraClass)
     }
     const isColor = iconName.endsWith("-color") || PNG_BRAND_ICONS.has(iconName)
     const ext = PNG_BRAND_ICONS.has(iconName) ? "png" : "svg"

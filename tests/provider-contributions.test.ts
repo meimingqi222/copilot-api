@@ -34,25 +34,11 @@ describe("provider contributions", () => {
   })
 
   test("callback compatibility view enumerates only owners and preserves provider-specific options", () => {
-    const ids = [
-      "codex",
-      "xai",
-      "antigravity",
-      "windsurf",
-      "lobsterai",
-      "commandcode-plan",
-      "zed",
-      "dimagent",
-      "gemini",
-      "trae-cn",
-      "trae-global",
-      "codearts",
-      "meoo",
-      "raccoon",
-      "aws-quick",
-      "croli",
-      "gemini-app",
-    ]
+    // Exactly the modules that own a callback server, so a new provider
+    // needs no edit here.
+    const ids = listBuiltinProviderModules()
+      .filter((module) => module.callback)
+      .map((module) => module.id)
     expect(Object.keys(OAUTH_CALLBACK_CONFIGS).sort()).toEqual(ids.sort())
     expect("copilot" in OAUTH_CALLBACK_CONFIGS).toBe(false)
     // Claude Code's own `auth login` takes the pasted code; nothing listens here.

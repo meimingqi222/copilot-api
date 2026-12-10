@@ -72,8 +72,32 @@ interface DiscoverModelsParams {
   signal?: AbortSignal
 }
 
+/**
+ * How cross-wire translation (`wire-pairs.ts`) must treat an upstream. The
+ * translation pipeline reads these instead of naming protocols; all are off
+ * by default.
+ */
+export interface TranslationTraits {
+  /**
+   * `createMessages` places its own prompt-cache breakpoints (Claude Code's
+   * exact layout), so Chat → Messages must not pre-seed them.
+   */
+  ownsPromptCache?: boolean
+  /** Rejects reasoning replayed in the transcript. */
+  rejectsHistoricalReasoning?: boolean
+  /** Needs reasoning blocks replayed in their original order. */
+  preservesReasoningOrder?: boolean
+  /**
+   * The Messages wire has no JSON mode: Chat `json_object` requests are
+   * prompted for the shape, sent unstreamed and validated before replying.
+   */
+  promptsForJsonObject?: boolean
+}
+
 export interface ProtocolAdapter {
   protocol: ProviderProtocol
+
+  translation?: TranslationTraits
 
   /**
    * Override the model id sent to the adapter when a protocol needs the

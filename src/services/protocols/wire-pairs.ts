@@ -93,7 +93,10 @@ import type {
 } from "~/services/protocols/responses/types"
 import type { AnthropicMessagesPayload } from "./anthropic"
 import { isPlainResult } from "./result-shape"
+import { initializeProtocolAdapters } from "./index"
+import { getProtocolAdapter } from "./registry"
 import { aggregateTranslatedStream } from "./sse-aggregate"
+import type { TranslationTraits } from "./types"
 import { replaysReasoningText } from "~/services/protocols/reasoning-replay"
 import { resolveTranscriptScopeId } from "~/lib/request-scope"
 import { hashKeyPart } from "~/lib/cache/persistent-map"
@@ -272,14 +275,6 @@ interface TranslationPhaseDetails {
   targetPayload?: unknown
 }
 
-/**
- * Protocols whose own `createMessages` already places cache breakpoints and
- * must keep doing so — `claude-native` mirrors Claude Code's exact layout
- * (billing header + 1h ephemeral TTL) in `create-messages-once`, and
- * pre-seeding breakpoints here would suppress it.
- */
-const SELF_CACHING_PROTOCOLS = new Set(["claude-native"])
-
 function withPromptCacheBreakpoints(
   payload: AnthropicMessagesPayload,
 ): AnthropicMessagesPayload {
@@ -311,12 +306,12 @@ interface DirectionDefaults {
 function defaultDirectionHooks(
   source: IRWire,
   target: IRWire,
-  protocol: string,
+  traits: TranslationTraits,
   targetPayload: unknown,
   ctx?: RequestExecutionContext,
 ): DirectionDefaults {
   if (source === "chat" && target === "messages") {
-    const selfCaching = SELF_CACHING_PROTOCOLS.has(protocol)
+    const selfCaching = traits.ownsPromptCache === true
     return {
       cacheControlPolicy: selfCaching ? "target" : "caller",
       transformTargetRequest: (encoded) =>
@@ -394,7 +389,7 @@ interface TranslatedCallParams {
   onPhase?: (phase: TranslationPhase, details: TranslationPhaseDetails) => void
 }
 
-function encodeMinimaxJsonObjectResult(result: ResultIR) {
+function encodePromptedJsonObjectResult(result: ResultIR) {
   const response = encodeChatResponse(result)
   const choice = response.choices[0]!
   if (result.stop?.reason === "refusal") {
@@ -422,7 +417,8 @@ function encodeMinimaxJsonObjectResult(result: ResultIR) {
   } catch {
     // Invalid model output is retryable, not a successful free-text response.
   }
-  const message = "MiniMax did not return a JSON object for response_format"
+  const message =
+    "The upstream did not return a JSON object for response_format"
   const body = JSON.stringify({ error: { type: "upstream_error", message } })
   const error = new HTTPError(
     message,
@@ -449,10 +445,14 @@ export async function createTranslatedCall(
   params: TranslatedCallParams,
 ): Promise<{ credentialId: string; response: unknown }> {
   const { source, target, targetPayload, connection, routeTarget } = params
+  // The adapter's declared traits steer translation, so they must be loaded
+  // even when a translation runs before anything else registered adapters.
+  initializeProtocolAdapters()
+  const traits = getProtocolAdapter(connection.protocol)?.translation ?? {}
   const defaults = defaultDirectionHooks(
     source,
     target,
-    routeTarget.protocol,
+    traits,
     targetPayload,
     params.ctx,
   )
@@ -468,15 +468,15 @@ export async function createTranslatedCall(
   const sourceSpec = WIRE_SPECS[source]
   const targetSpec = WIRE_SPECS[target]
   const decodedRequest = sourceSpec.decodeRequest(targetPayload)
-  const minimaxJsonObject =
+  const promptedJsonObject =
     source === "chat"
     && target === "messages"
-    && connection.protocol === "minimax-native"
+    && traits.promptsForJsonObject === true
     && decodedRequest.generation?.textFormat?.type === "json_object"
-  // MiniMax lacks native JSON mode. Prompt for the shape, then validate the
+  // Upstreams without a native JSON mode: prompt for the shape, then validate the
   // resulting object before sending anything to the client.
   const requestIR: RequestIR =
-    minimaxJsonObject ?
+    promptedJsonObject ?
       {
         ...decodedRequest,
         instructions: [
@@ -547,12 +547,10 @@ export async function createTranslatedCall(
     )
   }
   const stream = requestIRStream(requestIR, targetPayload)
-  const upstreamStream = minimaxJsonObject ? false : stream
-  // copilot-native rejects reasoning in the transcript; every other upstream
-  // accepts or ignores it.
+  const upstreamStream = promptedJsonObject ? false : stream
   const preserveHistoricalReasoning =
     params.preserveHistoricalReasoning
-    ?? connection.protocol !== "copilot-native"
+    ?? traits.rejectsHistoricalReasoning !== true
   const executor = (payload: unknown) =>
     params.executor({
       target: routeTarget,
@@ -611,7 +609,7 @@ export async function createTranslatedCall(
     stream: upstreamStream,
     issuer: connection.id,
     preserveHistoricalReasoning,
-    preserveReasoningOrder: connection.protocol === "windsurf-native",
+    preserveReasoningOrder: traits.preservesReasoningOrder === true,
     replayReasoningText,
   })
   let targetRequest =
@@ -667,8 +665,8 @@ export async function createTranslatedCall(
         )
     onPhase?.("result_decoded", { request: requestIR })
     const response = measureLocalWork("responseTranslationMs", () => {
-      if (minimaxJsonObject) {
-        const validated = encodeMinimaxJsonObjectResult(decoded)
+      if (promptedJsonObject) {
+        const validated = encodePromptedJsonObjectResult(decoded)
         return stream ? streamChatResult(validated) : validated
       }
       return sourceSpec.encodeResult(decoded, {

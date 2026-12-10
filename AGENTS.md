@@ -723,6 +723,14 @@ internal modules assembled by `src/services/providers/builtins.ts`.
 3. Add the account descriptor/UI fields and provider-specific tests. OAuth runtimes
    can receive model discovery, fallback and quota operations directly.
 
+The admin UI needs no edit for a standard provider: its icon comes from
+`descriptor.icon` (a brand name in `BRAND_ICON_MAP` or a Lucide name), its quota
+card from the typed `allowance.windows` the fetcher returns, and OAuth callback
+text falls back to the shared wording. Add `pages/js/i18n.js` keys only for
+wording that really differs, and a `quota.window.<id>` label for a new window id.
+How an upstream must be treated during cross-wire translation goes in its
+adapter's `translation` traits, never a protocol check in `wire-pairs.ts`.
+
 Do not add provider-specific branches to the runtime/protocol initialization
 functions or OAuth login/refresh dispatch tables. Shared IR translation remains
 outside provider modules. Fixed callback servers and other special capabilities

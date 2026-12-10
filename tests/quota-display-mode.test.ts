@@ -352,6 +352,34 @@ test("Allowance-only providers render typed windows instead of Copilot quota", (
     valueText: "88%",
   })
 
+  // A provider this file has never heard of still gets its windows.
+  const unlisted = {
+    provider: "brand-new-provider",
+    quotaInfo: {
+      premiumInteractionsRemaining: 29,
+      premiumInteractionsTotal: 100,
+      allowanceWindows: [
+        {
+          id: "weekly",
+          used: 0.25,
+          unit: "percent",
+        },
+      ],
+    },
+  }
+  expect(display.buildRows(unlisted, i18n.t.bind(i18n))[0]).toMatchObject({
+    id: "weekly",
+    remainingPercent: 75,
+  })
+  expect(display.formatSummary(unlisted, i18n.t.bind(i18n))).toBe("75%")
+  // Copilot keeps its counters even though it reports windows too.
+  expect(
+    display.formatSummary(
+      { ...unlisted, provider: "copilot" },
+      i18n.t.bind(i18n),
+    ),
+  ).toBe("29 / 100")
+
   // No windows must not fall back to Copilot's premium-interaction counters.
   expect(
     display.buildRows({ provider: "meoo", quotaInfo: {} }, i18n.t.bind(i18n)),
