@@ -75,9 +75,14 @@ function normalize(message: Message): unknown {
       name: call.function.name,
       arguments: canonicalArguments(call.function.arguments),
     }))
+    // Clients echo our reply with its surrounding whitespace changed: the
+    // blank lines between several tool_call fences reach them as
+    // whitespace-only text that ai-sdk drops, so untrimmed text never matched
+    // after a parallel tool call.
+    const text = content.trim()
     return calls.length ?
-        { role: "assistant", content: content.trim() ? content : "", calls }
-      : { role: "assistant", content }
+        { role: "assistant", content: text, calls }
+      : { role: "assistant", content: text }
   }
   return { role: message.role, content }
 }

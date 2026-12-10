@@ -266,6 +266,41 @@ describe("gemini-app prefix reuse", () => {
     expect(takeGeminiAppHead(next(turn1))).toMatchObject(handle)
   })
 
+  test("parallel calls still continue when the client drops the blank lines between fences", () => {
+    // Our reply text keeps the blank lines between tool_call fences; ai-sdk
+    // echoes only the text before the first call.
+    const first = planGeminiAppPrefix("conn", turn1)!
+    putGeminiAppHead(
+      first.nextKey({
+        content: "Checking both.\n\n\n\n",
+        calls: [
+          { id: "call_a", name: "read_file", arguments: '{"path":"a"}' },
+          { id: "call_b", name: "read_file", arguments: '{"path":"b"}' },
+        ],
+      }),
+      handle,
+    )
+    const echoed = (id: string, path: string) => ({
+      id,
+      type: "function" as const,
+      function: { name: "read_file", arguments: `{"path":"${path}"}` },
+    })
+    const next = planGeminiAppPrefix("conn", {
+      ...turn1,
+      messages: [
+        ...turn1.messages,
+        {
+          role: "assistant",
+          content: "Checking both.\n\n",
+          tool_calls: [echoed("call_a", "a"), echoed("call_b", "b")],
+        },
+        { role: "tool", tool_call_id: "call_a", content: "A" },
+        { role: "tool", tool_call_id: "call_b", content: "B" },
+      ],
+    })!
+    expect(takeGeminiAppHead(next.key!)).toMatchObject(handle)
+  })
+
   test("a request ending in an assistant message cannot continue", () => {
     const plan = planGeminiAppPrefix("conn", {
       ...turn1,
