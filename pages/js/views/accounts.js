@@ -41,6 +41,8 @@ function accountsView() {
     // 内置网页扫码登录（astudio / dumate / inkstone / wps-lingxi）
     webLoginFlowData: null,
     webLoginSubmitting: false,
+    /** A pasted credential is being saved; scan sign-in waits for it. */
+    claimCredentialBusy: false,
     oauthFlowData: null,
     oauthCallbackInput: "",
     oauthCallbackSubmitting: false,
@@ -852,6 +854,7 @@ function accountsView() {
       this.desktopSignInSubmitting = false
       this.webLoginFlowData = null
       this.webLoginSubmitting = false
+      this.claimCredentialBusy = false
       this.oauthFlowData = null
       this.oauthCallbackInput = ""
       this.oauthCallbackSubmitting = false
@@ -959,7 +962,10 @@ function accountsView() {
           ),
         }
         if (importCli) payload.credentials.importCli = true
-        const res = await API.accounts.create(payload)
+        this.claimCredentialBusy = true
+        const res = await API.accounts.create(payload).finally(() => {
+          this.claimCredentialBusy = false
+        })
         if (this.selectedProvider()?.authMode === "device_flow") {
           if (!res?.flowId || !res?.userCode || !res?.verificationUri) {
             throw new Error("Invalid device flow response")
