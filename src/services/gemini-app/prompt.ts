@@ -23,7 +23,7 @@ const PROMPT_MAX_BYTES = 4 * 1024 * 1024
 
 type Tools = NonNullable<ChatCompletionsPayload["tools"]>
 
-function messageText(message: Message): string {
+export function messageText(message: Message): string {
   const { content } = message
   if (typeof content === "string") return content
   if (!content) return ""
@@ -149,11 +149,52 @@ export function buildGeminiAppPrompt(payload: ChatCompletionsPayload): string {
   ]
     .filter(Boolean)
     .join("\n\n")
-  const reminder =
-    tools.length ?
+  return checkSize(
+    `[System Instructions]\n${preamble}\n\n[Conversation]\n${transcript.join("\n\n")}${toolReminder(tools)}`,
+  )
+}
+
+/**
+ * What to send when the upstream conversation already holds everything up to
+ * and including `messages[from - 1]` (the last assistant reply): only the
+ * user and tool messages after it, plus the same closing reminder.
+ */
+export function buildGeminiAppDeltaPrompt(
+  payload: ChatCompletionsPayload,
+  from: number,
+): string {
+  const tools = geminiAppTools(payload)
+  const names = new Map(
+    (payload.messages[from - 1]?.tool_calls ?? []).map((call) => [
+      call.id,
+      call.function.name,
+    ]),
+  )
+  const parts = payload.messages
+    .slice(from)
+    .map((message) =>
+      message.role === "user" ?
+        `[User]\n${messageText(message)}`
+      : toolResult(
+          message,
+          message.name ?? names.get(message.tool_call_id ?? ""),
+        ),
+    )
+  const hasResults = payload.messages.slice(from).some((m) => m.role === "tool")
+  const tail =
+    tools.length ? toolReminder(tools)
+    : hasResults ? `\n\n${toolInstruction(payload, tools)}`
+    : ""
+  return checkSize(parts.join("\n\n") + tail)
+}
+
+function toolReminder(tools: Tools): string {
+  return tools.length ?
       `\n\n[Tool Protocol Reminder]\nUpstream native/internal function-calling channels are disabled (\`INVALID_ARGUMENT: function does not exist\`). Never invoke tools through native/internal tool channels; to call \`${tools.map((t) => t.function.name).join("`, `")}\`, write a literal plain-text Markdown \`\`\`tool_call fenced JSON block in your visible assistant response. Stop immediately after your tool_call block(s) and never emit [Caller tool result] yourself.`
     : ""
-  const prompt = `[System Instructions]\n${preamble}\n\n[Conversation]\n${transcript.join("\n\n")}${reminder}`
+}
+
+function checkSize(prompt: string): string {
   if (Buffer.byteLength(prompt) > PROMPT_MAX_BYTES) {
     throw new LocalPayloadUnsupportedError(
       "Conversation exceeds Gemini App's 4 MB prompt limit",
@@ -164,7 +205,7 @@ export function buildGeminiAppPrompt(payload: ChatCompletionsPayload): string {
 
 // ---------------------------------------------------------------- output
 
-interface GeminiAppToolCall {
+export interface GeminiAppToolCall {
   id: string
   name: string
   arguments: string

@@ -1,4 +1,5 @@
 import type { ModelMapping } from "~/lib/provider-connections"
+import { fetchGeminiAppQuota } from "~/lib/quota/fetchers/gemini-app"
 import {
   exchangeGeminiAppCode,
   fetchGeminiAppIdentity,
@@ -95,8 +96,8 @@ const refreshAuth = prepareOAuthRefresh(
 export function getGeminiAppModule(): ProviderModule {
   return defineOAuthProviderModule({
     id: "gemini-app",
-    // The App exposes no usable quota endpoint; downgrades surface as 429.
-    quota: { source: "none" },
+    quota: { source: "poll" },
+    fetchQuota: fetchGeminiAppQuota,
     callback: geminiAppCallback,
     fallbackModels,
     adapter: geminiAppNativeAdapter,

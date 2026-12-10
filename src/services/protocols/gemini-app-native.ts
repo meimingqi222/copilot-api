@@ -1,25 +1,35 @@
 /**
  * Gemini App Native Protocol Adapter (Chat Completions only).
  *
- * Each turn replays the conversation as one prompt over ProcessQuery
- * (`~/services/gemini-app`). Reply frames are cumulative snapshots; this
- * turns them into Chat deltas and lifts ```tool_call fences into
- * `tool_calls`. The App reports no token usage, so none is invented here.
+ * A turn sends the conversation as one prompt over ProcessQuery
+ * (`~/services/gemini-app`): the whole history, or only what is new when the
+ * previous reply's upstream conversation can be continued (see
+ * `continuation.ts`). Reply frames are cumulative snapshots; this turns them
+ * into Chat deltas and lifts ```tool_call fences into `tool_calls`.
  */
 
 import { randomUUID } from "node:crypto"
 
 import { HTTPError } from "~/lib/error"
+import { logger } from "~/lib/logger"
 import { getConnectionProxyUrl } from "~/lib/provider-connections"
 import type {
   ApiCredential,
   ProviderConnection,
 } from "~/lib/provider-connections"
 import {
+  planGeminiAppPrefix,
+  putGeminiAppHead,
+  takeGeminiAppHead,
+  type GeminiAppReply,
+} from "~/services/gemini-app/continuation"
+import {
   buildGeminiAppTurn,
   type GeminiAppFrame,
+  type GeminiAppHandle,
 } from "~/services/gemini-app/wire"
 import {
+  buildGeminiAppDeltaPrompt,
   buildGeminiAppPrompt,
   geminiAppTools,
   GeminiAppToolSplitter,
@@ -80,12 +90,32 @@ export async function* geminiAppDeltas(
   }
 }
 
-/** Reply text → Chat Completions SSE events, ending with `[DONE]`. */
+/** gemini-app2api's ratio; the App reports no token counts of its own. */
+const CHARS_PER_TOKEN = 3.5
+const tokens = (chars: number) => Math.ceil(chars / CHARS_PER_TOKEN)
+
+interface ChatEventOptions {
+  /** Length of the full-history prompt, for the estimated usage. */
+  promptChars?: number
+  /** How much of it the continued conversation already held (read at the end). */
+  cachedChars?: () => number
+  /** The reply as the client will see it, once the stream ends cleanly. */
+  onReply?: (reply: GeminiAppReply) => void
+}
+
+/**
+ * Reply text → Chat Completions SSE events, ending with `[DONE]`. Usage is a
+ * local estimate (characters / 3.5); `cached_tokens` is the part of the
+ * history a continued conversation did not need resent.
+ */
 export async function* geminiAppChatEvents(
   deltas: AsyncIterable<string>,
   payload: ChatCompletionsPayload,
+  options: ChatEventOptions = {},
 ): AsyncGenerator<CopilotStreamEvent> {
   const splitter = new GeminiAppToolSplitter(geminiAppTools(payload))
+  const reply: GeminiAppReply = { content: "", calls: [] }
+  let outputChars = 0
   const id = `chatcmpl-${randomUUID()}`
   const created = Math.floor(Date.now() / 1000)
   let calls = 0
@@ -93,6 +123,7 @@ export async function* geminiAppChatEvents(
   const chunk = (
     delta: Record<string, unknown>,
     finish: string | null = null,
+    usage?: Record<string, unknown>,
   ) => {
     const event = {
       data: JSON.stringify({
@@ -107,6 +138,7 @@ export async function* geminiAppChatEvents(
             finish_reason: finish,
           },
         ],
+        ...(usage ? { usage } : {}),
       }),
     }
     first = false
@@ -114,8 +146,14 @@ export async function* geminiAppChatEvents(
   }
   function* emit(fragments: Array<GeminiAppFragment>) {
     for (const fragment of fragments) {
-      if (fragment.kind === "text") yield chunk({ content: fragment.text })
-      else
+      if (fragment.kind === "text") {
+        reply.content += fragment.text
+        outputChars += fragment.text.length
+        yield chunk({ content: fragment.text })
+      } else {
+        reply.calls.push(fragment.call)
+        outputChars +=
+          fragment.call.name.length + fragment.call.arguments.length
         yield chunk({
           tool_calls: [
             {
@@ -129,11 +167,21 @@ export async function* geminiAppChatEvents(
             },
           ],
         })
+      }
     }
   }
   for await (const delta of deltas) yield* emit(splitter.feed(delta))
   yield* emit(splitter.flush())
-  yield chunk({}, splitter.sawCall ? "tool_calls" : "stop")
+  options.onReply?.(reply)
+  const prompt = tokens(options.promptChars ?? 0)
+  const completion = tokens(outputChars)
+  const cached = Math.min(prompt, tokens(options.cachedChars?.() ?? 0))
+  yield chunk({}, splitter.sawCall ? "tool_calls" : "stop", {
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens: prompt + completion,
+    ...(cached ? { prompt_tokens_details: { cached_tokens: cached } } : {}),
+  })
   yield { data: "[DONE]" }
 }
 
@@ -176,6 +224,66 @@ async function* turnFrames(
   yield* first
 }
 
+/** Failures a full replay could not fix either. */
+function final(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true
+  const status = error instanceof HTTPError ? error.response.status : 0
+  return status === 401 || status === 403 || status === 429
+}
+
+/**
+ * A continued turn, falling back to the full history when the handle is
+ * refused or belongs to another conversation before any reply text arrives.
+ * Frames are held until then, so a refused attempt leaves no handle behind.
+ */
+async function* continuedFrames(input: {
+  open: (body: Buffer) => AsyncGenerator<GeminiAppFrame>
+  delta: Buffer
+  full: Buffer
+  conversationId: string
+  onFallback: () => void
+  signal?: AbortSignal
+}): AsyncGenerator<GeminiAppFrame> {
+  const held: Array<GeminiAppFrame> = []
+  let started = false
+  try {
+    for await (const frame of input.open(input.delta)) {
+      const id = frame.handle?.conversationId ?? frame.conversationId
+      if (id && id !== input.conversationId) {
+        const message = "Gemini App continued a different conversation"
+        throw new HTTPError(
+          message,
+          new Response(message, { status: 502 }),
+          message,
+        )
+      }
+      if (started) yield frame
+      else if (frame.text) {
+        started = true
+        yield* held
+        yield frame
+      } else held.push(frame)
+    }
+    if (!started) yield* held
+  } catch (error) {
+    if (started || final(error, input.signal)) throw error
+    input.onFallback()
+    yield* input.open(input.full)
+  }
+}
+
+/** Remembers the last handle and conversation the frames carried. */
+async function* tapHandle(
+  frames: AsyncIterable<GeminiAppFrame>,
+  seen: { handle?: GeminiAppHandle; conversationId?: string },
+): AsyncGenerator<GeminiAppFrame> {
+  for await (const frame of frames) {
+    if (frame.handle) seen.handle = frame.handle
+    if (frame.conversationId) seen.conversationId = frame.conversationId
+    yield frame
+  }
+}
+
 export const geminiAppNativeAdapter = createOnceAdapter({
   protocol: "gemini-app-native",
   async chat({ connection, credential }, payload, signal) {
@@ -186,17 +294,66 @@ export const geminiAppNativeAdapter = createOnceAdapter({
         new Response(null, { status: 400 }),
       )
     }
-    const body = buildGeminiAppTurn(buildGeminiAppPrompt(payload), mode)
+    const prompt = buildGeminiAppPrompt(payload)
+    const full = buildGeminiAppTurn(prompt, mode)
+    const open = (body: Buffer) =>
+      turnFrames(connection, credential, body, signal)
+    const plan = planGeminiAppPrefix(connection.id, payload)
+    const head = plan?.key ? takeGeminiAppHead(plan.key) : undefined
+    const delta = head && plan && buildGeminiAppDeltaPrompt(payload, plan.from)
+    let continued = Boolean(head && delta)
+    let status =
+      !plan ? "bypass"
+      : continued ? "hit"
+      : "miss"
+    const seen: { handle?: GeminiAppHandle; conversationId?: string } = {}
+    const frames =
+      head && delta ?
+        continuedFrames({
+          open,
+          delta: buildGeminiAppTurn(delta, mode, undefined, head.bytes),
+          full,
+          conversationId: head.conversationId,
+          signal,
+          onFallback: () => {
+            continued = false
+            status = "fallback"
+          },
+        })
+      : open(full)
+    const onReply = (reply: GeminiAppReply) => {
+      const { handle } = seen
+      const consistent =
+        handle
+        && (!seen.conversationId
+          || seen.conversationId === handle.conversationId)
+        && (!continued || handle.conversationId === head?.conversationId)
+      if (plan && consistent) {
+        putGeminiAppHead(
+          plan.nextKey(reply),
+          handle,
+          continued ? head : undefined,
+        )
+      }
+      logger.info(
+        `Gemini App prefix ${status}: sent ${continued ? delta!.length : prompt.length} of ${prompt.length} chars${plan && !consistent ? ", no handle to keep" : ""}`,
+      )
+    }
     const events = geminiAppChatEvents(
-      geminiAppDeltas(turnFrames(connection, credential, body, signal)),
+      geminiAppDeltas(tapHandle(frames, seen)),
       payload,
+      {
+        promptChars: prompt.length,
+        cachedChars: () => (continued ? prompt.length - delta!.length : 0),
+        onReply,
+      },
     )
     if (payload.stream) {
       // Pull the first event so sign-in, quota and transport failures surface
       // before the response starts and dispatch can still fail over.
-      const head = await events.next()
+      const first = await events.next()
       return (async function* () {
-        if (!head.done) yield head.value
+        if (!first.done) yield first.value
         yield* events
       })()
     }

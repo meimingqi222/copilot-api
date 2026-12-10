@@ -1,11 +1,20 @@
 import { afterEach, describe, expect, test } from "bun:test"
 
 import { HTTPError, LocalPayloadUnsupportedError } from "~/lib/error"
+import { geminiAppQuotaWindows } from "~/lib/quota/fetchers/gemini-app"
+import {
+  clearGeminiAppHeads,
+  planGeminiAppPrefix,
+  putGeminiAppHead,
+  takeGeminiAppHead,
+} from "~/services/gemini-app/continuation"
 import {
   buildGeminiAppTurn,
   decodeGeminiAppFrame,
+  decodeGeminiAppUsage,
 } from "~/services/gemini-app/wire"
 import {
+  buildGeminiAppDeltaPrompt,
   buildGeminiAppPrompt,
   GeminiAppToolSplitter,
 } from "~/services/gemini-app/prompt"
@@ -20,7 +29,16 @@ import {
 const originalFetch = globalThis.fetch
 afterEach(() => {
   globalThis.fetch = originalFetch
+  clearGeminiAppHeads()
 })
+
+const field = (n: number, b: Buffer) =>
+  Buffer.concat([Buffer.from([...varint(n * 8 + 2), ...varint(b.length)]), b])
+const float = (n: number, v: number) => {
+  const b = Buffer.alloc(4)
+  b.writeFloatLE(v)
+  return Buffer.concat([Buffer.from(varint(n * 8 + 5)), b])
+}
 
 const tools: NonNullable<ChatCompletionsPayload["tools"]> = [
   {
@@ -89,6 +107,173 @@ function varint(value: number): Array<number> {
   } while (value)
   return out
 }
+
+describe("gemini-app continuation wire", () => {
+  test("a continued turn carries the handle as InitialRequest field 6", () => {
+    const handle = field(1, Buffer.from("c_abc"))
+    const plain = buildGeminiAppTurn("hi", 1, "id")
+    const continued = buildGeminiAppTurn("hi", 1, "id", handle)
+    // The handle adds exactly its own field to the first frame.
+    expect(continued.length - plain.length).toBe(field(6, handle).length)
+    expect(continued.includes(field(6, handle))).toBe(true)
+  })
+
+  test("reads the 1014 handle and the reply's conversation id", () => {
+    const ids = Buffer.concat([
+      field(1, Buffer.from("c_abc")),
+      field(2, Buffer.from("tok")),
+    ])
+    expect(decodeGeminiAppFrame(field(1014, field(1, ids)))).toEqual({
+      completed: false,
+      handle: { conversationId: "c_abc", bytes: ids },
+    })
+    const reply = Buffer.concat([
+      field(1, field(2, field(1, Buffer.from("x")))),
+      field(2, field(1, Buffer.from("c_abc"))),
+    ])
+    expect(decodeGeminiAppFrame(field(1003, field(1, reply)))).toMatchObject({
+      text: "x",
+      conversationId: "c_abc",
+    })
+  })
+
+  test("GetUsageInfo rows map to the 5-hour and weekly windows", () => {
+    const row = (title: string, used: number, seconds: number) =>
+      field(
+        2,
+        Buffer.concat([
+          field(1, Buffer.from([8, ...varint(seconds)])),
+          float(2, used),
+          field(3, Buffer.from(title)),
+        ]),
+      )
+    const rows = decodeGeminiAppUsage(
+      field(
+        3,
+        Buffer.concat([
+          Buffer.from([8, 1]),
+          row("Current usage", 0.75, 1_800_000_000),
+          row("Weekly limit", 0.125, 1_800_100_000),
+        ]),
+      ),
+    )
+    expect(geminiAppQuotaWindows(rows)).toEqual([
+      {
+        id: "five-hour",
+        used: 0.75,
+        unit: "percent",
+        resetsAtMs: 1_800_000_000_000,
+      },
+      {
+        id: "weekly",
+        used: 0.125,
+        unit: "percent",
+        resetsAtMs: 1_800_100_000_000,
+      },
+    ])
+  })
+})
+
+describe("gemini-app prefix reuse", () => {
+  const call = {
+    id: "call_1",
+    type: "function" as const,
+    function: { name: "read_file", arguments: '{"path":"a.txt","n":1}' },
+  }
+  const turn1: ChatCompletionsPayload = {
+    model: "gemini-neon",
+    tools,
+    messages: [
+      { role: "system", content: "Be terse." },
+      { role: "user", content: "Read a.txt" },
+    ],
+  }
+  const handle = { conversationId: "c_1", bytes: Buffer.from("h1") }
+
+  test("the next request finds the handle the reply was stored under", () => {
+    const first = planGeminiAppPrefix("conn", turn1)!
+    expect(first.key).toBeUndefined() // nothing to continue yet
+    putGeminiAppHead(
+      first.nextKey({
+        content: "",
+        calls: [
+          {
+            id: "call_1",
+            name: "read_file",
+            arguments: '{"path":"a.txt","n":1}',
+          },
+        ],
+      }),
+      handle,
+    )
+    // The client echoes the call with its keys in another order.
+    const turn2: ChatCompletionsPayload = {
+      ...turn1,
+      messages: [
+        ...turn1.messages,
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              ...call,
+              function: {
+                ...call.function,
+                arguments: '{"n":1,"path":"a.txt"}',
+              },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "call_1", content: "hello" },
+      ],
+    }
+    const second = planGeminiAppPrefix("conn", turn2)!
+    expect(second.from).toBe(3)
+    expect(takeGeminiAppHead(second.key!)).toMatchObject(handle)
+    // Taken heads are gone: a retry of the same turn replays in full.
+    expect(takeGeminiAppHead(second.key!)).toBeUndefined()
+    const delta = buildGeminiAppDeltaPrompt(turn2, second.from)
+    expect(
+      delta.startsWith(
+        '[Caller tool result]\n{"tool_call_id":"call_1","name":"read_file"',
+      ),
+    ).toBe(true)
+    expect(delta).not.toContain("Be terse.")
+    expect(delta).toContain("[Tool Protocol Reminder]")
+  })
+
+  test("another connection, model or edited history misses", () => {
+    const first = planGeminiAppPrefix("conn", turn1)!
+    putGeminiAppHead(first.nextKey({ content: "Done.", calls: [] }), handle)
+    const next = (payload: ChatCompletionsPayload, connection = "conn") =>
+      planGeminiAppPrefix(connection, {
+        ...payload,
+        messages: [
+          ...payload.messages,
+          { role: "assistant", content: "Done." },
+          { role: "user", content: "Thanks" },
+        ],
+      })!.key!
+    expect(takeGeminiAppHead(next(turn1, "other"))).toBeUndefined()
+    expect(
+      takeGeminiAppHead(next({ ...turn1, model: "gemini-hydrogen" })),
+    ).toBeUndefined()
+    expect(
+      takeGeminiAppHead(
+        next({ ...turn1, messages: [{ role: "user", content: "Read b.txt" }] }),
+      ),
+    ).toBeUndefined()
+    expect(takeGeminiAppHead(next(turn1))).toMatchObject(handle)
+  })
+
+  test("a request ending in an assistant message cannot continue", () => {
+    const plan = planGeminiAppPrefix("conn", {
+      ...turn1,
+      messages: [...turn1.messages, { role: "assistant", content: "Sure" }],
+    })!
+    expect(plan.key).toBeUndefined()
+  })
+})
 
 describe("gemini-app prompt", () => {
   test("replays the conversation and links tool results to their call", () => {

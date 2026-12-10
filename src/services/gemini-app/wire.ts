@@ -50,12 +50,15 @@ function requestMetadata(instanceId: string): Buffer {
 
 /**
  * The whole request body for one turn. `mode` picks the model
- * (neon 3, carbon 8, hydrogen 1, flash-lite 6).
+ * (neon 3, carbon 8, hydrogen 1, flash-lite 6). `continuation` is the
+ * opaque handle a previous turn returned; with it the upstream conversation
+ * already holds the history and `text` only carries what came after it.
  */
 export function buildGeminiAppTurn(
   text: string,
   mode: number,
   instanceId: string = randomUUID(),
+  continuation?: Buffer,
 ): Buffer {
   const metadata = requestMetadata(instanceId)
   const generate = Buffer.concat([
@@ -71,6 +74,7 @@ export function buildGeminiAppTurn(
   ])
   const initial = Buffer.concat([
     bytes(1, metadata),
+    ...(continuation ? [bytes(6, continuation)] : []),
     bytes(1001, bytes(1, generate)),
     bytes(1004, Buffer.alloc(0)),
   ])
@@ -152,20 +156,47 @@ const message = (fields: Array<Field>, number: number) =>
 const scalar = (fields: Array<Field>, number: number) =>
   fields.find((f) => f.number === number && f.wire === 0)?.value
 
+export interface GeminiAppHandle {
+  conversationId: string
+  /** Opaque ContinuationIdentifiers, sent back as InitialRequest field 6. */
+  bytes: Buffer
+}
+
 export interface GeminiAppFrame {
   /** The reply so far (cumulative), when this frame carries one. */
   text?: string
   completed: boolean
   /** BardModeDowngradeReason; 2/3/6/8 mean the account's quota ran out. */
   downgradeReason?: number
+  /** The upstream conversation this reply belongs to. */
+  conversationId?: string
+  /** Extension 1014: the handle that continues this conversation. */
+  handle?: GeminiAppHandle
 }
 
-/** One response message, or undefined for frames without a generate response. */
+const MAX_HANDLE_BYTES = 4096
+
+function decodeHandle(field: Field): GeminiAppHandle | undefined {
+  const raw = message(parseFields(field.payload), 1)
+  if (!raw || !raw.payload.length || raw.payload.length > MAX_HANDLE_BYTES)
+    return undefined
+  const id = message(parseFields(raw.payload), 1)?.payload.toString("utf8")
+  if (!id || id.length > 256) return undefined
+  return { conversationId: id, bytes: Buffer.from(raw.payload) }
+}
+
+/** One response message, or undefined for frames that carry nothing we read. */
 export function decodeGeminiAppFrame(buf: Buffer): GeminiAppFrame | undefined {
-  const wrapper = message(parseFields(buf), 1003)
+  const outer = parseFields(buf)
+  const extension = message(outer, 1014)
+  const handle = extension && decodeHandle(extension)
+  const wrapper = message(outer, 1003)
   const client = wrapper && message(parseFields(wrapper.payload), 1)
-  if (!client) return undefined
+  if (!client) return handle ? { completed: false, handle } : undefined
   const fields = parseFields(client.payload)
+  const ids = message(fields, 2)
+  const conversationId =
+    ids && message(parseFields(ids.payload), 1)?.payload.toString("utf8")
   let text: string | undefined
   for (const model of fields.filter((f) => f.number === 1 && f.wire === 2)) {
     const display = message(parseFields(model.payload), 2)
@@ -179,7 +210,48 @@ export function decodeGeminiAppFrame(buf: Buffer): GeminiAppFrame | undefined {
     text,
     completed: scalar(fields, 9) === 1,
     downgradeReason: scalar(fields, 31),
+    ...(conversationId ? { conversationId } : {}),
+    ...(handle ? { handle } : {}),
   }
+}
+
+export interface GeminiAppUsageRow {
+  /** Google's own label for the window, such as "Weekly limit". */
+  title: string
+  /** Used share, 0..1. */
+  used?: number
+  /** When the window rolls over; not a promise that usage returns to 0. */
+  refreshesAtMs?: number
+}
+
+/**
+ * GetUsageInfo reply: repeated field-3 groups of field-2 rows, each with
+ * windowRefreshesAt (1, Timestamp), pctUsed (2, float fraction) and
+ * title (3). Field meanings follow gemini-app2api's verified decoder.
+ */
+export function decodeGeminiAppUsage(buf: Buffer): Array<GeminiAppUsageRow> {
+  const rows: Array<GeminiAppUsageRow> = []
+  for (const group of parseFields(buf)) {
+    if (group.number !== 3 || group.wire !== 2) continue
+    for (const row of parseFields(group.payload)) {
+      if (row.number !== 2 || row.wire !== 2) continue
+      const fields = parseFields(row.payload)
+      const pct = fields.find((f) => f.number === 2 && f.wire === 5)
+      const used = pct?.payload.readFloatLE(0)
+      const time = message(fields, 1)
+      const seconds = time && scalar(parseFields(time.payload), 1)
+      const title = message(fields, 3)?.payload.toString("utf8") ?? ""
+      if (!title && used === undefined) continue
+      rows.push({
+        title,
+        ...(used !== undefined && Number.isFinite(used) ?
+          { used: Math.min(Math.max(used, 0), 1) }
+        : {}),
+        ...(seconds ? { refreshesAtMs: seconds * 1000 } : {}),
+      })
+    }
+  }
+  return rows
 }
 
 /** Splits a byte stream into gRPC messages. */

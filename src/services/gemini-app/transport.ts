@@ -1,5 +1,6 @@
 /**
- * One Gemini App turn over HTTP/2 gRPC (`RobinService/ProcessQuery`).
+ * Gemini App calls over HTTP/2 gRPC (`RobinService/ProcessQuery` for a turn,
+ * `GetUsageInfo` for quota).
  *
  * Bun's fetch cannot speak gRPC, so this uses `node:http2`. A connection
  * proxy is honoured with an HTTP CONNECT tunnel, since the fetch `proxy`
@@ -17,12 +18,14 @@ import { HTTPError } from "~/lib/error"
 
 import {
   decodeGeminiAppFrame,
+  decodeGeminiAppUsage,
   GrpcFrameReader,
   type GeminiAppFrame,
+  type GeminiAppUsageRow,
 } from "./wire"
 
 const HOST = "robinfrontend-pa.googleapis.com"
-const PATH = "/assistant.mobile.robin.RobinService/ProcessQuery"
+const SERVICE = "/assistant.mobile.robin.RobinService"
 const USER_AGENT = "gemini-app2api/1.0"
 
 function upstreamError(status: number, message: string): HTTPError {
@@ -99,15 +102,21 @@ function statusError(
   )
 }
 
-type Item = { frame: GeminiAppFrame } | { end: true } | { error: unknown }
+type Item = { message: Buffer } | { end: true } | { error: unknown }
 
-export async function* openGeminiAppTurn(input: {
+interface CallInput {
   token: string
   body: Buffer
   proxyUrl?: string
   signal?: AbortSignal
   timeoutMs?: number
-}): AsyncGenerator<GeminiAppFrame> {
+}
+
+/** One unary or server-streaming call; yields each gRPC message. */
+async function* openGeminiAppCall(
+  method: string,
+  input: CallInput,
+): AsyncGenerator<Buffer> {
   const { signal } = input
   signal?.throwIfAborted()
   const socket =
@@ -121,7 +130,7 @@ export async function* openGeminiAppTurn(input: {
   let finished = false
   const push = (item: Item) => {
     if (finished) return
-    if (!("frame" in item)) finished = true
+    if (!("message" in item)) finished = true
     queue.push(item)
     wake?.()
     wake = undefined
@@ -162,7 +171,7 @@ export async function* openGeminiAppTurn(input: {
   )
   const request = client.request({
     ":method": "POST",
-    ":path": PATH,
+    ":path": `${SERVICE}/${method}`,
     authorization: `Bearer ${input.token}`,
     "content-type": "application/grpc",
     "grpc-timeout": `${input.timeoutMs ?? 600_000}m`,
@@ -179,10 +188,7 @@ export async function* openGeminiAppTurn(input: {
   request.on("trailers", readStatus)
   request.on("data", (chunk: Buffer) => {
     try {
-      for (const message of reader.push(chunk)) {
-        const frame = decodeGeminiAppFrame(message)
-        if (frame) push({ frame })
-      }
+      for (const message of reader.push(chunk)) push({ message })
     } catch (error) {
       push({ error: upstreamError(502, (error as Error).message) })
     }
@@ -203,7 +209,7 @@ export async function* openGeminiAppTurn(input: {
         await new Promise<void>((resolve) => (wake = resolve))
         continue
       }
-      if ("frame" in item) yield item.frame
+      if ("message" in item) yield item.message
       else if ("error" in item) throw item.error
       else return
     }
@@ -214,4 +220,45 @@ export async function* openGeminiAppTurn(input: {
     if (!request.closed) request.close(http2.constants.NGHTTP2_CANCEL)
     client.close()
   }
+}
+
+function unreadable(error: unknown): HTTPError {
+  return upstreamError(
+    502,
+    `Gemini App sent an unreadable reply: ${(error as Error).message}`,
+  )
+}
+
+export async function* openGeminiAppTurn(
+  input: CallInput,
+): AsyncGenerator<GeminiAppFrame> {
+  for await (const message of openGeminiAppCall("ProcessQuery", input)) {
+    let frame: GeminiAppFrame | undefined
+    try {
+      frame = decodeGeminiAppFrame(message)
+    } catch (error) {
+      throw unreadable(error)
+    }
+    if (frame) yield frame
+  }
+}
+
+/** The account's usage windows; the request is an empty message. */
+export async function fetchGeminiAppUsage(
+  input: Omit<CallInput, "body">,
+): Promise<Array<GeminiAppUsageRow>> {
+  const rows: Array<GeminiAppUsageRow> = []
+  const body = Buffer.alloc(5) // one empty gRPC message
+  for await (const message of openGeminiAppCall("GetUsageInfo", {
+    timeoutMs: 15_000,
+    ...input,
+    body,
+  })) {
+    try {
+      rows.push(...decodeGeminiAppUsage(message))
+    } catch (error) {
+      throw unreadable(error)
+    }
+  }
+  return rows
 }
