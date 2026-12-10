@@ -29,6 +29,10 @@ Provider 随应用编译、发布，通过 `services/providers/modules/<id>.ts` 
 - `services/providers/module.ts`：模块契约与注册前校验。
 - `services/providers/modules/`：各家的 adapter、runtime 工厂、登录策略、
   OAuth 凭证刷新、提前刷新时间、模型发现、fallback 目录与额度拉取。
+  上游有自己的限流要求时，模块声明 `admit(connection, signal)`：调度层每次
+  发请求前等它，不声明就用共享限流器的默认节奏。要拒绝就抛
+  `LocalConcurrencyLimitError` 或 `RateLimitQueueFullError`，调度层会换下一个
+  目标，不给这个账号加冷却。Croli 用它把每个账号限在每 2 秒一次。
 - `services/providers/account-creation/`、`callbacks/`：直连凭证建号与
   固定 loopback 回调服务器的各家实现。账号创建路由与回调服务器从模块的
   `accountCreation` / `callback` 字段分发；provider 准备凭证或登记 flow，

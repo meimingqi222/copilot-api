@@ -32,6 +32,7 @@ import {
   selectRouteTarget,
 } from "~/lib/route-target"
 import { executeWithFailover } from "~/services/dispatch/failover"
+import { initializeProviderRegistry } from "~/services/providers"
 
 import { setTestConnections } from "./helpers/set-connections"
 
@@ -55,11 +56,15 @@ afterEach(async () => {
   await fs.rm(tempAppDir, { recursive: true, force: true }).catch(() => {})
 })
 
-async function setupConnection(id: string, priority: number) {
+async function setupConnection(
+  id: string,
+  priority: number,
+  protocol: "openai-compatible" | "croli-native" = "openai-compatible",
+) {
   return createConnection({
     id,
     name: id,
-    protocol: "openai-compatible",
+    protocol,
     baseUrl: `https://${id}.example.com/v1`,
     priority,
     credentials: [{ id: `${id}-cred`, value: "sk-test", authMode: "bearer" }],
@@ -115,6 +120,36 @@ async function saturatePacingQueue(accountId: string) {
 }
 
 describe("executeWithFailover pacing gate", () => {
+  test("a provider's admit hook replaces the shared pacing", async () => {
+    initializeProviderRegistry()
+    await setupConnection("croli-conn", 0, "croli-native")
+    await setupConnection("plain-conn", 0)
+
+    for (const id of ["croli-conn", "plain-conn"]) {
+      const admission = buildAdmissionFor("model-x")
+      const connection = getProviderConnection(id)!
+      await executeWithFailover({
+        payload: { model: "model-x" },
+        admission: {
+          ...admission,
+          target: { ...admission.target, connectionId: id },
+          connection,
+          credential: connection.credentials[0]!,
+        },
+        routeKind: "chat",
+        execute: () => Promise.resolve("ok"),
+      })
+    }
+
+    // Croli's hook paces at 2s; connections without one keep the 50ms default.
+    expect(
+      getAccountRateLimitSnapshot("croli-conn").theoreticalArrivalDelayMs,
+    ).toBeGreaterThan(1500)
+    expect(
+      getAccountRateLimitSnapshot("plain-conn").theoreticalArrivalDelayMs,
+    ).toBeLessThan(200)
+  })
+
   test("successful execute passes the pacing gate and resets 429 pressure", async () => {
     await setupConnection("conn", 0)
     const admission = buildAdmissionFor("model-x")

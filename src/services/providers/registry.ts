@@ -28,6 +28,13 @@ export function getProviderRuntime(provider: ProviderId): ProviderRuntime {
   return runtime
 }
 
+/** The registered runtime, or undefined for protocol-only connections. */
+export function findProviderRuntime(
+  provider: string,
+): ProviderRuntime | undefined {
+  return providerRegistry.get(provider as ProviderId)
+}
+
 export function listProviderDescriptors(): Array<ProviderDescriptor> {
   return Array.from(providerRegistry.values()).map(
     (runtime) => runtime.descriptor,

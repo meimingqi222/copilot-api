@@ -746,6 +746,14 @@ const i18n = {
       "accounts.provider.dimagent.name": "DimAgent",
       "accounts.provider.dimagent.deviceHint":
         "点击「授权」后会打开 DimAgent 的登录页；完成登录后访问令牌会自动回传，无需手工粘贴。",
+      "accounts.provider.croli.name": "Croli",
+      "accounts.provider.croli.deviceHint":
+        "点击「授权」后会打开 Croli 的登录页；登录并点 Allow 后，把浏览器地址栏里的回调地址粘贴回来。登录时会为这个账号注册一台设备（每个账号最多 3 台），同一账号重新登录会复用这台设备。",
+      "accounts.oauth.croliCallbackLabel": "Croli 回调地址",
+      "accounts.oauth.croliCallbackPlaceholder":
+        "http://127.0.0.1:15177/callback?code=...&state=...",
+      "accounts.oauth.croliCallbackHint":
+        "请粘贴完整回调地址，单独复制授权码会丢失 state。",
       "accounts.provider.gemini.name": "Gemini CLI",
       "accounts.provider.gemini.deviceHint":
         "点击「授权」后会打开 Google 登录页（Gemini CLI 的 client）；仅 Code Assist Standard/Enterprise 账号可用。",
@@ -3055,6 +3063,14 @@ const i18n = {
       "accounts.provider.dimagent.name": "DimAgent",
       "accounts.provider.dimagent.deviceHint":
         "Clicking Authorize opens DimAgent's sign-in page; once signed in, the access token is delivered back automatically — no token paste is needed.",
+      "accounts.provider.croli.name": "Croli",
+      "accounts.provider.croli.deviceHint":
+        "Clicking Authorize opens Croli's sign-in page; sign in, click Allow, then paste the callback URL from the address bar. Signing in registers a device for the account (at most 3 per account); signing the same account in again reuses it.",
+      "accounts.oauth.croliCallbackLabel": "Croli callback URL",
+      "accounts.oauth.croliCallbackPlaceholder":
+        "http://127.0.0.1:15177/callback?code=...&state=...",
+      "accounts.oauth.croliCallbackHint":
+        "Paste the full callback URL; the authorization code alone does not carry the state.",
       "accounts.provider.gemini.name": "Gemini CLI",
       "accounts.provider.gemini.deviceHint":
         "Clicking Authorize opens Google sign-in (Gemini CLI's client); only Code Assist Standard/Enterprise accounts are served.",

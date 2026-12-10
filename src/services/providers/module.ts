@@ -39,6 +39,13 @@ export interface ProviderModule {
    */
   scheduleStartupRefresh?(): void | Promise<void>
   callback?: OAuthCallbackConfig
+  /**
+   * Gate before every upstream attempt, replacing the shared limiter's
+   * defaults. Wait as long as the upstream needs; to refuse, throw a
+   * `LocalConcurrencyLimitError` or `RateLimitQueueFullError` so dispatch
+   * rotates to another target without cooling this one.
+   */
+  admit?(connection: ProviderConnection, signal?: AbortSignal): Promise<void>
   fallbackModels?(): Array<ModelMapping>
   discoverModels?(
     connection: ProviderConnection,

@@ -26,6 +26,7 @@ import {
   runWithPerformanceContext,
 } from "~/lib/upstream-performance"
 import { connectionProvider } from "~/lib/provider-connections"
+import { findProviderRuntime } from "~/services/providers/registry"
 import {
   checkRateLimit,
   getRemainingCooldownSeconds,
@@ -290,7 +291,12 @@ export async function executeWithFailover<
         applyCurrentGroupOverrides(payload, current, routeKind, c)
         const rateLimitStarted = performance.now()
         try {
-          await checkRateLimit(current.connection.id, signal)
+          const admit = findProviderRuntime(
+            connectionProvider(current.connection),
+          )?.admit
+          await (admit ?
+            admit(current.connection, signal)
+          : checkRateLimit(current.connection.id, signal))
         } finally {
           addPerformanceTiming(
             c,

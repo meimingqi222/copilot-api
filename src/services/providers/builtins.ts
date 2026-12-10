@@ -21,6 +21,7 @@ import { getFactoryModule } from "~/services/providers/modules/factory"
 import { getZcodeModule } from "~/services/providers/modules/zcode"
 import { getCommandCodeModule } from "~/services/providers/modules/commandcode-plan"
 import { getZedModule } from "~/services/providers/modules/zed"
+import { getCroliModule } from "~/services/providers/modules/croli"
 import { getDimagentModule } from "~/services/providers/modules/dimagent"
 import { getGeminiModule } from "~/services/providers/modules/gemini"
 import {
@@ -75,6 +76,7 @@ const modules: Record<ProviderId, () => ProviderModule> = {
   "wps-lingxi": getWpsLingxiModule,
   stepfun: getStepfunModule,
   "aws-quick": getAwsQuickModule,
+  croli: getCroliModule,
 }
 
 export function listBuiltinProviderModules(): Array<ProviderModule> {

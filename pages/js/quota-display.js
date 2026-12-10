@@ -14,8 +14,8 @@ const QuotaDisplay = {
   CYCLE_USAGE_PROVIDERS: new Set(["codex", "claude", "antigravity", "kimi"]),
   /**
    * Providers that report the typed allowance windows and have no bespoke
-   * details renderer. Keep this in step with `buildRows`' cases: a provider
-   * that gains a dedicated renderer should leave this set.
+   * details renderer; `buildRows` uses it for any provider without its own
+   * case. A provider that gains a dedicated renderer should leave this set.
    */
   ALLOWANCE_PROVIDERS: new Set([
     "raccoon",
@@ -26,6 +26,7 @@ const QuotaDisplay = {
     "inkstone",
     "wps-lingxi",
     "stepfun",
+    "croli",
   ]),
 
   displayPercent(remaining, mode = "remaining") {
@@ -436,18 +437,6 @@ const QuotaDisplay = {
 
     let rows
     switch (provider) {
-      case "raccoon":
-      case "codearts":
-      case "meoo":
-      case "astudio":
-      case "dumate":
-      case "inkstone":
-      case "wps-lingxi":
-      case "stepfun": {
-        rows = this.buildAllowanceRows(info, t)
-
-        break
-      }
       case "claude": {
         rows = this.buildClaudeRows(info.details, t)
 
@@ -520,7 +509,10 @@ const QuotaDisplay = {
         break
       }
       default: {
-        rows = this.buildCopilotRows(info, t)
+        rows =
+          this.isAllowanceProvider(provider) ?
+            this.buildAllowanceRows(info, t)
+          : this.buildCopilotRows(info, t)
       }
     }
 

@@ -90,5 +90,7 @@ export interface ProviderRuntime {
     options?: ProviderQuotaRefreshOptions,
   ): Promise<ProviderQuotaSnapshot | undefined>
   refreshAuth?(connection: ProviderConnection): Promise<void>
+  /** See `ProviderModule.admit`. */
+  admit?(connection: ProviderConnection, signal?: AbortSignal): Promise<void>
   getFallbackModels?(connection: ProviderConnection): Array<ModelMapping>
 }

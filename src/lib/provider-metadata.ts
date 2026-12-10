@@ -12,6 +12,7 @@ import { providerMetadata as codebuffMetadata } from "~/lib/provider-descriptors
 import { providerMetadata as codexMetadata } from "~/lib/provider-descriptors/codex"
 import { providerMetadata as commandCodePlanMetadata } from "~/lib/provider-descriptors/commandcode-plan"
 import { providerMetadata as copilotMetadata } from "~/lib/provider-descriptors/copilot"
+import { providerMetadata as croliMetadata } from "~/lib/provider-descriptors/croli"
 import { providerMetadata as dimagentMetadata } from "~/lib/provider-descriptors/dimagent"
 import { providerMetadata as doubaoWorkMetadata } from "~/lib/provider-descriptors/doubao-work"
 import { providerMetadata as dumateMetadata } from "~/lib/provider-descriptors/dumate"
@@ -72,6 +73,7 @@ export const PROVIDER_METADATA_ENTRIES = [
   wpsLingxiMetadata,
   stepfunMetadata,
   awsQuickMetadata,
+  croliMetadata,
 ] as const
 
 export const PROVIDER_METADATA = createProviderMetadataCatalog(

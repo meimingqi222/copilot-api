@@ -17,6 +17,7 @@ export function initializeProviderRegistry(): void {
     }
     runtime.adapter = module.adapter
     runtime.quota = module.quota ?? runtime.quota
+    runtime.admit = module.admit
     return runtime
   })
   for (const runtime of runtimes) registerProvider(runtime)
