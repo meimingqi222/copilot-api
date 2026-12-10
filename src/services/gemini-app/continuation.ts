@@ -18,7 +18,12 @@ import { createHash } from "node:crypto"
 
 import type { ChatCompletionsPayload } from "~/services/protocols/chat/types"
 
-import { geminiAppTools, messageText, type GeminiAppToolCall } from "./prompt"
+import {
+  geminiAppTools,
+  messageText,
+  type GeminiAppImage,
+  type GeminiAppToolCall,
+} from "./prompt"
 import type { GeminiAppHandle } from "./wire"
 
 const MAX_HEADS = 256
@@ -65,9 +70,12 @@ type Message = ChatCompletionsPayload["messages"][number]
 
 /** What of a message the upstream conversation depends on. */
 function normalize(message: Message): unknown {
-  const content = messageText(message)
+  const images: Array<GeminiAppImage> = []
+  const content = messageText(message, { first: 0, images })
+  // The placeholder only names an image; its bytes decide what was seen.
+  const seen = images.length ? { images: images.map((i) => i.digest) } : {}
   if (message.role === "tool") {
-    return { role: "tool", id: message.tool_call_id ?? "", content }
+    return { role: "tool", id: message.tool_call_id ?? "", content, ...seen }
   }
   if (message.role === "assistant") {
     const calls = (message.tool_calls ?? []).map((call) => ({
@@ -81,10 +89,10 @@ function normalize(message: Message): unknown {
     // after a parallel tool call.
     const text = content.trim()
     return calls.length ?
-        { role: "assistant", content: text, calls }
-      : { role: "assistant", content: text }
+        { role: "assistant", content: text, calls, ...seen }
+      : { role: "assistant", content: text, ...seen }
   }
-  return { role: message.role, content }
+  return { role: message.role, content, ...seen }
 }
 
 export interface GeminiAppReply {
@@ -103,14 +111,17 @@ interface GeminiAppPrefixPlan {
 
 /**
  * Undefined when this request can neither continue nor seed a conversation.
- * Requests whose output is validated as JSON stay on full replay, as in
- * gemini-app2api.
+ * Requests whose output is validated as JSON, or that prefill the reply, stay
+ * on full replay, as in gemini-app2api.
  */
 export function planGeminiAppPrefix(
   connectionId: string,
   payload: ChatCompletionsPayload,
 ): GeminiAppPrefixPlan | undefined {
   if (!geminiAppPrefixReuseEnabled() || payload.response_format) return
+  // A prefilled reply reaches the client merged with ours, so the history the
+  // next request sends would never match the key stored for it.
+  if (payload.messages.at(-1)?.role === "assistant") return
   const policy = JSON.stringify({
     model: payload.model,
     tools: geminiAppTools(payload),

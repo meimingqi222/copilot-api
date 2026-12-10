@@ -48,21 +48,41 @@ function requestMetadata(instanceId: string): Buffer {
   ])
 }
 
+/** An uploaded image, named as the prompt text refers to it. */
+export interface GeminiAppAttachment {
+  blobId: string
+  mimeType: string
+  name: string
+}
+
+/** Query.attachments (3): blob (1: id, type 1, MIME, source 1) and name (2). */
+function attachment(file: GeminiAppAttachment): Buffer {
+  const blob = Buffer.concat([
+    str(1, file.blobId),
+    num(2, 1),
+    str(3, file.mimeType),
+    num(4, 1),
+  ])
+  return bytes(3, Buffer.concat([bytes(1, blob), str(2, file.name)]))
+}
+
 /**
  * The whole request body for one turn. `mode` picks the model
  * (neon 3, carbon 8, hydrogen 1, flash-lite 6). `continuation` is the
  * opaque handle a previous turn returned; with it the upstream conversation
  * already holds the history and `text` only carries what came after it.
+ * `attachments` are the images this turn adds.
  */
 export function buildGeminiAppTurn(
   text: string,
   mode: number,
   instanceId: string = randomUUID(),
   continuation?: Buffer,
+  attachments: Array<GeminiAppAttachment> = [],
 ): Buffer {
   const metadata = requestMetadata(instanceId)
   const generate = Buffer.concat([
-    bytes(1, str(1, text)),
+    bytes(1, Buffer.concat([str(1, text), ...attachments.map(attachment)])),
     num(5, 1),
     bytes(13, metadata),
     num(15, 1), // App built-in tools off

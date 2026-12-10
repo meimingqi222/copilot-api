@@ -26,7 +26,7 @@ import {
 
 const HOST = "robinfrontend-pa.googleapis.com"
 const SERVICE = "/assistant.mobile.robin.RobinService"
-const USER_AGENT = "gemini-app2api/1.0"
+export const GEMINI_APP_USER_AGENT = "gemini-app2api/1.0"
 
 function upstreamError(status: number, message: string): HTTPError {
   const body = JSON.stringify({ error: { message, type: "upstream_error" } })
@@ -176,7 +176,7 @@ async function* openGeminiAppCall(
     "content-type": "application/grpc",
     "grpc-timeout": `${input.timeoutMs ?? 600_000}m`,
     te: "trailers",
-    "user-agent": USER_AGENT,
+    "user-agent": GEMINI_APP_USER_AGENT,
   })
   const timer = setTimeout(
     () => push({ error: upstreamError(504, "Gemini App reply timed out") }),

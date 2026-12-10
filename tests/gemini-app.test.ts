@@ -19,17 +19,34 @@ import {
   GeminiAppToolSplitter,
 } from "~/services/gemini-app/prompt"
 import type { OAuthPendingFlow } from "~/services/oauth/flows"
+import {
+  clearGeminiAppBlobs,
+  uploadGeminiAppImages,
+} from "~/services/gemini-app/upload"
 import { getOAuthStrategy } from "~/services/oauth/provider-strategies"
 import type { ChatCompletionsPayload } from "~/services/protocols/chat/types"
 import {
+  continuedGeminiAppFrames,
   geminiAppChatEvents,
   geminiAppDeltas,
 } from "~/services/protocols/gemini-app-native"
+import type { GeminiAppFrame } from "~/services/gemini-app/wire"
 
 const originalFetch = globalThis.fetch
 afterEach(() => {
   globalThis.fetch = originalFetch
   clearGeminiAppHeads()
+  clearGeminiAppBlobs()
+})
+
+const png = (bytes: string) =>
+  `data:image/png;base64,${Buffer.from(bytes).toString("base64")}`
+const withImage = (text: string, url: string) => ({
+  role: "user" as const,
+  content: [
+    { type: "text" as const, text },
+    { type: "image_url" as const, image_url: { url } },
+  ],
 })
 
 const field = (n: number, b: Buffer) =>
@@ -116,6 +133,20 @@ describe("gemini-app continuation wire", () => {
     // The handle adds exactly its own field to the first frame.
     expect(continued.length - plain.length).toBe(field(6, handle).length)
     expect(continued.includes(field(6, handle))).toBe(true)
+  })
+
+  test("images ride in the query as gemini-app2api attaches them", () => {
+    // gemini-app2api v1.14.1 buildClientGenerate's query (field 1) for "Look"
+    // with blobs blob-a (PNG) and blob-b (JPEG).
+    const expected = Buffer.from(
+      "ClcKBExvb2saJgoXCgZibG9iLWEQARoJaW1hZ2UvcG5nIAESC2ltYWdlLTEucG5nGicKGAoGYmxvYi1iEAEaCmltYWdlL2pwZWcgARILaW1hZ2UtMi5qcGc=",
+      "base64",
+    )
+    const turn = buildGeminiAppTurn("Look", 3, "id", undefined, [
+      { blobId: "blob-a", mimeType: "image/png", name: "image-1.png" },
+      { blobId: "blob-b", mimeType: "image/jpeg", name: "image-2.jpg" },
+    ])
+    expect(turn.includes(expected)).toBe(true)
   })
 
   test("reads the 1014 handle and the reply's conversation id", () => {
@@ -301,12 +332,47 @@ describe("gemini-app prefix reuse", () => {
     expect(takeGeminiAppHead(next.key!)).toMatchObject(handle)
   })
 
-  test("a request ending in an assistant message cannot continue", () => {
-    const plan = planGeminiAppPrefix("conn", {
-      ...turn1,
-      messages: [...turn1.messages, { role: "assistant", content: "Sure" }],
-    })!
-    expect(plan.key).toBeUndefined()
+  test("images continue the conversation; only new ones are sent, a swapped one misses", () => {
+    const turn: ChatCompletionsPayload = {
+      model: "gemini-neon",
+      messages: [withImage("What is this?", png("cat"))],
+    }
+    putGeminiAppHead(
+      planGeminiAppPrefix("conn", turn)!.nextKey({
+        content: "A cat.",
+        calls: [],
+      }),
+      handle,
+    )
+    const next = (first: string): ChatCompletionsPayload => ({
+      ...turn,
+      messages: [
+        withImage("What is this?", png(first)),
+        { role: "assistant", content: "A cat." },
+        withImage("And this?", png("dog")),
+      ],
+    })
+    // Same text, different picture: must not continue the cat conversation.
+    expect(
+      takeGeminiAppHead(planGeminiAppPrefix("conn", next("cow"))!.key!),
+    ).toBeUndefined()
+    const plan = planGeminiAppPrefix("conn", next("cat"))!
+    expect(takeGeminiAppHead(plan.key!)).toMatchObject(handle)
+    const images: Parameters<typeof buildGeminiAppDeltaPrompt>[2] = []
+    const delta = buildGeminiAppDeltaPrompt(next("cat"), plan.from, images)
+    expect(delta).toContain("[Attached user image 2: image-2.png]")
+    expect(images.map((i) => [i.name, i.data.toString()])).toEqual([
+      ["image-2.png", "dog"],
+    ])
+  })
+
+  test("a request ending in an assistant message neither continues nor seeds", () => {
+    expect(
+      planGeminiAppPrefix("conn", {
+        ...turn1,
+        messages: [...turn1.messages, { role: "assistant", content: "Sure" }],
+      }),
+    ).toBeUndefined()
   })
 })
 
@@ -342,18 +408,114 @@ describe("gemini-app prompt", () => {
     )
   })
 
-  test("refuses images so dispatch can pick another target", () => {
+  test("names each image where it appeared and refuses formats it cannot take", () => {
+    const images: Parameters<typeof buildGeminiAppPrompt>[1] = []
+    const prompt = buildGeminiAppPrompt(
+      {
+        model: "gemini-neon",
+        messages: [
+          withImage("What is this?", png("one")),
+          { role: "assistant", content: "A cat." },
+          withImage("And this?", "data:image/jpg;base64,dHdv"),
+        ],
+      },
+      images,
+    )
+    expect(prompt).toContain(
+      "What is this?\n[Attached user image 1: image-1.png]",
+    )
+    expect(prompt).toContain("And this?\n[Attached user image 2: image-2.jpg]")
+    expect(images.map((i) => [i.name, i.mimeType, i.data.toString()])).toEqual([
+      ["image-1.png", "image/png", "one"],
+      ["image-2.jpg", "image/jpeg", "two"],
+    ])
     expect(() =>
       buildGeminiAppPrompt({
         model: "gemini-neon",
-        messages: [
-          {
-            role: "user",
-            content: [{ type: "image_url", image_url: { url: "data:," } }],
-          },
-        ],
+        messages: [withImage("gif", "data:image/gif;base64,R0lG")],
       }),
     ).toThrow(LocalPayloadUnsupportedError)
+    // A JPEG labelled PNG is uploaded as the JPEG it is.
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10]).toString(
+      "base64",
+    )
+    const labelled: Parameters<typeof buildGeminiAppPrompt>[1] = []
+    buildGeminiAppPrompt(
+      {
+        model: "gemini-neon",
+        messages: [withImage("x", `data:image/png;base64,${jpeg}`)],
+      },
+      labelled,
+    )
+    expect([labelled[0]!.mimeType, labelled[0]!.name]).toEqual([
+      "image/jpeg",
+      "image-1.jpg",
+    ])
+  })
+})
+
+describe("gemini-app image upload", () => {
+  test("uploads through the resumable protocol once per image and account", async () => {
+    const calls: Array<{ url: string; method: string; body: string }> = []
+    const fetch = (async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      calls.push({
+        url,
+        method: init?.method ?? "GET",
+        body: init?.body ? Buffer.from(init.body as Buffer).toString() : "",
+      })
+      if (init?.method === "POST") {
+        return new Response(null, {
+          headers: {
+            "x-goog-upload-status": "active",
+            "x-goog-upload-url":
+              "https://push.clients6.google.com/upload/?upload_id=u1",
+          },
+        })
+      }
+      return new Response(`blob-${calls.length}`, {
+        headers: { "x-goog-upload-status": "final" },
+      })
+    }) as typeof globalThis.fetch
+    const image = {
+      name: "image-3.png",
+      mimeType: "image/png",
+      data: Buffer.from("px"),
+      digest: "d1",
+    }
+    const options = { connectionId: "conn", token: "t", fetch }
+    expect(await uploadGeminiAppImages([image], options)).toEqual([
+      { blobId: "blob-2", mimeType: "image/png", name: "image-3.png" },
+    ])
+    expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      ["POST", "https://push.clients6.google.com/upload/", ""],
+      ["PUT", "https://push.clients6.google.com/upload/?upload_id=u1", "px"],
+    ])
+    // Resent with the next turn: the blob id is reused, nothing is uploaded.
+    await uploadGeminiAppImages([{ ...image, name: "image-1.png" }], options)
+    expect(calls).toHaveLength(2)
+    // Another account cannot use that blob.
+    await uploadGeminiAppImages([image], { ...options, connectionId: "other" })
+    expect(calls).toHaveLength(4)
+  })
+
+  test("an upload URL off Google's host is refused before the image is sent", async () => {
+    const fetch = (async () =>
+      new Response(null, {
+        headers: {
+          "x-goog-upload-status": "active",
+          "x-goog-upload-url": "https://evil.example/upload/",
+        },
+      })) as unknown as typeof globalThis.fetch
+    const image = {
+      name: "image-1.png",
+      mimeType: "image/png",
+      data: Buffer.from("px"),
+      digest: "d",
+    }
+    await expect(
+      uploadGeminiAppImages([image], { connectionId: "c", token: "t", fetch }),
+    ).rejects.toBeInstanceOf(HTTPError)
   })
 })
 
@@ -398,6 +560,54 @@ describe("gemini-app tool splitter", () => {
     expect(() =>
       splitter.feed('```tool_call\n{"name":"rm","arguments":{}}\n```\n'),
     ).toThrow(HTTPError)
+  })
+})
+
+describe("gemini-app continued turn", () => {
+  const run = async (delta: Array<GeminiAppFrame>) => {
+    let fellBack = false
+    const frames = await collect(
+      continuedGeminiAppFrames({
+        open: (body) =>
+          (async function* () {
+            yield* from(
+              (await body()).toString() === "delta" ?
+                delta
+              : [{ text: "full", completed: true }],
+            )
+          })(),
+        delta: async () => Buffer.from("delta"),
+        full: async () => Buffer.from("full"),
+        conversationId: "c_1",
+        onFallback: () => {
+          fellBack = true
+        },
+      }),
+    )
+    return { fellBack, texts: frames.map((f) => f.text).filter(Boolean) }
+  }
+  const confirmed: GeminiAppFrame = {
+    completed: false,
+    handle: { conversationId: "c_1", bytes: Buffer.from("h") },
+  }
+
+  test("a reply that follows the conversation's confirmation is kept", async () => {
+    expect(await run([confirmed, { text: "Hi", completed: true }])).toEqual({
+      fellBack: false,
+      texts: ["Hi"],
+    })
+  })
+
+  test("a reply the App never tied to the conversation replays the history", async () => {
+    // Without the confirmation the reply may lack every earlier turn.
+    expect(await run([{ text: "Hi", completed: true }])).toEqual({
+      fellBack: true,
+      texts: ["full"],
+    })
+    expect(await run([{ completed: true }])).toEqual({
+      fellBack: true,
+      texts: ["full"],
+    })
   })
 })
 

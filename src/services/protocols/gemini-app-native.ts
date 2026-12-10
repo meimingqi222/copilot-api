@@ -25,6 +25,7 @@ import {
 } from "~/services/gemini-app/continuation"
 import {
   buildGeminiAppTurn,
+  type GeminiAppAttachment,
   type GeminiAppFrame,
   type GeminiAppHandle,
 } from "~/services/gemini-app/wire"
@@ -34,8 +35,10 @@ import {
   geminiAppTools,
   GeminiAppToolSplitter,
   type GeminiAppFragment,
+  type GeminiAppImage,
 } from "~/services/gemini-app/prompt"
 import { openGeminiAppTurn } from "~/services/gemini-app/transport"
+import { uploadGeminiAppImages } from "~/services/gemini-app/upload"
 import { ensureOAuthConnectionAccessToken } from "~/services/oauth/ensure-access-token"
 import type {
   ChatCompletionsPayload,
@@ -43,6 +46,8 @@ import type {
 } from "~/services/protocols/chat/types"
 
 import { createOnceAdapter } from "./once-adapter"
+import { inlineCompatImageReferences } from "./openai-compat-payload"
+import { connectionFetch } from "./shared"
 import { aggregateSseToResponse } from "./sse-aggregate"
 
 /** Native ModeCategory per model. */
@@ -185,6 +190,20 @@ export async function* geminiAppChatEvents(
   yield { data: "[DONE]" }
 }
 
+async function accessToken(
+  connection: ProviderConnection,
+  credential: ApiCredential,
+): Promise<string> {
+  const token = await ensureOAuthConnectionAccessToken(connection, credential)
+  if (!token) {
+    throw new HTTPError(
+      "Gemini App access token is missing",
+      new Response(null, { status: 401 }),
+    )
+  }
+  return token
+}
+
 /** Frames for one turn; a 401 before any frame refreshes the token once. */
 async function* turnFrames(
   connection: ProviderConnection,
@@ -193,13 +212,7 @@ async function* turnFrames(
   signal?: AbortSignal,
 ): AsyncGenerator<GeminiAppFrame> {
   const proxyUrl = getConnectionProxyUrl(connection)
-  const token = await ensureOAuthConnectionAccessToken(connection, credential)
-  if (!token) {
-    throw new HTTPError(
-      "Gemini App access token is missing",
-      new Response(null, { status: 401 }),
-    )
-  }
+  const token = await accessToken(connection, credential)
   const first = openGeminiAppTurn({ token, body, proxyUrl, signal })
   let head: IteratorResult<GeminiAppFrame>
   try {
@@ -236,35 +249,44 @@ function final(error: unknown, signal?: AbortSignal): boolean {
  * refused or belongs to another conversation before any reply text arrives.
  * Frames are held until then, so a refused attempt leaves no handle behind.
  */
-async function* continuedFrames(input: {
-  open: (body: Buffer) => AsyncGenerator<GeminiAppFrame>
-  delta: Buffer
-  full: Buffer
+export async function* continuedGeminiAppFrames(input: {
+  open: (body: () => Promise<Buffer>) => AsyncGenerator<GeminiAppFrame>
+  delta: () => Promise<Buffer>
+  full: () => Promise<Buffer>
   conversationId: string
   onFallback: () => void
   signal?: AbortSignal
 }): AsyncGenerator<GeminiAppFrame> {
   const held: Array<GeminiAppFrame> = []
   let started = false
+  // The App names the continued conversation (1014) before any reply text;
+  // a reply without it may come from a conversation that lost the history.
+  let verified = false
+  const refuse = (message: string) =>
+    new HTTPError(message, new Response(message, { status: 502 }), message)
   try {
     for await (const frame of input.open(input.delta)) {
       const id = frame.handle?.conversationId ?? frame.conversationId
       if (id && id !== input.conversationId) {
-        const message = "Gemini App continued a different conversation"
-        throw new HTTPError(
-          message,
-          new Response(message, { status: 502 }),
-          message,
-        )
+        throw refuse("Gemini App continued a different conversation")
       }
+      if (id) verified = true
       if (started) yield frame
-      else if (frame.text) {
+      else if (frame.text || frame.completed) {
+        if (!verified) {
+          throw refuse("Gemini App did not confirm the continued conversation")
+        }
         started = true
         yield* held
         yield frame
       } else held.push(frame)
     }
-    if (!started) yield* held
+    if (!started) {
+      if (!verified) {
+        throw refuse("Gemini App did not confirm the continued conversation")
+      }
+      yield* held
+    }
   } catch (error) {
     if (started || final(error, input.signal)) throw error
     input.onFallback()
@@ -294,13 +316,58 @@ export const geminiAppNativeAdapter = createOnceAdapter({
         new Response(null, { status: 400 }),
       )
     }
-    const prompt = buildGeminiAppPrompt(payload)
-    const full = buildGeminiAppTurn(prompt, mode)
-    const open = (body: Buffer) =>
-      turnFrames(connection, credential, body, signal)
+    // Image links become data URLs the way CodeBuddy's are: fetched through
+    // the connection's proxy, with private hosts refused.
+    await inlineCompatImageReferences(payload.messages, {
+      fetch: connectionFetch(connection),
+    })
+    const images: Array<GeminiAppImage> = []
+    const prompt = buildGeminiAppPrompt(payload, images)
+    const attach = async (
+      list: Array<GeminiAppImage>,
+    ): Promise<Array<GeminiAppAttachment>> => {
+      if (!list.length) return []
+      const upload = (token: string) =>
+        uploadGeminiAppImages(list, {
+          connectionId: connection.id,
+          token,
+          fetch: connectionFetch(connection),
+          signal,
+        })
+      const token = await accessToken(connection, credential)
+      try {
+        return await upload(token)
+      } catch (error) {
+        // Same as a turn: one refresh when the upload refuses the token.
+        if (!(error instanceof HTTPError) || error.response.status !== 401)
+          throw error
+        const renewed = await ensureOAuthConnectionAccessToken(
+          connection,
+          credential,
+          { forceRefresh: true, failedAccessToken: token },
+        )
+        if (!renewed || renewed === token) throw error
+        return upload(renewed)
+      }
+    }
+    const full = async () =>
+      buildGeminiAppTurn(
+        prompt,
+        mode,
+        undefined,
+        undefined,
+        await attach(images),
+      )
+    async function* open(body: () => Promise<Buffer>) {
+      yield* turnFrames(connection, credential, await body(), signal)
+    }
     const plan = planGeminiAppPrefix(connection.id, payload)
     const head = plan?.key ? takeGeminiAppHead(plan.key) : undefined
-    const delta = head && plan && buildGeminiAppDeltaPrompt(payload, plan.from)
+    // A continued conversation already holds the earlier images: only the
+    // ones after its last reply are uploaded and attached.
+    const deltaImages: Array<GeminiAppImage> = []
+    const delta =
+      head && plan && buildGeminiAppDeltaPrompt(payload, plan.from, deltaImages)
     let continued = Boolean(head && delta)
     let status =
       !plan ? "bypass"
@@ -309,9 +376,16 @@ export const geminiAppNativeAdapter = createOnceAdapter({
     const seen: { handle?: GeminiAppHandle; conversationId?: string } = {}
     const frames =
       head && delta ?
-        continuedFrames({
+        continuedGeminiAppFrames({
           open,
-          delta: buildGeminiAppTurn(delta, mode, undefined, head.bytes),
+          delta: async () =>
+            buildGeminiAppTurn(
+              delta,
+              mode,
+              undefined,
+              head.bytes,
+              await attach(deltaImages),
+            ),
           full,
           conversationId: head.conversationId,
           signal,

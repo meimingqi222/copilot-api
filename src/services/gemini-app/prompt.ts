@@ -10,7 +10,7 @@
  * its own internal tool channel.
  */
 
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 import { HTTPError, LocalPayloadUnsupportedError } from "~/lib/error"
 import { asRecord } from "~/lib/json-shape"
@@ -18,21 +18,99 @@ import type {
   ChatCompletionsPayload,
   Message,
 } from "~/services/protocols/chat/types"
+import { detectCompatImageMimeType } from "~/services/protocols/openai-compat-payload"
 
 const PROMPT_MAX_BYTES = 4 * 1024 * 1024
 
 type Tools = NonNullable<ChatCompletionsPayload["tools"]>
 
-export function messageText(message: Message): string {
+const IMAGE_EXTENSIONS: Readonly<Record<string, string>> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+}
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+/** An image part's bytes, named after its place in the conversation. */
+export interface GeminiAppImage {
+  name: string
+  mimeType: string
+  data: Buffer
+  digest: string
+}
+
+/**
+ * Collects the images a prompt refers to. Numbering is conversation-wide, so
+ * a continued turn starts after the images the conversation already holds.
+ */
+interface ImageSink {
+  first: number
+  images: Array<GeminiAppImage>
+}
+
+type ImagePart = Extract<
+  Exclude<Message["content"], string | null>[number],
+  { type: "image_url" }
+>
+
+/** Parts are decoded once per request, however many times they are read. */
+const decoded = new WeakMap<ImagePart, Omit<GeminiAppImage, "name">>()
+
+function decodeImage(part: ImagePart): Omit<GeminiAppImage, "name"> {
+  const known = decoded.get(part)
+  if (known) return known
+  const url = part.image_url.url
+  const marker = url.indexOf(";base64,")
+  if (!url.startsWith("data:") || marker < 0) {
+    throw new LocalPayloadUnsupportedError(
+      "Gemini App could not read an image that is not a base64 data URL",
+    )
+  }
+  const data = Buffer.from(url.slice(marker + 8), "base64")
+  if (!data.length || data.length > MAX_IMAGE_BYTES) {
+    throw new LocalPayloadUnsupportedError(
+      "Gemini App takes images up to 20 MB",
+    )
+  }
+  // Clients mislabel images (a JPEG sent as image/png); the bytes decide.
+  let mimeType =
+    detectCompatImageMimeType(data) ?? url.slice(5, marker).toLowerCase()
+  if (mimeType === "image/jpg") mimeType = "image/jpeg"
+  if (!IMAGE_EXTENSIONS[mimeType]) {
+    throw new LocalPayloadUnsupportedError(
+      `Gemini App takes PNG, JPEG or WebP images, not ${mimeType || "unknown"}`,
+    )
+  }
+  const image = {
+    mimeType,
+    data,
+    digest: createHash("sha256").update(data).digest("hex"),
+  }
+  decoded.set(part, image)
+  return image
+}
+
+/**
+ * The message as prompt text. Each image becomes a line naming the
+ * attachment that carries it; without `sink` (system text) images are refused.
+ */
+export function messageText(message: Message, sink?: ImageSink): string {
   const { content } = message
   if (typeof content === "string") return content
   if (!content) return ""
   return content
     .map((part) => {
       if (part.type === "image_url") {
-        throw new LocalPayloadUnsupportedError(
-          "Gemini App does not take images yet",
-        )
+        if (!sink) {
+          throw new LocalPayloadUnsupportedError(
+            "Gemini App takes images only in conversation messages",
+          )
+        }
+        const image = decodeImage(part)
+        const n = sink.first + sink.images.length + 1
+        const name = `image-${n}.${IMAGE_EXTENSIONS[image.mimeType]}`
+        sink.images.push({ ...image, name })
+        return `\n[Attached user image ${n}: ${name}]\n`
       }
       return part.type === "text" || part.type === "output_text" ?
           part.text
@@ -41,13 +119,27 @@ export function messageText(message: Message): string {
     .join("")
 }
 
-function toolResult(message: Message, name: string | undefined): string {
+function countImages(messages: Array<Message>): number {
+  let count = 0
+  for (const { content } of messages) {
+    if (Array.isArray(content)) {
+      count += content.filter((part) => part.type === "image_url").length
+    }
+  }
+  return count
+}
+
+function toolResult(
+  message: Message,
+  name: string | undefined,
+  sink: ImageSink,
+): string {
   return (
     "[Caller tool result]\n"
     + JSON.stringify({
       tool_call_id: message.tool_call_id,
       ...(name ? { name } : {}),
-      content: messageText(message),
+      content: messageText(message, sink),
     })
   )
 }
@@ -101,8 +193,13 @@ export function geminiAppTools(payload: ChatCompletionsPayload): Tools {
   return payload.tool_choice === "none" ? [] : (payload.tools ?? [])
 }
 
-export function buildGeminiAppPrompt(payload: ChatCompletionsPayload): string {
+/** The whole conversation as one prompt; its images are added to `images`. */
+export function buildGeminiAppPrompt(
+  payload: ChatCompletionsPayload,
+  images: Array<GeminiAppImage> = [],
+): string {
   const tools = geminiAppTools(payload)
+  const sink = { first: 0, images }
   const systems: Array<string> = []
   const transcript: Array<string> = []
   const names = new Map<string, string>()
@@ -110,7 +207,7 @@ export function buildGeminiAppPrompt(payload: ChatCompletionsPayload): string {
     if (message.role === "system" || message.role === "developer") {
       systems.push(messageText(message))
     } else if (message.role === "user") {
-      transcript.push(`[User]\n${messageText(message)}`)
+      transcript.push(`[User]\n${messageText(message, sink)}`)
     } else if (message.role === "assistant") {
       const calls = (message.tool_calls ?? []).map((call) => {
         names.set(call.id, call.function.name)
@@ -123,7 +220,7 @@ export function buildGeminiAppPrompt(payload: ChatCompletionsPayload): string {
         return { id: call.id, name: call.function.name, arguments: args }
       })
       transcript.push(
-        `[Assistant]\n${messageText(message)}`
+        `[Assistant]\n${messageText(message, sink)}`
           + (calls.length ?
             `\n[Prior markdown tool_call fence requests; not execution proof]\n${JSON.stringify(calls)}`
           : ""),
@@ -133,6 +230,7 @@ export function buildGeminiAppPrompt(payload: ChatCompletionsPayload): string {
         toolResult(
           message,
           message.name ?? names.get(message.tool_call_id ?? ""),
+          sink,
         ),
       )
     }
@@ -157,13 +255,16 @@ export function buildGeminiAppPrompt(payload: ChatCompletionsPayload): string {
 /**
  * What to send when the upstream conversation already holds everything up to
  * and including `messages[from - 1]` (the last assistant reply): only the
- * user and tool messages after it, plus the same closing reminder.
+ * user and tool messages after it, plus the same closing reminder. Their
+ * images are added to `images`, numbered after those already sent.
  */
 export function buildGeminiAppDeltaPrompt(
   payload: ChatCompletionsPayload,
   from: number,
+  images: Array<GeminiAppImage> = [],
 ): string {
   const tools = geminiAppTools(payload)
+  const sink = { first: countImages(payload.messages.slice(0, from)), images }
   const names = new Map(
     (payload.messages[from - 1]?.tool_calls ?? []).map((call) => [
       call.id,
@@ -174,10 +275,11 @@ export function buildGeminiAppDeltaPrompt(
     .slice(from)
     .map((message) =>
       message.role === "user" ?
-        `[User]\n${messageText(message)}`
+        `[User]\n${messageText(message, sink)}`
       : toolResult(
           message,
           message.name ?? names.get(message.tool_call_id ?? ""),
+          sink,
         ),
     )
   const hasResults = payload.messages.slice(from).some((m) => m.role === "tool")
