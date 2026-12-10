@@ -366,6 +366,61 @@ describe("gemini-app prefix reuse", () => {
     ])
   })
 
+  test("a miss names where the client's history left the stored one", () => {
+    expect(
+      planGeminiAppPrefix("conn", {
+        ...turn1,
+        messages: [
+          ...turn1.messages,
+          { role: "assistant", content: "Hi" },
+          { role: "user", content: "Go" },
+        ],
+      })!.explainMiss(),
+    ).toBe("no stored conversation on this account")
+    const reply = { content: "Reading.\n\nDone.", calls: [] }
+    const first = planGeminiAppPrefix("conn", turn1)!
+    putGeminiAppHead(
+      first.nextKey(reply),
+      handle,
+      undefined,
+      first.nextTrail(reply),
+    )
+    const next = (
+      content: string,
+      payload: ChatCompletionsPayload = turn1,
+    ): string =>
+      planGeminiAppPrefix("conn", {
+        ...payload,
+        messages: [
+          ...payload.messages,
+          { role: "assistant", content },
+          { role: "user", content: "Thanks" },
+        ],
+      })!.explainMiss()
+    // Our reply comes back altered: where, without quoting either text.
+    expect(next("Reading.\nDone.")).toBe(
+      "2 of 3 stored messages match; message 3 (assistant) differs in content (char 9 of 15 vs 14, whitespace only)",
+    )
+    expect(next("Reading. Later.")).toBe(
+      "2 of 3 stored messages match; message 3 (assistant) differs in content (char 8 of 15 vs 15)",
+    )
+    expect(next(reply.content, { ...turn1, tools: [] })).toBe(
+      "3 of 3 stored messages match, but the model or tools changed",
+    )
+    expect(
+      planGeminiAppPrefix("conn", {
+        ...turn1,
+        messages: [
+          turn1.messages[0]!,
+          { role: "assistant", content: "x" },
+          { role: "user", content: "y" },
+        ],
+      })!.explainMiss(),
+    ).toBe(
+      "1 of 3 stored messages match; message 2 (assistant) differs in role, content",
+    )
+  })
+
   test("a request ending in an assistant message neither continues nor seeds", () => {
     expect(
       planGeminiAppPrefix("conn", {

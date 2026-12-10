@@ -31,10 +31,28 @@ const IDLE_TTL_MS = 25 * 60_000
 const MAX_AGE_MS = 60 * 60_000
 const MAX_TURNS = 64
 
+/**
+ * Content-free digests of a history, one entry per message, kept beside a
+ * head so a miss can say where the client's history stopped matching.
+ */
+interface Trail {
+  connectionId: string
+  policy: string
+  messages: Array<Fingerprint>
+  /** Our reply's text as hashed, to locate where a client's echo differs. */
+  reply?: string
+}
+
+type Fingerprint = Record<
+  "role" | "content" | "calls" | "ids" | "images",
+  string
+>
+
 interface Head extends GeminiAppHandle {
   createdAt: number
   lastUsedAt: number
   turns: number
+  trail?: Trail
 }
 
 /** Insertion order is recency: the first entry is the least recently used. */
@@ -69,7 +87,7 @@ function canonicalArguments(text: string): string {
 type Message = ChatCompletionsPayload["messages"][number]
 
 /** What of a message the upstream conversation depends on. */
-function normalize(message: Message): unknown {
+function normalize(message: Message): Record<string, unknown> {
   const images: Array<GeminiAppImage> = []
   const content = messageText(message, { first: 0, images })
   // The placeholder only names an image; its bytes decide what was seen.
@@ -95,6 +113,83 @@ function normalize(message: Message): unknown {
   return { role: message.role, content, ...seen }
 }
 
+const digest = (value: unknown) =>
+  createHash("sha256")
+    .update(JSON.stringify(value) ?? "")
+    .digest("hex")
+    .slice(0, 12)
+
+function fingerprint(message: Record<string, unknown>): Fingerprint {
+  const calls = message.calls as
+    | Array<{ id: string; name: string; arguments: string }>
+    | undefined
+  return {
+    role: String(message.role),
+    content: digest(message.content),
+    calls: digest(calls?.map((call) => [call.name, call.arguments])),
+    ids: digest([message.id, calls?.map((call) => call.id)]),
+    images: digest(message.images),
+  }
+}
+
+/** Where an echoed reply's text left ours, in positions and lengths only. */
+function compareText(ours: string, theirs: string): string {
+  let at = 0
+  while (at < ours.length && ours[at] === theirs[at]) at++
+  const loose = (text: string) => text.replaceAll(/\s+/g, "")
+  return ` (char ${at} of ${ours.length} vs ${theirs.length}${loose(ours) === loose(theirs) ? ", whitespace only" : ""})`
+}
+
+/**
+ * Why `trail` found no head: where the closest stored history diverges.
+ * `textAt` reads the request's own normalized text, for comparing our reply.
+ */
+function explainMiss(trail: Trail, textAt: (index: number) => string): string {
+  let best: Trail | undefined
+  let shared = -1
+  for (const head of heads.values()) {
+    if (head.trail?.connectionId !== trail.connectionId) continue
+    let n = 0
+    const stored = head.trail.messages
+    while (
+      n < stored.length
+      && n < trail.messages.length
+      && digest(stored[n]) === digest(trail.messages[n])
+    )
+      n++
+    if (n > shared) {
+      shared = n
+      best = head.trail
+    }
+  }
+  if (!best) return "no stored conversation on this account"
+  const stored = best.messages
+  const total = `${shared} of ${stored.length} stored messages match`
+  if (shared === stored.length && shared === trail.messages.length) {
+    return best.policy === trail.policy ?
+        `${total}, stored under another key`
+      : `${total}, but the model or tools changed`
+  }
+  if (shared === trail.messages.length) {
+    return `${total}; the request ends earlier (an older turn retried or edited)`
+  }
+  if (shared === stored.length) return `${total}; the request has more`
+  const ours = stored[shared]!
+  const theirs = trail.messages[shared]!
+  const fields = (Object.keys(ours) as Array<keyof Fingerprint>).filter(
+    (field) => ours[field] !== theirs[field],
+  )
+  const detail =
+    (
+      shared === stored.length - 1
+      && best.reply !== undefined
+      && fields.includes("content")
+    ) ?
+      compareText(best.reply, textAt(shared))
+    : ""
+  return `${total}; message ${shared + 1} (${theirs.role}) differs in ${fields.join(", ")}${detail}`
+}
+
 export interface GeminiAppReply {
   content: string
   calls: Array<GeminiAppToolCall>
@@ -107,6 +202,10 @@ interface GeminiAppPrefixPlan {
   from: number
   /** Key the next request will look up once `reply` is appended. */
   nextKey: (reply: GeminiAppReply) => string
+  /** What to keep beside the head stored under `nextKey(reply)`. */
+  nextTrail: (reply: GeminiAppReply) => Trail
+  /** For a request with a `key` that found no head: why, without content. */
+  explainMiss: () => string
 }
 
 /**
@@ -142,26 +241,38 @@ export function planGeminiAppPrefix(
     last >= 0
     && rest.length > 0
     && rest.every((m) => m.role === "user" || m.role === "tool")
+  const replied = (reply: GeminiAppReply) =>
+    normalize({
+      role: "assistant",
+      content: reply.content,
+      ...(reply.calls.length ?
+        {
+          tool_calls: reply.calls.map((call) => ({
+            id: call.id,
+            type: "function" as const,
+            function: { name: call.name, arguments: call.arguments },
+          })),
+        }
+      : {}),
+    })
+  const trail = (
+    messages: Array<Record<string, unknown>>,
+    reply?: Record<string, unknown>,
+  ): Trail => ({
+    connectionId,
+    policy: digest(policy),
+    messages: [...messages, ...(reply ? [reply] : [])].map(fingerprint),
+    ...(reply ? { reply: String(reply.content) } : {}),
+  })
   return {
     ...(continuable ? { key: hash(normalized.slice(0, last + 1)) } : {}),
     from: last + 1,
-    nextKey: (reply) =>
-      hash([
-        ...normalized,
-        normalize({
-          role: "assistant",
-          content: reply.content,
-          ...(reply.calls.length ?
-            {
-              tool_calls: reply.calls.map((call) => ({
-                id: call.id,
-                type: "function" as const,
-                function: { name: call.name, arguments: call.arguments },
-              })),
-            }
-          : {}),
-        }),
-      ]),
+    nextKey: (reply) => hash([...normalized, replied(reply)]),
+    nextTrail: (reply) => trail(normalized, replied(reply)),
+    explainMiss: () =>
+      explainMiss(trail(normalized.slice(0, last + 1)), (index) =>
+        String(normalized[index]?.content ?? ""),
+      ),
   }
 }
 
@@ -186,6 +297,7 @@ export function putGeminiAppHead(
   key: string,
   handle: GeminiAppHandle,
   previous?: Head,
+  trail?: Trail,
 ): void {
   const now = Date.now()
   const head: Head = {
@@ -194,6 +306,7 @@ export function putGeminiAppHead(
     createdAt: previous?.createdAt ?? now,
     lastUsedAt: now,
     turns: (previous?.turns ?? 0) + 1,
+    ...(trail ? { trail } : {}),
   }
   if (expired(head, now)) return
   // One head per conversation: a seed that reuses an id replaces the old one.

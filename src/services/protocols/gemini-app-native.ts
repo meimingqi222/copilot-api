@@ -363,6 +363,7 @@ export const geminiAppNativeAdapter = createOnceAdapter({
     }
     const plan = planGeminiAppPrefix(connection.id, payload)
     const head = plan?.key ? takeGeminiAppHead(plan.key) : undefined
+    const why = plan?.key && !head ? `; ${plan.explainMiss()}` : ""
     // A continued conversation already holds the earlier images: only the
     // ones after its last reply are uploaded and attached.
     const deltaImages: Array<GeminiAppImage> = []
@@ -407,10 +408,11 @@ export const geminiAppNativeAdapter = createOnceAdapter({
           plan.nextKey(reply),
           handle,
           continued ? head : undefined,
+          plan.nextTrail(reply),
         )
       }
       logger.info(
-        `Gemini App prefix ${status}: sent ${continued ? delta!.length : prompt.length} of ${prompt.length} chars${plan && !consistent ? ", no handle to keep" : ""}`,
+        `Gemini App prefix ${status}: sent ${continued ? delta!.length : prompt.length} of ${prompt.length} chars${plan && !consistent ? ", no handle to keep" : ""}${status === "miss" ? why : ""}`,
       )
     }
     const events = geminiAppChatEvents(
