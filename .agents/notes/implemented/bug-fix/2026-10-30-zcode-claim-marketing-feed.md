@@ -78,6 +78,15 @@ stays distinguishable from `deliveries: N, plans: 0` (the extractor no longer
 recognises the payload). The round logs at info only when plans appear or when a
 non-empty feed goes empty; empty-every-hour stays at debug.
 
+The per-account interval is 60 minutes, dropping to 15 inside the campaign
+window — Friday 18:00 to Monday 00:00 **Beijing time**, computed from a fixed
++8 offset rather than the host timezone (production runs US/Eastern). The window
+comes from the plans themselves: their ids are Friday dates and they went live
+around 19:18 / 19:45 CST. It is not made shorter than 15 minutes because
+`marketing/touch` answers 429 when probed too fast, and a 429 carrying
+`Retry-After` now sets the next attempt from that header instead of the default
+backoff — retrying earlier than upstream asked only lengthens the throttle.
+
 Diagnosing the next move does not require reading the bundle by hand:
 `bun run zcode:probe` prints each candidate feed's envelope (`data: NO` marks a
 retired one), what the claim round would extract, and — with `--asar` — the
@@ -89,6 +98,8 @@ plan-related endpoints the installed client still mentions.
 - `tests/zcode-claim.test.ts::the plan round reads that delivery over the marketing feed`
 - `tests/zcode-claim.test.ts::the marketing feed gets the session JWT and the client fingerprint` (also pins `seq=0` on every call)
 - `tests/zcode-claim.test.ts::a delivery without a plan is counted, not mistaken for an empty feed`
+- `tests/zcode-claim.test.ts::a 429 keeps the upstream Retry-After instead of the default backoff`
+- `tests/zcode-claim.test.ts::thickens the check only inside the Beijing weekend window`
 - `tests/zcode-claim.test.ts::a failing feed surfaces the error`
 - `tests/zcode-claim.test.ts::a payload-less feed is recorded as drift, not as 'nothing to claim'`
 - `tests/zcode-claim.test.ts::carries the drift marker through metadata`

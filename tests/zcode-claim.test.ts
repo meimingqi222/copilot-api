@@ -25,6 +25,7 @@ import {
   readZcodeClaimState,
   runZcodeClaimRound,
   writeZcodeClaimState,
+  zcodeClaimIntervalMs,
   ZcodeClaimError,
 } from "~/services/zcode/claim"
 import {
@@ -252,6 +253,32 @@ describe("zcode claim client", () => {
 
     expect(feed.deliveries).toBe(1)
     expect(feed.plans).toHaveLength(0)
+  })
+
+  test("a 429 keeps the upstream Retry-After instead of the default backoff", async () => {
+    // marketing/touch 探测过密会回 429。忽略 Retry-After 就会比上游要求的更早
+    // 重试，把限流拖长。
+    const connection = createConnection()
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.includes("/api/v1/releases/electron/manifest")) {
+        return new Response(`version: ${ZCODE_APP_VERSION}\n`, { status: 200 })
+      }
+      return new Response("", {
+        status: 429,
+        headers: { "retry-after": "120" },
+      })
+    }) as unknown as typeof fetch
+
+    const before = Date.now()
+    const error = await fetchZcodeClaimFeed(connection).catch(
+      (caught: unknown) => caught,
+    )
+
+    expect(error).toBeInstanceOf(ZcodeClaimError)
+    expect((error as ZcodeClaimError).nextAtMs).toBeGreaterThanOrEqual(
+      before + 120_000,
+    )
   })
 
   test("the client version it advertises stays at or above the plan-delivery floor", async () => {
@@ -634,6 +661,24 @@ describe("zcode claim state", () => {
 
     const other = createConnection({ protocol: "anthropic-compatible" })
     expect(isZcodeClaimCandidate(other)).toBe(false)
+  })
+})
+
+describe("zcode claim cadence", () => {
+  // 周末套餐按北京时间投放，服务器却常年跑在别的时区（生产上是 US/Eastern），
+  // 所以窗口按固定 +8 偏移判断，不看宿主机时区。
+  const cst = (day: number, hour: number, minute = 0) =>
+    Date.UTC(2026, 11, day, hour - 8, minute)
+
+  test("thickens the check only inside the Beijing weekend window", () => {
+    const hour = 60 * 60 * 1000
+    const fifteen = 15 * 60 * 1000
+
+    expect(zcodeClaimIntervalMs(cst(11, 17, 59))).toBe(hour) // 周五 17:59
+    expect(zcodeClaimIntervalMs(cst(11, 18, 0))).toBe(fifteen) // 周五 18:00
+    expect(zcodeClaimIntervalMs(cst(12, 3, 0))).toBe(fifteen) // 周六
+    expect(zcodeClaimIntervalMs(cst(13, 23, 59))).toBe(fifteen) // 周日
+    expect(zcodeClaimIntervalMs(cst(14, 0, 0))).toBe(hour) // 周一 00:00
   })
 })
 

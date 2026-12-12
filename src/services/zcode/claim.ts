@@ -21,8 +21,10 @@
  * 的 holds，等待期内这个账号整轮跳过（省验证码与上游写流量），到恢复时间
  * 或一小时后自然重试。
  *
- * 自动轮（runZcodeClaimRound）由系统设置 zcodeAutoClaim 开关控制，每号
- * 默认 60 分钟一轮：先取可领列表，再逐个领取未被 hold 的套餐。
+ * 自动轮（runZcodeClaimRound）由系统设置 zcodeAutoClaim 开关控制：调度器每 5
+ * 分钟跳一次，每个账号默认 60 分钟才真检查一轮，周末活动窗口（北京时间周五
+ * 18:00 → 周一 00:00）内收到 15 分钟。先取可领列表，再逐个领取未被 hold 的
+ * 套餐。上游 429 带的 `Retry-After` 优先于常规间隔。
  */
 
 import type { ProviderConnection } from "~/lib/provider-connections"
@@ -53,8 +55,35 @@ const logger = createLogger("zcode")
 
 const BILLING_BASE = `${ZCODE_API}/api/v1/zcode-plan`
 const CLAIM_STATE_KEY = "zcodeClaim"
-const ROUND_INTERVAL_MS = 60 * 60 * 1000
 const CLAIM_TIMEOUT_MS = 180_000
+/** 平时每个账号 60 分钟检查一次。 */
+const CLAIM_INTERVAL_MS = 60 * 60 * 1000
+/**
+ * 活动窗口内（北京时间周五 18:00 → 周一 00:00）收到 15 分钟一次。
+ *
+ * 周末套餐按北京时间投放：历史 plan id 是周五日期（`…-1127`、`…-1204`），
+ * 实测开闸在 19:18 / 19:45 CST，而服务器常年跑在别的时区（ccs 是 US/Eastern），
+ * 所以窗口按固定 +8 偏移算，不看宿主机时区。也不能更密——`marketing/touch`
+ * 会回 429（2026-12-12 实测）。
+ */
+const CAMPAIGN_INTERVAL_MS = 15 * 60 * 1000
+const ZCODE_TZ_OFFSET_MS = 8 * 60 * 60 * 1000
+const FRIDAY = 5
+const SATURDAY = 6
+const SUNDAY = 0
+
+/** 现在是否处在周末活动的投放窗口里（按北京时间判断）。 */
+export function isZcodeCampaignWindow(now: number): boolean {
+  const local = new Date(now + ZCODE_TZ_OFFSET_MS)
+  const day = local.getUTCDay()
+  if (day === SATURDAY || day === SUNDAY) return true
+  return day === FRIDAY && local.getUTCHours() >= 18
+}
+
+/** 这个账号下一次检查的间隔：活动窗口内更密。 */
+export function zcodeClaimIntervalMs(now: number): number {
+  return isZcodeCampaignWindow(now) ? CAMPAIGN_INTERVAL_MS : CLAIM_INTERVAL_MS
+}
 
 interface ZcodeClaimGrant {
   name: string
@@ -369,6 +398,19 @@ export function collectMarketingPlans(data: unknown): Array<ZcodeClaimPlan> {
   return [...byId.values()].sort(comparePlans)
 }
 
+/**
+ * `Retry-After`（秒数或 HTTP 日期）转成毫秒时间点；读不出来返回 undefined，
+ * 让调用方退回默认退避。`marketing/touch` 在探测过密时回 429 并带这个头，
+ * 忽略它就会比上游要求的更早重试。
+ */
+function retryAfterMs(raw: string | null): number | undefined {
+  const value = raw?.trim()
+  if (!value) return undefined
+  if (/^\d+$/.test(value)) return Date.now() + Number(value) * 1000
+  const at = Date.parse(value)
+  return Number.isFinite(at) && at > Date.now() ? at : undefined
+}
+
 async function fetchMarketingClaimPlans(
   connection: ProviderConnection,
   appVersion: string,
@@ -399,6 +441,7 @@ async function fetchMarketingClaimPlans(
     throw new ZcodeClaimError(
       `ZCode marketing feed failed (HTTP ${response.status}).`,
       -1,
+      retryAfterMs(response.headers.get("retry-after")),
     )
   }
   const code = businessCode(body)
@@ -719,7 +762,10 @@ async function claimRound(now: number): Promise<void> {
       state.checkedAt = Date.now()
       state.lastError = message
       state.lastErrorAt = Date.now()
-      state.nextAttemptAt = Date.now() + ROUND_INTERVAL_MS
+      // 上游给了恢复时间（429 的 Retry-After 等）就听它的；没给才按常规间隔退避。
+      state.nextAttemptAt =
+        (error instanceof ZcodeClaimError ? error.nextAtMs : undefined)
+        ?? Date.now() + zcodeClaimIntervalMs(now)
       state.holds = holds
       writeZcodeClaimState(connection, state)
       changed = true
@@ -766,7 +812,7 @@ async function claimRound(now: number): Promise<void> {
     state.holds = holds
     const earliestHold = Object.values(holds).sort((a, b) => a - b)[0]
     state.nextAttemptAt = Math.min(
-      Date.now() + ROUND_INTERVAL_MS,
+      Date.now() + zcodeClaimIntervalMs(now),
       earliestHold ?? Number.POSITIVE_INFINITY,
     )
     writeZcodeClaimState(connection, state)
