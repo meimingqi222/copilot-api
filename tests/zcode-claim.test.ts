@@ -18,6 +18,7 @@ import {
 import {
   claimZcodePlan,
   collectMarketingPlans,
+  fetchZcodeClaimFeed,
   fetchZcodeClaimPlans,
   isZcodeClaimCandidate,
   parseZcodeClaimPlans,
@@ -198,6 +199,12 @@ describe("zcode claim client", () => {
     await fetchZcodeClaimPlans(connection)
 
     expect(seenUrl).toContain("/api/v1/marketing/touch?seq=")
+    // 客户端把 seq 当「本次启动的第几次 touch」，从 0 开始数；我们一轮就是
+    // 一次 touch，所以每轮都从 0 重新数。用模块级累加会把 seq 顶到几百
+    // （服务端连续跑几十天），上游一旦拿 seq 做投递游标，投放就永远不再下发。
+    expect(seenUrl.endsWith("?seq=0")).toBe(true)
+    await fetchZcodeClaimPlans(connection)
+    expect(seenUrl.endsWith("?seq=0")).toBe(true)
     expect(seenHeaders.authorization).toBe(
       `Bearer ${connection.credentials[0]!.context!.zcodeJwt}`,
     )
@@ -207,6 +214,44 @@ describe("zcode claim client", () => {
     )
     expect(seenHeaders["X-Title"]).toBe("Z Code@electron")
     expect(seenHeaders["X-ZCode-App-Version"]).toBe(ZCODE_APP_VERSION)
+  })
+
+  test("a delivery without a plan is counted, not mistaken for an empty feed", async () => {
+    // deliveries 里本来就会夹 download / 关闭之类的无关动作。条数和套餐数分开
+    // 报，才能区分「上游没投」（deliveries=0）和「抽取器不认新结构」。
+    const connection = createConnection()
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.includes("/api/v1/releases/electron/manifest")) {
+        return new Response(`version: ${ZCODE_APP_VERSION}\n`, { status: 200 })
+      }
+      return jsonResponse({
+        code: 0,
+        data: {
+          server_time: 1_790_000_000,
+          deliveries: [
+            {
+              campaign_id: "download-only",
+              banner: {
+                buttons: [
+                  {
+                    action: {
+                      type: "open_url",
+                      args: { url: "https://zcode.z.ai/download" },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      })
+    }) as unknown as typeof fetch
+
+    const feed = await fetchZcodeClaimFeed(connection)
+
+    expect(feed.deliveries).toBe(1)
+    expect(feed.plans).toHaveLength(0)
   })
 
   test("the client version it advertises stays at or above the plan-delivery floor", async () => {
@@ -684,6 +729,9 @@ describe("zcode auto-claim round", () => {
       expect(afterFirst.nextAttemptAt).toBeLessThanOrEqual(endsAt * 1000)
       // 抓取时才写入的 drift 不会被这一轮用旧快照覆盖掉。
       expect(afterFirst.lastDrift).toBeUndefined()
+      // 投放形状落盘：下周出问题时能直接看出「上游投了几条、我们认出几个」。
+      expect(afterFirst.lastFeed?.deliveries).toBe(1)
+      expect(afterFirst.lastFeed?.plans).toBe(1)
 
       // Still inside the hold: the whole account is skipped (no preview, no claim).
       await runZcodeClaimRound(endsAt * 1000 - 60_000)

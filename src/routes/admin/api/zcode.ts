@@ -26,7 +26,7 @@ import {
 } from "~/services/zcode/browser"
 import {
   claimZcodePlan,
-  fetchZcodeClaimPlans,
+  fetchZcodeClaimFeed,
   readZcodeClaimState,
   writeZcodeClaimState,
   ZcodeClaimError,
@@ -96,7 +96,8 @@ zcodeApiRoutes.post("/claims/:id/preview", async (c) => {
     )
   }
   try {
-    const plans = await fetchZcodeClaimPlans(connection)
+    const feed = await fetchZcodeClaimFeed(connection)
+    const plans = feed.plans
     const state = readZcodeClaimState(connection)
     const now = Date.now()
     const holds: Record<string, number> = {}
@@ -109,6 +110,7 @@ zcodeApiRoutes.post("/claims/:id/preview", async (c) => {
       plans,
       holds,
       lastError: undefined,
+      lastFeed: { at: now, deliveries: feed.deliveries, plans: plans.length },
     }
     writeZcodeClaimState(connection, next)
     await persistProviderConnections()

@@ -70,6 +70,18 @@ interface ZcodeClaimPlan {
   grants: Array<ZcodeClaimGrant>
 }
 
+/**
+ * 一次投放拉取的结果：套餐 + 投放条数。
+ *
+ * 两者分开是为了区分两种「空」：`deliveries: 0` 是上游真的没投（活动没开始 /
+ * 已被领走），`deliveries: N, plans: 0` 才是抽取器不认新结构了 —— 后者是
+ * 需要抓包复核的信号，早先只能靠猜。
+ */
+export interface ZcodeClaimFeed {
+  plans: Array<ZcodeClaimPlan>
+  deliveries: number
+}
+
 interface ZcodeClaimResult {
   planId: string
   planName: string
@@ -97,6 +109,12 @@ export interface ZcodeClaimState {
    * 而不是让人以为账号不符合条件。
    */
   lastDrift?: { at: number; message: string }
+  /**
+   * 上一轮投放的形状：`deliveries` 是上游真的投了几条，`plans` 是抽取器认出
+   * 几个套餐。空投放是常态（活动没开、或者已经被领走）；`deliveries > 0` 却
+   * 抽不出套餐，才是抽取器不认新结构的信号。
+   */
+  lastFeed?: { at: number; deliveries: number; plans: number }
   /** 自动轮下次尝试时间。 */
   nextAttemptAt?: number
 }
@@ -302,7 +320,14 @@ async function claimAppVersion(
 // 同一 plan_id 出现多次时取信息更全的那份。
 const MARKETING_TOUCH_URL = `${ZCODE_API}/api/v1/marketing/touch`
 const MARKETING_TIMEOUT_MS = 20_000
-let marketingSeq = 0
+/**
+ * 客户端把 seq 当「本次启动的第几次 touch」：`seq=String(fCe++)`，`fCe` 从 0
+ * 开始，进程一重启就归零。我们一轮就是一次 touch，等价于一次启动，所以每轮
+ * 都从 0 发。早先用的是模块级自增，服务端连续跑几十天会把 seq 顶到几百——
+ * 一旦上游拿 seq 做投递游标/频次控制，那个账号就再也看不到投放了，而且这种
+ * 失效是静默的（包体正常、deliveries 为空）。
+ */
+const MARKETING_SEQ = 0
 
 /** 递归收集投放里的套餐节点（不依赖固定层级，上游改结构也不会漏）。 */
 export function collectMarketingPlans(data: unknown): Array<ZcodeClaimPlan> {
@@ -348,12 +373,11 @@ async function fetchMarketingClaimPlans(
   connection: ProviderConnection,
   appVersion: string,
   signal?: AbortSignal,
-): Promise<Array<ZcodeClaimPlan>> {
+): Promise<ZcodeClaimFeed> {
   const jwt = requireJwt(connection)
   const proxyUrl = getConnectionProxyUrl(connection)
-  marketingSeq += 1
   const response = await oauthFetch(
-    `${MARKETING_TOUCH_URL}?seq=${marketingSeq}`,
+    `${MARKETING_TOUCH_URL}?seq=${MARKETING_SEQ}`,
     {
       method: "GET",
       signal: signal ?? AbortSignal.timeout(MARKETING_TIMEOUT_MS),
@@ -381,10 +405,14 @@ async function fetchMarketingClaimPlans(
   if (code !== 0 && code !== 200) throw failError(code, body)
   if (!("data" in body)) {
     notePlanFeedDrift(connection)
-    return []
+    return { plans: [], deliveries: 0 }
   }
   clearPlanFeedDrift(connection)
-  return collectMarketingPlans(asRecord(body.data))
+  const data = asRecord(body.data)
+  return {
+    plans: collectMarketingPlans(data),
+    deliveries: Array.isArray(data?.deliveries) ? data.deliveries.length : 0,
+  }
 }
 
 /**
@@ -419,19 +447,26 @@ function comparePlans(a: ZcodeClaimPlan, b: ZcodeClaimPlan): number {
 }
 
 /**
- * 拉取可领取套餐（按优先级降序）。
+ * 拉取投放（套餐 + 投放条数）。
  *
- * 只读营销活动投放：客户端也是这一条，illing/preview 已不再被任何人
+ * 只读营销活动投放：客户端也是这一条，billing/preview 已不再被任何人
  * 调用（上游对它返回不带 data 的空包，app.asar 里的取用方法也无人调用）。
  */
-export async function fetchZcodeClaimPlans(
+export async function fetchZcodeClaimFeed(
   connection: ProviderConnection,
   signal?: AbortSignal,
-): Promise<Array<ZcodeClaimPlan>> {
+): Promise<ZcodeClaimFeed> {
   // 会话已过期就别打网络：manifest 与投放都不必请求。
   requireJwt(connection)
   const appVersion = await claimAppVersion(connection, signal)
   return fetchMarketingClaimPlans(connection, appVersion, signal)
+}
+
+export async function fetchZcodeClaimPlans(
+  connection: ProviderConnection,
+  signal?: AbortSignal,
+): Promise<Array<ZcodeClaimPlan>> {
+  return (await fetchZcodeClaimFeed(connection, signal)).plans
 }
 function planResult(
   body: Record<string, unknown>,
@@ -575,6 +610,15 @@ export function readZcodeClaimState(
     const message = asTrimmedStringOrEmpty(lastDrift.message)
     if (at !== undefined && message) state.lastDrift = { at, message }
   }
+  const lastFeed = asRecord(raw.lastFeed)
+  if (lastFeed) {
+    const at = asNum(lastFeed.at)
+    const deliveries = asNum(lastFeed.deliveries)
+    const plans = asNum(lastFeed.plans)
+    if (at !== undefined && deliveries !== undefined && plans !== undefined) {
+      state.lastFeed = { at, deliveries, plans }
+    }
+  }
   return state
 }
 
@@ -646,12 +690,30 @@ async function claimRound(now: number): Promise<void> {
     const holds = activeHolds(state, now)
     let plans: Array<ZcodeClaimPlan> = []
     try {
-      plans = await fetchZcodeClaimPlans(connection)
+      const feed = await fetchZcodeClaimFeed(connection)
+      const previousPlans = state.plans?.length ?? 0
+      plans = feed.plans
       state.plans = plans
       state.checkedAt = Date.now()
+      state.lastFeed = {
+        at: state.checkedAt,
+        deliveries: feed.deliveries,
+        plans: plans.length,
+      }
       state.lastError = undefined
       // 抓取过程会写 drift 标记，这里回读一次，免得用旧快照覆盖掉。
       state.lastDrift = readZcodeClaimState(connection).lastDrift
+      // 空投放一天 24 次，只在「有套餐」或「投放刚变空」时进 journal，
+      // 其余走 debug：留在日志里的是时间线，不是刷屏。
+      if (plans.length > 0 || previousPlans > 0) {
+        logger.info(
+          `ZCode claim check for "${connection.name}": ${feed.deliveries} delivery(ies), ${plans.length} plan(s)`,
+        )
+      } else {
+        logger.debug(
+          `ZCode claim check for "${connection.name}": no delivery right now`,
+        )
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       state.checkedAt = Date.now()

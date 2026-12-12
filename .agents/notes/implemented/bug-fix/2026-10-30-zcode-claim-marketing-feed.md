@@ -64,6 +64,20 @@ shows the card), so it is not free of side effects — but it is idempotent and
 does not grant anything. A campaign that returns a plan id the claim endpoint
 does not know fails as 1001, which the round already treats as a per-plan error.
 
+`seq` is sent as `0` on every round, not from a module-level counter. The client
+treats it as "how many touches this launch has made" (`seq = String(fCe++)`,
+`fCe` reset per process), and a proxy that never restarts would climb into the
+hundreds over a few weeks. If upstream ever reads `seq` as a delivery cursor or
+a frequency cap, that drift is silent: well-formed envelope, empty `deliveries`,
+no error — exactly the shape this note exists to make visible. Each round is one
+touch, i.e. one client launch, so it starts over at `0`.
+
+`zcodeClaim.lastFeed` records `{ at, deliveries, plans }` from the last pull, so
+`deliveries: 0` (nothing delivered: campaign not started, or already claimed)
+stays distinguishable from `deliveries: N, plans: 0` (the extractor no longer
+recognises the payload). The round logs at info only when plans appear or when a
+non-empty feed goes empty; empty-every-hour stays at debug.
+
 Diagnosing the next move does not require reading the bundle by hand:
 `bun run zcode:probe` prints each candidate feed's envelope (`data: NO` marks a
 retired one), what the claim round would extract, and — with `--asar` — the
@@ -73,10 +87,12 @@ plan-related endpoints the installed client still mentions.
 
 - `tests/zcode-claim.test.ts::the captured marketing delivery parses into the real plan` (fixture: `tests/fixtures/zcode/marketing-touch-2026-10-30.json`)
 - `tests/zcode-claim.test.ts::the plan round reads that delivery over the marketing feed`
+- `tests/zcode-claim.test.ts::the marketing feed gets the session JWT and the client fingerprint` (also pins `seq=0` on every call)
+- `tests/zcode-claim.test.ts::a delivery without a plan is counted, not mistaken for an empty feed`
 - `tests/zcode-claim.test.ts::a failing feed surfaces the error`
 - `tests/zcode-claim.test.ts::a payload-less feed is recorded as drift, not as 'nothing to claim'`
 - `tests/zcode-claim.test.ts::carries the drift marker through metadata`
-- `tests/zcode-claim.test.ts::a 1005 hold delays the next claim until the upstream recovery time`
+- `tests/zcode-claim.test.ts::a 1005 hold delays the next claim until the upstream recovery time` (also asserts `lastFeed`)
 
 Proved: with `src/services/zcode/claim.ts` at the pre-marketing revision
 (`14004a6d`, preview-only discovery), the marketing-feed tests and the
