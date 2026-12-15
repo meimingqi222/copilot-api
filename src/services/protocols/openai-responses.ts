@@ -24,7 +24,7 @@ import type {
 } from "~/services/protocols/responses/types"
 
 import { logger } from "~/lib/logger"
-import { HTTPError } from "~/lib/error"
+import { asRecord } from "~/lib/json-shape"
 import { currentLogContext } from "~/lib/log-context"
 import { dumpUpstreamResponsesWire } from "~/lib/request-dump"
 import {
@@ -39,13 +39,15 @@ import {
 import type { AdapterResponsesResult, ProtocolAdapter } from "./types"
 
 import {
-  buildStatelessRequestInput,
-  getStatelessTranscript,
-  normalizeResponsesInputToItems,
   recordStatelessTranscript,
   sanitizeStatelessInputItems,
   snoopResponsesStreamForTranscript,
 } from "./openai-responses-transcript"
+import {
+  noteDeltaIgnored,
+  planResponsesContinuation,
+  refusesPreviousResponse,
+} from "./openai-responses-continuation"
 import { discoverJsonModels, discoveredModelMappings } from "./discover-models"
 import { createOpenAICompatibleChatCompletion } from "./openai-compatible-chat"
 import {
@@ -89,101 +91,79 @@ export const openAIResponsesCompatibleAdapter: ProtocolAdapter = {
     })
   },
 
-  async createResponses({ target, connection, credential, payload, signal }) {
-    const upstreamPayload = {
-      ...payload,
-      model: target.upstreamModelId,
-    }
-
-    // 部分第三方 responses 实现不支持有状态链式调用:带
-    // `previous_response_id` 直接 400(如 atria 的 `upstream_error`)。
-    // 连接开启 `stripPreviousResponseId` 时:命中本地转录本就合并成自包含
-    // input 再转发(记忆保留,见 openai-responses-transcript.ts),未命中则
-    // 返回 previous_response_not_found，要求客户端重发完整历史。`previous_response_id` 是可选
-    // 特性,官方 OpenAI / xAI 链路默认透传,不受影响。
-    let recordedInput: Array<unknown> | undefined
-    let recordedInstructions: string | undefined
-    let stripMode = "passthrough"
-    if (connection.stripPreviousResponseId) {
-      const previousId =
-        typeof payload.previous_response_id === "string" ?
-          payload.previous_response_id.trim()
-        : ""
-      // 翻译链路(target.isTranslated,即 chat 客户端经 createChatViaResponses
-      // 进来):chat 协议没有 previous_response_id,客户端拿到翻译后的 chat 响应
-      // 后绝不会链式引用——不重放(避免污染 chat 自带的全量历史)、不记账(避免
-      // 挤占真实 responses 会话的预算),只 strip 防上游 400。
-      const replayable = target.isTranslated !== true
-      if (previousId && replayable) {
-        const cached = getStatelessTranscript(connection.id, previousId)
-        if (cached) {
-          upstreamPayload.input = buildStatelessRequestInput(
-            cached.input,
-            normalizeResponsesInputToItems(payload.input),
-          ) as ResponsesPayload["input"]
-          if (
-            upstreamPayload.instructions === undefined
-            && cached.instructions !== undefined
-          ) {
-            upstreamPayload.instructions = cached.instructions
-          }
-          stripMode = "replayed"
-          logger.debug(
-            `[openai-responses-compatible] replayed transcript for previous_response_id on connection "${connection.id}"`,
-          )
-        } else {
-          const body = JSON.stringify({
-            error: {
-              type: "invalid_request_error",
-              code: "previous_response_not_found",
-              param: "previous_response_id",
-              message:
-                "Previous response history is unavailable. Retry with complete input history and without previous_response_id.",
-            },
-          })
-          throw new HTTPError(
-            "previous_response_not_found: full input replay required",
-            new Response(body, { status: 400 }),
-            body,
-          )
+  async createResponses({
+    target,
+    connection,
+    credential,
+    payload,
+    signal,
+    ctx,
+  }) {
+    // 续接按 Magpie 处理(见 openai-responses-continuation.ts):同账号且上游
+    // 自己保存 response 时只发增量,否则补全历史再发;增量被拒或中转站没有
+    // 回显 previous_response_id 时整段重发一次。翻译链路(chat 客户端经
+    // createChatViaResponses 进来)不会链式引用,只在开关开启时 strip 防 400。
+    const plan =
+      target.isTranslated === true ?
+        {
+          payload:
+            connection.stripPreviousResponseId ?
+              {
+                ...payload,
+                previous_response_id: undefined,
+                input: sanitizeStatelessInputItems(payload.input),
+              }
+            : payload,
+          delta: false,
+          relay: false,
+          route: "",
+          mode:
+            connection.stripPreviousResponseId ? "translated-strip" : (
+              "passthrough"
+            ),
         }
-      } else if (!previousId && replayable) {
-        stripMode = "first-turn"
-      } else {
-        stripMode = "translated-strip"
-      }
-      upstreamPayload.previous_response_id = undefined
-      // 无状态中转的输入清洗:assistant 历史里的 `output_text` 改写成
-      // `input_text`(文本保留),否则严格中转直接 400。重放与直发统一在此
-      // 处理,记账也取清洗后的形态,避免脏历史滚雪球。
-      upstreamPayload.input = sanitizeStatelessInputItems(upstreamPayload.input)
-      if (replayable) {
-        // 记下本轮实际发出的全量,供下一轮链式引用(成功才落盘,见下)。
-        recordedInput = normalizeResponsesInputToItems(upstreamPayload.input)
-        recordedInstructions = upstreamPayload.instructions
-      }
-    }
-
+      : planResponsesContinuation({ connection, credential, payload, ctx })
     const readableReasoning = replaysReasoningText(
       connection,
       target.upstreamModelId,
     )
-    if (readableReasoning) {
-      // Transcript compaction preserves IDs; this wire-only normalization removes them.
-      upstreamPayload.input = replayResponsesReasoningText(
-        upstreamPayload.input,
+    let stripMode = plan.mode
+    let upstreamPayload: ResponsesPayload = plan.payload
+    const send = (body: ResponsesPayload) => {
+      upstreamPayload = {
+        ...body,
+        model: target.upstreamModelId,
+        // Transcript compaction preserves IDs; this wire-only normalization removes them.
+        ...(readableReasoning && {
+          input: replayResponsesReasoningText(body.input),
+        }),
+      }
+      return fetch(
+        joinUrl(connection.baseUrl, "/responses"),
+        connectionFetchInit(connection, {
+          method: "POST",
+          headers: buildBaseHeaders(connection, credential),
+          body: serializeUpstreamBody(upstreamPayload),
+          signal,
+        }),
       )
     }
+    const resendWhole = (why?: string) => {
+      if (why) noteDeltaIgnored(plan, why)
+      stripMode = "delta-fallback"
+      return send(plan.whole!)
+    }
 
-    const response = await fetch(
-      joinUrl(connection.baseUrl, "/responses"),
-      connectionFetchInit(connection, {
-        method: "POST",
-        headers: buildBaseHeaders(connection, credential),
-        body: serializeUpstreamBody(upstreamPayload),
-        signal,
-      }),
+    let response = await send(plan.payload)
+    if (
+      plan.delta
+      && !response.ok
+      && refusesPreviousResponse(
+        response.status,
+        await readUpstreamErrorBody(response),
+      )
     )
+      response = await resendWhole("turned away a turn")
 
     if (!response.ok) {
       // 上游 400 诊断:控制台只记形状统计(条数/类型/tools),不记正文;
@@ -212,48 +192,120 @@ export const openAIResponsesCompatibleAdapter: ProtocolAdapter = {
         "openai-responses-compatible",
       )
     }
+    const record =
+      "record" in plan && plan.record ?
+        { ...plan.record, readableReasoning }
+      : undefined
+    const echoChecked = plan.delta && plan.relay
 
     if (payload.stream) {
-      const stream = await safeSseStream(response, detectResponsesStreamError)
-      if (recordedInput) {
-        return {
-          credentialId: credential.id,
-          response: snoopResponsesStreamForTranscript(
-            stream as unknown as AsyncIterable<CopilotStreamEventLike>,
-            {
-              connectionId: connection.id,
-              input: recordedInput,
-              instructions: recordedInstructions,
-              readableReasoning,
-            },
-          ),
-        } satisfies AdapterResponsesResult
+      let stream = (await safeSseStream(
+        response,
+        detectResponsesStreamError,
+      )) as unknown as AsyncIterable<CopilotStreamEventLike>
+      if (echoChecked) {
+        const head = await peekCreated(stream)
+        stream = head.stream
+        if (head.previousId !== plan.previousId) {
+          await head.cancel()
+          const retried = await resendWhole(
+            "answered a turn without naming the response it followed",
+          )
+          if (!retried.ok)
+            await handleUpstreamFailure(
+              retried,
+              credential,
+              "Failed to create responses",
+              "openai-responses-compatible",
+            )
+          stream = (await safeSseStream(
+            retried,
+            detectResponsesStreamError,
+          )) as unknown as AsyncIterable<CopilotStreamEventLike>
+        }
       }
       return {
         credentialId: credential.id,
-        response: stream as unknown as AsyncIterable<CopilotStreamEventLike>,
+        response:
+          record ? snoopResponsesStreamForTranscript(stream, record) : stream,
       } satisfies AdapterResponsesResult
     }
 
-    const body = (await readUpstreamJson(response)) as ResponsesResponse
-    if (recordedInput) {
-      const responseId = typeof body.id === "string" ? body.id.trim() : ""
-      if (responseId) {
-        recordStatelessTranscript({
-          connectionId: connection.id,
-          responseId,
-          input: recordedInput,
-          output: Array.isArray(body.output) ? body.output : [],
-          instructions: recordedInstructions,
-          readableReasoning,
-        })
-      }
+    let body = (await readUpstreamJson(response)) as ResponsesResponse
+    if (echoChecked && body.previous_response_id !== plan.previousId) {
+      const retried = await resendWhole(
+        "answered a turn without naming the response it followed",
+      )
+      if (!retried.ok)
+        await handleUpstreamFailure(
+          retried,
+          credential,
+          "Failed to create responses",
+          "openai-responses-compatible",
+        )
+      body = (await readUpstreamJson(retried)) as ResponsesResponse
     }
+    const responseId = typeof body.id === "string" ? body.id.trim() : ""
+    if (record && responseId && body.status !== "failed")
+      recordStatelessTranscript({
+        ...record,
+        responseId,
+        output: Array.isArray(body.output) ? body.output : [],
+      })
     return {
       credentialId: credential.id,
       response: body,
     } satisfies AdapterResponsesResult
   },
+}
+
+/**
+ * Reads a stream up to its first typed event and reports the
+ * previous_response_id its response.created names; the events read are
+ * yielded again first.
+ */
+async function peekCreated(
+  stream: AsyncIterable<CopilotStreamEventLike>,
+): Promise<{
+  previousId?: string
+  stream: AsyncIterable<CopilotStreamEventLike>
+  cancel: () => Promise<void>
+}> {
+  const iterator = stream[Symbol.asyncIterator]()
+  const head: Array<CopilotStreamEventLike> = []
+  let previousId: string | undefined
+  for (;;) {
+    const next = await iterator.next()
+    if (next.done) break
+    head.push(next.value)
+    let frame: Record<string, unknown> | undefined
+    try {
+      frame = asRecord(JSON.parse(String(next.value.data ?? "")))
+    } catch {
+      continue
+    }
+    const type = typeof frame?.type === "string" ? frame.type : ""
+    if (!type || type.startsWith("codex.")) continue
+    if (type === "response.created") {
+      const id = asRecord(frame?.response)?.previous_response_id
+      if (typeof id === "string") previousId = id
+    }
+    break
+  }
+  return {
+    previousId,
+    cancel: async () => {
+      await iterator.return?.()
+    },
+    stream: (async function* () {
+      yield* head
+      for (;;) {
+        const next = await iterator.next()
+        if (next.done) return
+        yield next.value
+      }
+    })(),
+  }
 }
 
 /**

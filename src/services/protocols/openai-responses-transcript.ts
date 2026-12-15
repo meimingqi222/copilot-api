@@ -37,6 +37,10 @@ import { replayResponsesReasoningText } from "~/services/protocols/reasoning-rep
 interface StatelessTranscript {
   input: Array<unknown>
   instructions?: string
+  /** The connection and credential whose reply the output is. */
+  route?: string
+  /** Whether that upstream keeps the response, so a delta can follow it. */
+  kept?: boolean
   updatedAt: number
   bytes: number
 }
@@ -75,7 +79,14 @@ function statelessTranscriptKey(
 export function getStatelessTranscript(
   connectionId: string,
   responseId: string,
-): { input: Array<unknown>; instructions?: string } | undefined {
+):
+  | {
+      input: Array<unknown>
+      instructions?: string
+      route?: string
+      kept?: boolean
+    }
+  | undefined {
   const key = statelessTranscriptKey(connectionId, responseId)
   const entry = transcripts.get(key)
   if (!entry) return undefined
@@ -83,7 +94,12 @@ export function getStatelessTranscript(
     transcripts.delete(key)
     return undefined
   }
-  return { input: entry.input, instructions: entry.instructions }
+  return {
+    input: entry.input,
+    instructions: entry.instructions,
+    route: entry.route,
+    kept: entry.kept,
+  }
 }
 
 export function recordStatelessTranscript(args: {
@@ -93,6 +109,8 @@ export function recordStatelessTranscript(args: {
   output: Array<unknown>
   instructions?: string
   readableReasoning?: boolean
+  route?: string
+  kept?: boolean
 }): void {
   // 除可读 reasoning 的紧凑投影外,这里只拷贝数组,不深拷贝 item。
   // 调用方在 record 之后不得原地修改 input/output 对象,否则污染缓存(与
@@ -119,7 +137,14 @@ export function recordStatelessTranscript(args: {
     return
   }
   transcripts.delete(key)
-  transcripts.set(key, { input, instructions, updatedAt: Date.now(), bytes })
+  transcripts.set(key, {
+    input,
+    instructions,
+    route: args.route,
+    kept: args.kept,
+    updatedAt: Date.now(),
+    bytes,
+  })
 }
 
 /**
@@ -192,6 +217,8 @@ export async function* snoopResponsesStreamForTranscript(
     input: Array<unknown>
     instructions?: string
     readableReasoning?: boolean
+    route?: string
+    kept?: boolean
   },
 ): AsyncGenerator<CopilotStreamEventLike> {
   const byIndex = new Map<number, Record<string, unknown>>()
@@ -251,6 +278,8 @@ function recordTerminalTranscript(
     input: Array<unknown>
     instructions?: string
     readableReasoning?: boolean
+    route?: string
+    kept?: boolean
   },
 ): void {
   const response = asRecord(parsed.response)
@@ -270,6 +299,8 @@ function recordTerminalTranscript(
       : mergeCollectedItems(byIndex, fallbackItems),
     instructions: record.instructions,
     readableReasoning: record.readableReasoning,
+    route: record.route,
+    kept: record.kept,
   })
 }
 

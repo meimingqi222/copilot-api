@@ -22,8 +22,9 @@ contract as translated Responses requests.
 in-memory cache in `src/services/protocols/openai-responses-transcript.ts` remains
 best effort at storing history, but its misses cannot silently erase context.
 Cache hits, first turns, default upstream id passthrough and translated Chat
-requests keep their existing behavior. Other connections cannot borrow a cached
-transcript to avoid this error.
+requests keep their existing behavior. A caller's own history is no longer keyed
+by connection, so another account of the same caller may replay it; see
+`2026-12-15-native-responses-continuation-follows-magpie.md`.
 
 ## Alternatives considered
 
@@ -44,7 +45,14 @@ This is independent from the foreign-thinking encoding policy owned by
 Regression coverage:
 
 - `tests/openai-responses-strip-previous.test.ts::cache miss rejects instead of silently losing history`
-- `tests/openai-responses-strip-previous.test.ts::transcripts are isolated per connection`
+- `tests/openai-responses-strip-previous.test.ts::another account gets the history whole, its foreign ids dropped; another caller misses`
 
 The original implementation naturally failed the new rejection assertions;
 excerpts are in `.agents/notes-evidence/responses-cache-miss-before.log`.
+
+## Superseded
+
+`Partly-superseded-by: 2026-12-15-native-responses-continuation-follows-magpie.md`
+
+Keying history by connection, and refusing to let another account of the same
+caller replay it, is replaced. A miss still rejects exactly as decided here.

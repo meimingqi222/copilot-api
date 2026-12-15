@@ -27,6 +27,7 @@ import {
   updateConnection,
 } from "~/lib/provider-connections"
 import { openAIResponsesCompatibleAdapter } from "~/services/protocols/openai-responses"
+import { clearResponsesDeltaLapsesForTest } from "~/services/protocols/openai-responses-continuation"
 import {
   clearStatelessTranscriptsForTest,
   getStatelessTranscript,
@@ -35,6 +36,8 @@ import {
 } from "~/services/protocols/openai-responses-transcript"
 
 const originalFetch = globalThis.fetch
+/** Transcripts are the caller's; these tests run without one. */
+const SCOPE = "native:anonymous"
 
 afterEach(() => {
   globalThis.fetch = originalFetch
@@ -365,7 +368,7 @@ describe("openai-responses stripPreviousResponseId", () => {
         : input,
       )
       expect(payload).toEqual(original)
-      const cached = getStatelessTranscript("atria-asi", "resp_done")
+      const cached = getStatelessTranscript(SCOPE, "resp_done")
       expect(cached?.input).toEqual(
         replay ?
           [
@@ -712,7 +715,7 @@ describe("openai-responses transcript replay", () => {
               .response,
           )
         expect(payload).toEqual(original)
-        const cached = getStatelessTranscript("atria-asi", `resp_${round}`)
+        const cached = getStatelessTranscript(SCOPE, `resp_${round}`)
         const cachedThoughts = cached?.input.filter(
           (item) => (item as { type?: string }).type === "reasoning",
         )
@@ -763,18 +766,39 @@ describe("openai-responses transcript replay", () => {
     },
   )
 
-  test("transcripts are isolated per connection", async () => {
+  test("another account gets the history whole, its foreign ids dropped; another caller misses", async () => {
     await runTurn1()
+    const sent = await runTurn2(
+      {
+        model: "Atria-Dawn-Preview",
+        input: "standalone?",
+        previous_response_id: "resp_1",
+        stream: false,
+      },
+      "other-conn",
+    )
+    expect(sent["input"]).toEqual([
+      ...turn1Input,
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "input_text", text: "ok" }],
+      },
+      { role: "user", content: "standalone?" },
+    ])
     await expect(
-      runTurn2(
-        {
+      openAIResponsesCompatibleAdapter.createResponses?.({
+        target: buildTarget(),
+        connection: buildConnection({ stripPreviousResponseId: true }),
+        credential: buildCredential(),
+        ctx: { transcriptScopeId: "someone-else" },
+        payload: {
           model: "Atria-Dawn-Preview",
-          input: "standalone?",
+          input: "steal",
           previous_response_id: "resp_1",
           stream: false,
         },
-        "other-conn",
-      ),
+      }),
     ).rejects.toMatchObject({ response: { status: 400 } })
   })
 
@@ -834,7 +858,7 @@ describe("openai-responses transcript replay", () => {
     ).response
     await drain(stream)
 
-    expect(getStatelessTranscript("atria-asi", "resp_s1")?.input).toEqual([
+    expect(getStatelessTranscript(SCOPE, "resp_s1")?.input).toEqual([
       ...turn1Input,
       ...turn1Output,
     ])
@@ -913,7 +937,7 @@ describe("openai-responses translated targets", () => {
     >
     expect("previous_response_id" in sent).toBe(false)
     expect(sent["input"]).toEqual(delta)
-    expect(getStatelessTranscript("atria-asi", "resp_t")).toBeUndefined()
+    expect(getStatelessTranscript(SCOPE, "resp_t")).toBeUndefined()
   })
 
   test("translated streaming targets are not recorded", async () => {
@@ -948,7 +972,7 @@ describe("openai-responses translated targets", () => {
     ).response
     await drain(stream)
 
-    expect(getStatelessTranscript("atria-asi", "resp_ts")).toBeUndefined()
+    expect(getStatelessTranscript(SCOPE, "resp_ts")).toBeUndefined()
   })
 })
 
@@ -1019,5 +1043,137 @@ describe("snoopResponsesStreamForTranscript", () => {
 
     expect(seen).toHaveLength(payloads.length)
     expect(getStatelessTranscript("c1", "resp_big")).toBeUndefined()
+  })
+})
+
+describe("native continuation (Magpie's prev_response)", () => {
+  const hi = [{ role: "user" as const, content: "hi" }]
+  const answer = {
+    id: "msg_1",
+    type: "message",
+    role: "assistant",
+    content: [{ type: "output_text", text: "ok" }],
+  }
+  function reply(status: number, body: Record<string, unknown>): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    })
+  }
+  function sequence(replies: Array<() => Response>, sent: Array<unknown>) {
+    let i = 0
+    globalThis.fetch = mock((_url: unknown, init?: { body?: unknown }) => {
+      sent.push(JSON.parse(String(init?.body ?? "{}")))
+      return Promise.resolve(replies[Math.min(i++, replies.length - 1)]!())
+    }) as unknown as typeof fetch
+  }
+  const run = (baseUrl: string, input: unknown, extra = {}, id = "c1") =>
+    openAIResponsesCompatibleAdapter.createResponses?.({
+      target: buildTarget({ connectionId: id }),
+      connection: buildConnection({ id, baseUrl }),
+      credential: buildCredential(),
+      payload: { model: "m", input, stream: false, ...extra } as never,
+    })
+
+  beforeEach(() => clearResponsesDeltaLapsesForTest())
+
+  test("OpenAI gets the delta; another account gets the whole conversation", async () => {
+    const sent: Array<Record<string, unknown>> = []
+    sequence(
+      [
+        () => reply(200, { id: "resp_1", output: [answer] }),
+        () => reply(200, { id: "resp_2", output: [] }),
+      ],
+      sent,
+    )
+    await run("https://api.openai.com/v1", hi)
+    await run("https://api.openai.com/v1", "next", {
+      previous_response_id: "resp_1",
+    })
+    expect(sent[1]).toMatchObject({
+      previous_response_id: "resp_1",
+      input: "next",
+    })
+    await run(
+      "https://api.openai.com/v1",
+      "elsewhere",
+      { previous_response_id: "resp_1" },
+      "c2",
+    )
+    expect(sent[2]?.previous_response_id).toBeUndefined()
+    expect(sent[2]?.input).toEqual([
+      ...hi,
+      { type: "message", role: "assistant", content: answer.content },
+      { role: "user", content: "elsewhere" },
+    ])
+  })
+
+  test("a refused delta is sent again whole", async () => {
+    const sent: Array<Record<string, unknown>> = []
+    sequence(
+      [
+        () => reply(200, { id: "resp_1", output: [answer] }),
+        () =>
+          reply(400, {
+            error: { code: "previous_response_not_found", message: "gone" },
+          }),
+        () => reply(200, { id: "resp_2", output: [] }),
+      ],
+      sent,
+    )
+    await run("https://api.openai.com/v1", hi)
+    const result = await run("https://api.openai.com/v1", "next", {
+      previous_response_id: "resp_1",
+    })
+    expect((result?.response as { id: string }).id).toBe("resp_2")
+    expect(sent[2]?.previous_response_id).toBeUndefined()
+    expect(JSON.stringify(sent[2]?.input)).toContain('"hi"')
+  })
+
+  test("a relay that does not echo the id is sent whole, then whole for a day", async () => {
+    const sent: Array<Record<string, unknown>> = []
+    sequence(
+      [
+        () => reply(200, { id: "resp_1", output: [answer] }),
+        () => reply(200, { id: "resp_2", output: [] }),
+        () => reply(200, { id: "resp_3", output: [] }),
+        () => reply(200, { id: "resp_4", output: [] }),
+      ],
+      sent,
+    )
+    await run("https://relay.test/v1", hi)
+    await run("https://relay.test/v1", "next", {
+      previous_response_id: "resp_1",
+    })
+    expect(sent[1]?.previous_response_id).toBe("resp_1")
+    expect(sent[2]?.previous_response_id).toBeUndefined()
+    expect(JSON.stringify(sent[2]?.input)).toContain('"hi"')
+    await run("https://relay.test/v1", "again", {
+      previous_response_id: "resp_3",
+    })
+    expect(sent[3]?.previous_response_id).toBeUndefined()
+    expect(sent).toHaveLength(4)
+  })
+
+  test("a relay that echoes the id keeps getting deltas", async () => {
+    const sent: Array<Record<string, unknown>> = []
+    sequence(
+      [
+        () => reply(200, { id: "resp_1", output: [answer] }),
+        () =>
+          reply(200, {
+            id: "resp_2",
+            previous_response_id: "resp_1",
+            output: [],
+          }),
+      ],
+      sent,
+    )
+    await run("https://relay.test/v1", hi)
+    await run("https://relay.test/v1", "next", {
+      previous_response_id: "resp_1",
+    })
+    expect(sent).toHaveLength(2)
+    expect(sent[1]?.input).toBe("next")
   })
 })
