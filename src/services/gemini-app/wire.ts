@@ -10,7 +10,7 @@
 import { randomUUID } from "node:crypto"
 
 const CLIENT_VERSION = "1.135.1.1291"
-const MAX_FRAME_BYTES = 16 * 1024 * 1024
+const MAX_FRAME_BYTES = 1024 * 1024
 
 function varint(value: number): Buffer {
   let n = BigInt(value)
@@ -186,7 +186,12 @@ export interface GeminiAppFrame {
   /** The reply so far (cumulative), when this frame carries one. */
   text?: string
   completed: boolean
-  /** BardModeDowngradeReason; 2/3/6/8 mean the account's quota ran out. */
+  responseId?: string
+  fallback?: number
+  attribution?: string
+  resolvedModeCategory?: number
+  thinkingLevel?: number
+  /** BardModeDowngradeReason, distinct from the gRPC status. */
   downgradeReason?: number
   /** The upstream conversation this reply belongs to. */
   conversationId?: string
@@ -218,16 +223,26 @@ export function decodeGeminiAppFrame(buf: Buffer): GeminiAppFrame | undefined {
   const conversationId =
     ids && message(parseFields(ids.payload), 1)?.payload.toString("utf8")
   let text: string | undefined
+  let responseId: string | undefined
   for (const model of fields.filter((f) => f.number === 1 && f.wire === 2)) {
-    const display = message(parseFields(model.payload), 2)
+    const item = parseFields(model.payload)
+    const id = message(item, 1)?.payload.toString("utf8")
+    responseId ??= id
+    const display = message(item, 2)
     const value = display && message(parseFields(display.payload), 1)
     if (value) {
+      responseId = id
       text = value.payload.toString("utf8")
       break
     }
   }
   return {
     text,
+    responseId,
+    fallback: scalar(fields, 11),
+    attribution: message(fields, 30)?.payload.toString("utf8"),
+    resolvedModeCategory: scalar(fields, 41),
+    thinkingLevel: scalar(fields, 42),
     completed: scalar(fields, 9) === 1,
     downgradeReason: scalar(fields, 31),
     ...(conversationId ? { conversationId } : {}),
@@ -276,25 +291,39 @@ export function decodeGeminiAppUsage(buf: Buffer): Array<GeminiAppUsageRow> {
 
 /** Splits a byte stream into gRPC messages. */
 export class GrpcFrameReader {
-  private buffer = Buffer.alloc(0)
+  private readonly header = Buffer.alloc(5)
+  private body?: Buffer
+  private filled = 0
 
   push(chunk: Buffer): Array<Buffer> {
-    this.buffer = Buffer.concat([this.buffer, chunk])
     const out: Array<Buffer> = []
-    while (this.buffer.length >= 5) {
-      if (this.buffer[0] !== 0)
+    let offset = 0
+    while (offset < chunk.length) {
+      const target = this.body ?? this.header
+      const copied = chunk.copy(target, this.filled, offset)
+      offset += copied
+      this.filled += copied
+      if (this.filled < target.length) break
+      this.filled = 0
+      if (this.body) {
+        out.push(this.body)
+        this.body = undefined
+        continue
+      }
+      if (this.header[0] !== 0)
         throw new Error("Gemini App: compressed gRPC frame")
-      const length = this.buffer.readUInt32BE(1)
+      const length = this.header.readUInt32BE(1)
       if (length > MAX_FRAME_BYTES)
         throw new Error("Gemini App: frame too large")
-      if (this.buffer.length < 5 + length) break
-      out.push(this.buffer.subarray(5, 5 + length))
-      this.buffer = this.buffer.subarray(5 + length)
+      if (offset + length <= chunk.length) {
+        out.push(chunk.subarray(offset, offset + length))
+        offset += length
+      } else this.body = Buffer.allocUnsafe(length)
     }
     return out
   }
 
   get pending(): boolean {
-    return this.buffer.length > 0
+    return this.filled > 0 || !!this.body
   }
 }

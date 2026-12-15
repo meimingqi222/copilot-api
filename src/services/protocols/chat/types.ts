@@ -134,6 +134,8 @@ interface ChoiceNonStreaming {
 export interface ChatCompletionsPayload {
   messages: Array<Message>
   model: string
+  store?: boolean | null
+  parallel_tool_calls?: boolean | null
   temperature?: number | null
   top_p?: number | null
   max_tokens?: number | null

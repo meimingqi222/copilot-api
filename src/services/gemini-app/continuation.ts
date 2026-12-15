@@ -16,6 +16,8 @@
 
 import { createHash } from "node:crypto"
 
+import { resolveTranscriptScopeId } from "~/lib/request-scope"
+import type { RequestExecutionContext } from "~/services/providers/runtime"
 import type { ChatCompletionsPayload } from "~/services/protocols/chat/types"
 
 import {
@@ -27,6 +29,7 @@ import {
 import type { GeminiAppHandle } from "./wire"
 
 const MAX_HEADS = 256
+const MAX_OWNER_HEADS = 8
 const IDLE_TTL_MS = 25 * 60_000
 const MAX_AGE_MS = 60 * 60_000
 const MAX_TURNS = 64
@@ -37,6 +40,7 @@ const MAX_TURNS = 64
  */
 interface Trail {
   connectionId: string
+  owner: string
   policy: string
   messages: Array<Fingerprint>
   /** Our reply as hashed, to locate where a client's echo of it differs. */
@@ -271,6 +275,7 @@ export interface GeminiAppReply {
 interface GeminiAppPrefixPlan {
   /** Key of the head this request can continue, when its shape allows one. */
   key?: string
+  canResume: (account: string) => boolean
   /** First message the continued conversation has not seen yet. */
   from: number
   /** Key the next request will look up once `reply` is appended. */
@@ -289,22 +294,43 @@ interface GeminiAppPrefixPlan {
 export function planGeminiAppPrefix(
   connectionId: string,
   payload: ChatCompletionsPayload,
+  ctx?: RequestExecutionContext,
 ): GeminiAppPrefixPlan | undefined {
-  if (!geminiAppPrefixReuseEnabled() || payload.response_format) return
+  if (
+    !geminiAppPrefixReuseEnabled()
+    || payload.response_format
+    || payload.store === false
+    || ctx?.disableContinuation
+  )
+    return
   // A prefilled reply reaches the client merged with ours, so the history the
   // next request sends would never match the key stored for it.
   if (payload.messages.at(-1)?.role === "assistant") return
+  const owner =
+    ctx?.c ?
+      resolveTranscriptScopeId(ctx.c)
+    : (ctx?.transcriptScopeId ?? "anonymous")
+  const partition = createHash("sha256")
+    .update(
+      JSON.stringify([
+        owner,
+        ctx?.conversationScopeId,
+        ctx?.executionSessionId,
+        payload.prompt_cache_key,
+        payload.user,
+      ]),
+    )
+    .digest("hex")
+  const scope = (account: string) => `${partition}:${account}`
   const policy = JSON.stringify({
     model: payload.model,
     tools: geminiAppTools(payload),
     choice: payload.tool_choice ?? null,
-    parallel:
-      (payload as { parallel_tool_calls?: unknown }).parallel_tool_calls
-      ?? null,
+    parallel: payload.parallel_tool_calls ?? null,
   })
   const normalized = payload.messages.map(normalize)
   const hash = (messages: Array<unknown>) => {
-    const h = createHash("sha256").update(`v1\0${connectionId}\0${policy}`)
+    const h = createHash("sha256").update(policy)
     for (const message of messages) h.update(`\0${JSON.stringify(message)}`)
     return h.digest("hex")
   }
@@ -332,7 +358,8 @@ export function planGeminiAppPrefix(
     messages: Array<NormalizedMessage>,
     reply?: NormalizedMessage,
   ): Trail => ({
-    connectionId,
+    connectionId: scope(connectionId),
+    owner,
     policy: digest(policy),
     messages: [...messages, ...(reply ? [reply] : [])].map(fingerprint),
     ...(reply ?
@@ -344,17 +371,20 @@ export function planGeminiAppPrefix(
       }
     : {}),
   })
+  // Hash the transcript once, regardless of how many accounts can serve it.
+  const prefix =
+    continuable ?
+      hash([...normalized.slice(0, last), prefixReply(normalized[last]!)])
+    : undefined
   return {
-    ...(continuable ?
-      {
-        key: hash([
-          ...normalized.slice(0, last),
-          prefixReply(normalized[last]!),
-        ]),
-      }
-    : {}),
+    key: prefix && `${scope(connectionId)}:${prefix}`,
+    canResume(account) {
+      const head = prefix && heads.get(`${scope(account)}:${prefix}`)
+      return !!head && !expired(head, Date.now())
+    },
     from: last + 1,
-    nextKey: (reply) => hash([...normalized, prefixReply(replied(reply))]),
+    nextKey: (reply) =>
+      `${scope(connectionId)}:${hash([...normalized, prefixReply(replied(reply))])}`,
     nextTrail: (reply) => trail(normalized, replied(reply)),
     explainMiss: () =>
       explainMiss(
@@ -398,10 +428,22 @@ export function putGeminiAppHead(
   }
   if (expired(head, now)) return
   // One head per conversation: a seed that reuses an id replaces the old one.
-  for (const [other, entry] of heads) {
-    if (entry.conversationId === head.conversationId) heads.delete(other)
-  }
   heads.delete(key)
+  let oldest: string | undefined
+  let owned = 0
+  for (const [other, entry] of heads) {
+    if (
+      expired(entry, now)
+      || (entry.conversationId === head.conversationId
+        && entry.trail?.connectionId === trail?.connectionId)
+    ) {
+      heads.delete(other)
+    } else if (trail && entry.trail?.owner === trail.owner) {
+      oldest ??= other
+      owned++
+    }
+  }
+  if (oldest && owned >= MAX_OWNER_HEADS) heads.delete(oldest)
   heads.set(key, head)
   while (heads.size > MAX_HEADS) {
     heads.delete(heads.keys().next().value!)

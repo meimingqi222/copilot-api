@@ -1,0 +1,12 @@
+bun test tests/gemini-app.test.ts, before implementation on 8bfc38ce
+26 pass, 5 fail. Synthetic frames and mocked HTTP/2 only.
+
+Expected rejection, received resolved promise:
+- a close without end or a partial gRPC frame cannot finish a turn (close case)
+- a downgrade before conversation confirmation never resends history
+- partial replies never finish or seed continuation, including non-streaming
+- completion may arrive alone but cannot hide a late failure or empty reply (empty case)
+
+downgrade 8 is transient; only 2, 3 and 6 exhaust quota:
+Expected: 2
+Received: undefined

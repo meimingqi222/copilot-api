@@ -289,17 +289,15 @@ function buildExecutionContext(
   options: DispatchOptions,
   current: RequestAdmission,
 ): RequestExecutionContext {
-  if (options.routeKind === "messages") {
-    return {
-      initiator: current.initiator,
-      forwardedHeaders: options.forwardedHeaders,
-      c: options.c,
-    }
-  }
   return {
     initiator: current.initiator,
     c: options.c,
-    ...options.executionContext,
+    conversationScopeId: current.fallbackSessionId ?? current.sessionId,
+    ...("store" in options.payload
+      && options.payload.store === false && { disableContinuation: true }),
+    ...(options.routeKind === "messages" ?
+      { forwardedHeaders: options.forwardedHeaders }
+    : options.executionContext),
   }
 }
 

@@ -59,10 +59,14 @@ export function createOnceAdapter(input: {
     AsyncIterable<CopilotStreamEventLike> | ResponsesResponse
   >
   resolveDispatchModel?: (target: RouteTarget) => string
+  preferredChatTarget?: ProtocolAdapter["preferredChatTarget"]
   translation?: TranslationTraits
 }): ProtocolAdapter {
   const adapter: ProtocolAdapter = {
     protocol: input.protocol,
+    ...(input.preferredChatTarget && {
+      preferredChatTarget: input.preferredChatTarget,
+    }),
     ...(input.translation && { translation: input.translation }),
   }
 

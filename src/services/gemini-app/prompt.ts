@@ -172,7 +172,7 @@ function toolInstruction(
     forced ? `You MUST request only ${forced}.`
     : choice === "required" ? "You MUST request at least one declared tool."
     : "Request tools only when needed.",
-    ...(asRecord(payload)?.parallel_tool_calls === false ?
+    ...(payload.parallel_tool_calls === false ?
       ["Request at most one tool call for this turn."]
     : []),
   ].join("\n")
@@ -342,7 +342,6 @@ export class GeminiAppToolSplitter {
   private inFence = false
   private inTool = false
   private body = ""
-  sawCall = false
 
   private readonly tools: Tools
 
@@ -370,7 +369,6 @@ export class GeminiAppToolSplitter {
       }
     }
     if (!asRecord(args)) unreadable("tool arguments that are not an object")
-    this.sawCall = true
     return {
       kind: "call",
       call: {

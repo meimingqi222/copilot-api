@@ -22,7 +22,7 @@ import {
   GrpcFrameReader,
   type GeminiAppFrame,
   type GeminiAppUsageRow,
-} from "./wire"
+} from "~/services/gemini-app/wire"
 
 const HOST = "robinfrontend-pa.googleapis.com"
 const SERVICE = "/assistant.mobile.robin.RobinService"
@@ -76,7 +76,7 @@ async function tunnel(
   })
   return new Promise((resolve, reject) => {
     const secure = tls.connect(
-      { socket, servername: HOST, ALPNProtocols: ["h2"] },
+      { socket, servername: HOST, ALPNProtocols: ["h2"], signal },
       () => resolve(secure),
     )
     secure.once("error", reject)
@@ -102,7 +102,20 @@ function statusError(
   )
 }
 
-type Item = { message: Buffer } | { end: true } | { error: unknown }
+// Cumulative snapshots repeat prior output. Bound the unread backlog separately
+// from the lifetime traffic, including unrecognised messages and partial frames.
+const MAX_FRAMES = 4096
+const MAX_QUEUED_BYTES = 8 * 1024 * 1024
+const MAX_WIRE_BYTES = 256 * 1024 * 1024
+
+const idleMs = {
+  initial: 60_000,
+  generation: 180_000,
+  text: 15_000,
+  tool: 6_000,
+  completion: 2_000,
+}
+type Phase = keyof typeof idleMs
 
 interface CallInput {
   token: string
@@ -112,28 +125,53 @@ interface CallInput {
   timeoutMs?: number
 }
 
-/** One unary or server-streaming call; yields each gRPC message. */
-async function* openGeminiAppCall(
+/** Decode on arrival so downstream backpressure cannot delay progress clocks. */
+async function* openGeminiAppCall<T>(
   method: string,
   input: CallInput,
-): AsyncGenerator<Buffer> {
-  const { signal } = input
-  signal?.throwIfAborted()
-  const socket =
-    input.proxyUrl ? await tunnel(input.proxyUrl, signal) : undefined
-  const client = http2.connect(
-    `https://${HOST}`,
-    socket ? { createConnection: () => socket } : {},
-  )
-  const queue: Array<Item> = []
+  decode: (message: Buffer, arm: (phase: Phase) => void) => T | undefined,
+): AsyncGenerator<T> {
+  input.signal?.throwIfAborted()
+  const controller = new AbortController()
+  const { signal } = controller
+  const timeoutMs = input.timeoutMs ?? 600_000
+  const timeout = (phase: string) =>
+    controller.abort(upstreamError(504, `Gemini App ${phase} timed out`))
+  const total = setTimeout(() => timeout("total"), timeoutMs)
+  let idle: ReturnType<typeof setTimeout> | undefined
+  const arm = (phase: Phase) => {
+    clearTimeout(idle)
+    idle = setTimeout(() => timeout(phase), idleMs[phase])
+  }
+  if (method === "ProcessQuery") arm("initial")
+  const queue: Array<{ value: T; size: number } | undefined> = []
+  let head = 0
+  let queued = 0
+  let received = 0
+  let frames = 0
+  let pending = 0
+  let socket: tls.TLSSocket | undefined
+  let client: http2.ClientHttp2Session | undefined
+  let request: http2.ClientHttp2Stream | undefined
   let wake: (() => void) | undefined
   let finished = false
-  const push = (item: Item) => {
+  let failure: unknown
+  const cancel = () => controller.abort(input.signal?.reason)
+  const onAbort = () => finish(signal.reason)
+  function finish(error?: unknown) {
     if (finished) return
-    if (!("message" in item)) finished = true
-    queue.push(item)
+    finished = true
+    failure = error
+    if (error !== undefined) queue.length = 0
+    clearTimeout(total)
+    clearTimeout(idle)
+    input.signal?.removeEventListener("abort", cancel)
+    signal.removeEventListener("abort", onAbort)
     wake?.()
-    wake = undefined
+    if (request && !request.closed && !request.readableEnded)
+      request.close(http2.constants.NGHTTP2_CANCEL)
+    if (client) client.close()
+    else socket?.destroy()
   }
 
   let httpStatus = 0
@@ -153,72 +191,99 @@ async function* openGeminiAppCall(
       }
     }
   }
-  const settle = () =>
-    push(
-      httpStatus === 200 && (grpcStatus ?? 0) === 0 ?
-        { end: true }
-      : { error: statusError(httpStatus, grpcStatus, grpcMessage) },
-    )
-
   const reader = new GrpcFrameReader()
-  client.on("error", (error) =>
-    push({
-      error: upstreamError(
-        502,
-        `Gemini App connection failed: ${error.message}`,
-      ),
-    }),
-  )
-  const request = client.request({
-    ":method": "POST",
-    ":path": `${SERVICE}/${method}`,
-    authorization: `Bearer ${input.token}`,
-    "content-type": "application/grpc",
-    "grpc-timeout": `${input.timeoutMs ?? 600_000}m`,
-    te: "trailers",
-    "user-agent": GEMINI_APP_USER_AGENT,
-  })
-  const timer = setTimeout(
-    () => push({ error: upstreamError(504, "Gemini App reply timed out") }),
-    input.timeoutMs ?? 600_000,
-  )
-  const onAbort = () => push({ error: signal?.reason ?? new Error("aborted") })
-  signal?.addEventListener("abort", onAbort, { once: true })
-  request.on("response", readStatus)
-  request.on("trailers", readStatus)
-  request.on("data", (chunk: Buffer) => {
+  const settle = (ended: boolean) => {
+    if (finished) return
+    if (httpStatus !== 200 || (grpcStatus ?? 0) !== 0) {
+      finish(statusError(httpStatus, grpcStatus, grpcMessage))
+    } else if (!ended || reader.pending || request?.rstCode) {
+      finish(upstreamError(502, "Gemini App gRPC stream was truncated"))
+    } else finish()
+  }
+  const data = (chunk: Buffer) => {
+    if (finished) return
+    received += chunk.length
+    if (received > MAX_WIRE_BYTES)
+      return finish(upstreamError(502, "Gemini App wire byte limit exceeded"))
+    pending += chunk.length
+    if (queued + pending > MAX_QUEUED_BYTES)
+      return finish(upstreamError(502, "Gemini App queue limit exceeded"))
     try {
-      for (const message of reader.push(chunk)) push({ message })
-    } catch (error) {
-      push({ error: upstreamError(502, (error as Error).message) })
-    }
-  })
-  request.on("end", settle)
-  request.on("close", settle)
-  request.on("error", (error) =>
-    push({
-      error: upstreamError(502, `Gemini App stream failed: ${error.message}`),
-    }),
-  )
-  request.end(input.body)
-
-  try {
-    for (;;) {
-      const item = queue.shift()
-      if (!item) {
-        await new Promise<void>((resolve) => (wake = resolve))
-        continue
+      for (const message of reader.push(chunk)) {
+        if (++frames > MAX_FRAMES)
+          return finish(
+            upstreamError(502, "Gemini App frame count limit exceeded"),
+          )
+        const size = message.length + 5
+        pending -= size
+        if (frames === 1 && method === "ProcessQuery") arm("generation")
+        const value = decode(message, arm)
+        if (value === undefined) continue
+        queued += size
+        queue.push({ value, size })
       }
-      if ("message" in item) yield item.message
-      else if ("error" in item) throw item.error
-      else return
+      if (head < queue.length) wake?.()
+    } catch (error) {
+      finish(unreadable(error))
     }
+  }
+  input.signal?.addEventListener("abort", cancel, { once: true })
+  try {
+    if (input.proxyUrl) socket = await tunnel(input.proxyUrl, signal)
+    signal.throwIfAborted()
+    signal.addEventListener("abort", onAbort, { once: true })
+    const secure = socket
+    client = http2.connect(
+      `https://${HOST}`,
+      secure ? { createConnection: () => secure } : {},
+    )
+    client.on("error", (error) =>
+      finish(
+        upstreamError(502, `Gemini App connection failed: ${error.message}`),
+      ),
+    )
+    request = client.request({
+      ":method": "POST",
+      ":path": `${SERVICE}/${method}`,
+      authorization: `Bearer ${input.token}`,
+      "content-type": "application/grpc",
+      "grpc-timeout": `${timeoutMs}m`,
+      te: "trailers",
+      "user-agent": GEMINI_APP_USER_AGENT,
+    })
+    request.on("response", readStatus)
+    request.on("trailers", readStatus)
+    request.on("data", data)
+    request.on("end", () => settle(true))
+    request.on("close", () => settle(false))
+    request.on("error", (error) =>
+      finish(upstreamError(502, `Gemini App stream failed: ${error.message}`)),
+    )
+    request.end(input.body)
+
+    for (;;) {
+      input.signal?.throwIfAborted()
+      if (failure !== undefined) throw failure
+      const item = queue[head]
+      if (item) {
+        queue[head++] = undefined
+        queued -= item.size
+        if (head === queue.length) {
+          head = 0
+          queue.length = 0
+        }
+        yield item.value
+      } else {
+        if (finished) return
+        await new Promise<void>((resolve) => (wake = resolve))
+        wake = undefined
+      }
+    }
+  } catch (error) {
+    signal.throwIfAborted()
+    throw error
   } finally {
-    finished = true
-    clearTimeout(timer)
-    signal?.removeEventListener("abort", onAbort)
-    if (!request.closed) request.close(http2.constants.NGHTTP2_CANCEL)
-    client.close()
+    finish()
   }
 }
 
@@ -232,15 +297,28 @@ function unreadable(error: unknown): HTTPError {
 export async function* openGeminiAppTurn(
   input: CallInput,
 ): AsyncGenerator<GeminiAppFrame> {
-  for await (const message of openGeminiAppCall("ProcessQuery", input)) {
-    let frame: GeminiAppFrame | undefined
-    try {
-      frame = decodeGeminiAppFrame(message)
-    } catch (error) {
-      throw unreadable(error)
+  let length = 0
+  let completed = false
+  yield* openGeminiAppCall("ProcessQuery", input, (message, arm) => {
+    const frame = decodeGeminiAppFrame(message)
+    if (!frame) return frame
+    const text = frame.text ?? ""
+    // Completion belongs to the current snapshot, not the whole stream.
+    if (text.length <= length && (completed || !frame.completed)) return frame
+    length = Math.max(length, text.length)
+    completed = frame.completed
+    if (completed) {
+      // Still require clean EOF: a timeout cannot stand in for late trailers.
+      arm("completion")
+    } else {
+      // Only shorten the wait after a closed tool fence, not mid-arguments.
+      const closedTool =
+        text.trimEnd().endsWith("\n```")
+        && /^ {0,3}```[ \t]*tool_call[ \t]*\r?$/m.test(text)
+      arm(closedTool ? "tool" : "text")
     }
-    if (frame) yield frame
-  }
+    return frame
+  })
 }
 
 /** The account's usage windows; the request is an empty message. */
@@ -249,16 +327,16 @@ export async function fetchGeminiAppUsage(
 ): Promise<Array<GeminiAppUsageRow>> {
   const rows: Array<GeminiAppUsageRow> = []
   const body = Buffer.alloc(5) // one empty gRPC message
-  for await (const message of openGeminiAppCall("GetUsageInfo", {
-    timeoutMs: 15_000,
-    ...input,
-    body,
-  })) {
-    try {
-      rows.push(...decodeGeminiAppUsage(message))
-    } catch (error) {
-      throw unreadable(error)
-    }
+  for await (const batch of openGeminiAppCall(
+    "GetUsageInfo",
+    {
+      timeoutMs: 15_000,
+      ...input,
+      body,
+    },
+    decodeGeminiAppUsage,
+  )) {
+    rows.push(...batch)
   }
   return rows
 }

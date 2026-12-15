@@ -1,4 +1,6 @@
 import type { Context } from "hono"
+import { getProtocolAdapter } from "~/services/protocols/registry"
+import type { ChatCompletionsPayload } from "~/services/protocols/chat/types"
 
 import type { ProtectedRouteKind } from "~/lib/protected-routes"
 import type {
@@ -567,6 +569,7 @@ function buildAdmissionCandidates(
 }
 
 interface AdmissionTargetSession {
+  c: Context
   sessionId?: string
   fallbackSessionId?: string
   turnKey?: string
@@ -584,7 +587,30 @@ function selectAdmissionTarget(
   session: AdmissionTargetSession,
   preview = false,
 ): RouteTarget | null {
-  const previewOption = preview ? { advanceRoundRobin: false } : {}
+  const previewOption = {
+    ...(preview && { advanceRoundRobin: false }),
+    prefer:
+      options.endpoint === "chat" && options.sessionPayload ?
+        (pool: readonly RouteTarget[]) => {
+          const first = pool[0]!
+          const hint = getProtocolAdapter(first.protocol)?.preferredChatTarget
+          if (
+            !hint
+            || !pool.every(
+              (t) =>
+                !t.isTranslated
+                && t.protocol === first.protocol
+                && t.upstreamModelId === first.upstreamModelId,
+            )
+          )
+            return
+          return hint(pool, options.sessionPayload as ChatCompletionsPayload, {
+            c: session.c,
+            conversationScopeId: session.fallbackSessionId ?? session.sessionId,
+          })
+        }
+      : undefined,
+  }
   if (decision && decision.members.length > 0) {
     return selectGroupRouteTarget(decision.members, {
       routing: decision.routing,
@@ -908,6 +934,7 @@ async function prepareRequestAdmissionImpl(
   })
   const sessionTurn = extractSessionTurn(options.sessionPayload)
   const targetSession = {
+    c,
     sessionId: sessionIds.primaryId || undefined,
     fallbackSessionId: sessionIds.fallbackId || undefined,
     turnKey: sessionTurn.turnKey || undefined,

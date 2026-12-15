@@ -8,11 +8,14 @@
  * into Chat deltas and lifts ```tool_call fences into `tool_calls`.
  */
 
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
-import { HTTPError } from "~/lib/error"
+import { HTTPError, LocalPayloadUnsupportedError } from "~/lib/error"
 import { logger } from "~/lib/logger"
-import { getConnectionProxyUrl } from "~/lib/provider-connections"
+import {
+  getConnectionProxyUrl,
+  getProviderConnection,
+} from "~/lib/provider-connections"
 import type {
   ApiCredential,
   ProviderConnection,
@@ -32,11 +35,9 @@ import {
 import {
   buildGeminiAppDeltaPrompt,
   buildGeminiAppPrompt,
-  geminiAppTools,
-  GeminiAppToolSplitter,
-  type GeminiAppFragment,
   type GeminiAppImage,
 } from "~/services/gemini-app/prompt"
+import { validatedGeminiAppFragments } from "~/services/gemini-app/output"
 import { openGeminiAppTurn } from "~/services/gemini-app/transport"
 import { uploadGeminiAppImages } from "~/services/gemini-app/upload"
 import { ensureOAuthConnectionAccessToken } from "~/services/oauth/ensure-access-token"
@@ -58,41 +59,88 @@ export const GEMINI_APP_MODES: Readonly<Record<string, number>> = {
   "gemini-flash-lite": 6,
 }
 
-/** BardModeDowngradeReason values that mean the account's quota ran out. */
-const QUOTA_DOWNGRADES = new Set([2, 3, 6, 8])
+const QUOTA_DOWNGRADES = new Map([
+  [2, "QUOTA_EXHAUSTED"],
+  [3, "FAST_FLASH_QUOTA_EXHAUSTED"],
+  [6, "GXU_QUOTA_EXHAUSTED"],
+  [8, "GXU_BUDGET_LOW"],
+])
 
-function quotaError(): HTTPError {
+const ATTRIBUTIONS = new Map([
+  [1, /\bhydrogen\b/i],
+  [3, /\bneon\b/i],
+  [8, /\bcarbon\b/i],
+])
+
+function checkDowngrade(frame: GeminiAppFrame, mode?: number): void {
+  const { downgradeReason, resolvedModeCategory: actual, attribution } = frame
+  const code = downgradeReason && QUOTA_DOWNGRADES.get(downgradeReason)
+  if (!code) {
+    if (frame.thinkingLevel !== undefined && frame.thinkingLevel > 4)
+      throw invalidReply("Gemini App invalid thinking level")
+    const expected = mode && ATTRIBUTIONS.get(mode)
+    // Setup frames can have mode zero and placeholder attribution.
+    const resolved = actual || frame.text || frame.completed
+    if (
+      downgradeReason
+      || frame.fallback === 1
+      || (actual && mode && actual !== mode)
+      || (resolved && attribution && expected && !expected.test(attribution))
+    ) {
+      throw invalidReply(
+        `Gemini App model mismatch: requested=${mode ?? "-"} actual=${actual ?? "-"} fallback=${frame.fallback ?? 0} reason=${downgradeReason ?? 0}`,
+      )
+    }
+    return
+  }
+  const message = `Gemini App downgrade ${downgradeReason}: ${code}`
   const body = JSON.stringify({
-    error: { message: "Gemini App quota exhausted", type: "rate_limit_error" },
+    error: { message, type: "rate_limit_error", code, downgradeReason },
   })
-  return new HTTPError(
-    "Gemini App quota exhausted",
-    new Response(body, { status: 429 }),
-    body,
-  )
+  throw new HTTPError(message, new Response(body, { status: 429 }), body)
+}
+
+function invalidReply(message: string): HTTPError {
+  return new HTTPError(message, new Response(message, { status: 502 }), message)
 }
 
 /** Cumulative reply snapshots → appended text. */
 export async function* geminiAppDeltas(
   frames: AsyncIterable<GeminiAppFrame>,
+  mode?: number,
 ): AsyncGenerator<string> {
   let seen = ""
+  let completed = false
+  let responseId: string | undefined
+  let conversationId: string | undefined
   for await (const frame of frames) {
-    if (frame.downgradeReason && QUOTA_DOWNGRADES.has(frame.downgradeReason))
-      throw quotaError()
-    const text = frame.text
-    if (text === undefined || text.length <= seen.length) continue
-    if (!text.startsWith(seen)) {
-      const message = "Gemini App rewrote a reply it had already sent"
-      throw new HTTPError(
-        message,
-        new Response(message, { status: 502 }),
-        message,
-      )
+    checkDowngrade(frame, mode)
+    if (frame.responseId && responseId && frame.responseId !== responseId) {
+      throw invalidReply("Gemini App changed response identity")
     }
+    responseId ||= frame.responseId
+    conversationId ||= frame.handle?.conversationId ?? frame.conversationId
+    if (
+      (frame.handle && frame.handle.conversationId !== conversationId)
+      || (frame.conversationId && frame.conversationId !== conversationId)
+    ) {
+      throw invalidReply("Gemini App changed conversation identity")
+    }
+    const text = frame.text
+    if (text === undefined || text === seen) {
+      completed ||= frame.completed
+      continue
+    }
+    if (!text.startsWith(seen)) {
+      throw invalidReply("Gemini App rewrote a reply it had already sent")
+    }
+    // Completion belongs to the exact snapshot, not the whole RPC.
+    completed = frame.completed
     yield text.slice(seen.length)
     seen = text
   }
+  if (!completed) throw invalidReply("Gemini App reply ended before completion")
+  if (!seen.trim()) throw invalidReply("Gemini App returned an empty reply")
 }
 
 /** gemini-app2api's ratio; the App reports no token counts of its own. */
@@ -118,7 +166,6 @@ export async function* geminiAppChatEvents(
   payload: ChatCompletionsPayload,
   options: ChatEventOptions = {},
 ): AsyncGenerator<CopilotStreamEvent> {
-  const splitter = new GeminiAppToolSplitter(geminiAppTools(payload))
   const reply: GeminiAppReply = { content: "", calls: [] }
   let outputChars = 0
   const id = `chatcmpl-${randomUUID()}`
@@ -149,39 +196,34 @@ export async function* geminiAppChatEvents(
     first = false
     return event
   }
-  function* emit(fragments: Array<GeminiAppFragment>) {
-    for (const fragment of fragments) {
-      if (fragment.kind === "text") {
-        reply.content += fragment.text
-        outputChars += fragment.text.length
-        yield chunk({ content: fragment.text })
-      } else {
-        reply.calls.push(fragment.call)
-        outputChars +=
-          fragment.call.name.length + fragment.call.arguments.length
-        yield chunk({
-          tool_calls: [
-            {
-              index: calls++,
-              id: fragment.call.id,
-              type: "function",
-              function: {
-                name: fragment.call.name,
-                arguments: fragment.call.arguments,
-              },
+  for await (const fragment of validatedGeminiAppFragments(deltas, payload)) {
+    if (fragment.kind === "text") {
+      reply.content += fragment.text
+      outputChars += fragment.text.length
+      yield chunk({ content: fragment.text })
+    } else {
+      reply.calls.push(fragment.call)
+      outputChars += fragment.call.name.length + fragment.call.arguments.length
+      yield chunk({
+        tool_calls: [
+          {
+            index: calls++,
+            id: fragment.call.id,
+            type: "function",
+            function: {
+              name: fragment.call.name,
+              arguments: fragment.call.arguments,
             },
-          ],
-        })
-      }
+          },
+        ],
+      })
     }
   }
-  for await (const delta of deltas) yield* emit(splitter.feed(delta))
-  yield* emit(splitter.flush())
   options.onReply?.(reply)
   const prompt = tokens(options.promptChars ?? 0)
   const completion = tokens(outputChars)
   const cached = Math.min(prompt, tokens(options.cachedChars?.() ?? 0))
-  yield chunk({}, splitter.sawCall ? "tool_calls" : "stop", {
+  yield chunk({}, calls ? "tool_calls" : "stop", {
     prompt_tokens: prompt,
     completion_tokens: completion,
     total_tokens: prompt + completion,
@@ -233,15 +275,12 @@ async function* turnFrames(
     return
   }
   if (head.done) return
-  yield head.value
-  yield* first
-}
-
-/** Failures a full replay could not fix either. */
-function final(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return true
-  const status = error instanceof HTTPError ? error.response.status : 0
-  return status === 401 || status === 403 || status === 429
+  try {
+    yield head.value
+    yield* first
+  } finally {
+    await first.return(undefined)
+  }
 }
 
 /**
@@ -254,6 +293,7 @@ export async function* continuedGeminiAppFrames(input: {
   delta: () => Promise<Buffer>
   full: () => Promise<Buffer>
   conversationId: string
+  mode?: number
   onFallback: () => void
   signal?: AbortSignal
 }): AsyncGenerator<GeminiAppFrame> {
@@ -262,53 +302,102 @@ export async function* continuedGeminiAppFrames(input: {
   // The App names the continued conversation (1014) before any reply text;
   // a reply without it may come from a conversation that lost the history.
   let verified = false
-  const refuse = (message: string) =>
-    new HTTPError(message, new Response(message, { status: 502 }), message)
-  try {
-    for await (const frame of input.open(input.delta)) {
-      const id = frame.handle?.conversationId ?? frame.conversationId
-      if (id && id !== input.conversationId) {
-        throw refuse("Gemini App continued a different conversation")
-      }
-      if (id) verified = true
-      if (started) yield frame
-      else if (frame.text || frame.completed) {
-        if (!verified) {
-          throw refuse("Gemini App did not confirm the continued conversation")
-        }
-        started = true
-        yield* held
-        yield frame
-      } else held.push(frame)
+  let refused = false
+  for await (const frame of input.open(input.delta)) {
+    if (started) {
+      yield frame
+      continue
     }
-    if (!started) {
-      if (!verified) {
-        throw refuse("Gemini App did not confirm the continued conversation")
-      }
+    // Only evidence of a stale handle warrants paying for a full replay.
+    checkDowngrade(frame, input.mode)
+    const id = frame.handle?.conversationId
+    verified ||= Boolean(id || frame.conversationId)
+    const reply = Boolean(frame.text || frame.completed)
+    if (
+      (id && id !== input.conversationId)
+      || (frame.conversationId && frame.conversationId !== input.conversationId)
+      || (reply && !verified)
+    ) {
+      refused = true
+      break
+    }
+    if (!reply) held.push(frame)
+    else {
+      started = true
       yield* held
+      held.length = 0
+      yield frame
     }
-  } catch (error) {
-    if (started || final(error, input.signal)) throw error
+  }
+  if (refused) {
+    input.signal?.throwIfAborted()
     input.onFallback()
     yield* input.open(input.full)
   }
 }
 
-/** Remembers the last handle and conversation the frames carried. */
+/** Only numeric metadata goes into the request log. */
 async function* tapHandle(
   frames: AsyncIterable<GeminiAppFrame>,
-  seen: { handle?: GeminiAppHandle; conversationId?: string },
+  seen: { handle?: GeminiAppHandle; mode?: number; thinking?: number },
 ): AsyncGenerator<GeminiAppFrame> {
   for await (const frame of frames) {
     if (frame.handle) seen.handle = frame.handle
-    if (frame.conversationId) seen.conversationId = frame.conversationId
+    if (frame.resolvedModeCategory) seen.mode = frame.resolvedModeCategory
+    if (frame.thinkingLevel !== undefined) seen.thinking = frame.thinkingLevel
     yield frame
   }
 }
 
+// Token refresh preserves identity; replacing an account under the same
+// connection must invalidate both its continuation and uploaded image IDs.
+function accountScope(connectionId: string, credential: ApiCredential): string {
+  const identity =
+    credential.context?.oauthAccountId || credential.context?.email
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        connectionId,
+        credential.id,
+        typeof identity === "string" && identity.trim() ?
+          identity
+        : credential.value,
+      ]),
+    )
+    .digest("hex")
+}
+
 export const geminiAppNativeAdapter = createOnceAdapter({
   protocol: "gemini-app-native",
-  async chat({ connection, credential }, payload, signal) {
+  preferredChatTarget(candidates, payload, ctx) {
+    if (
+      !Array.isArray(payload.messages)
+      || !payload.messages.some((m) => m.role === "assistant")
+    )
+      return
+    try {
+      const plan = planGeminiAppPrefix(
+        "",
+        { ...payload, model: candidates[0]!.upstreamModelId },
+        ctx,
+      )
+      if (!plan?.key) return
+      return candidates.find((target) => {
+        const credential = getProviderConnection(
+          target.connectionId,
+        )?.credentials.find((item) => item.id === target.credentialId)
+        return (
+          credential
+          && plan.canResume(accountScope(target.connectionId, credential))
+        )
+      })
+    } catch (error) {
+      // Linked images are only resolved at dispatch, never during a preview.
+      if (!(error instanceof LocalPayloadUnsupportedError)) throw error
+      return undefined
+    }
+  },
+  async chat({ connection, credential }, payload, signal, ctx) {
     const mode = GEMINI_APP_MODES[payload.model]
     if (mode === undefined) {
       throw new HTTPError(
@@ -323,13 +412,14 @@ export const geminiAppNativeAdapter = createOnceAdapter({
     })
     const images: Array<GeminiAppImage> = []
     const prompt = buildGeminiAppPrompt(payload, images)
+    const account = accountScope(connection.id, credential)
     const attach = async (
       list: Array<GeminiAppImage>,
     ): Promise<Array<GeminiAppAttachment>> => {
       if (!list.length) return []
       const upload = (token: string) =>
         uploadGeminiAppImages(list, {
-          connectionId: connection.id,
+          connectionId: account,
           token,
           fetch: connectionFetch(connection),
           signal,
@@ -361,7 +451,7 @@ export const geminiAppNativeAdapter = createOnceAdapter({
     async function* open(body: () => Promise<Buffer>) {
       yield* turnFrames(connection, credential, await body(), signal)
     }
-    const plan = planGeminiAppPrefix(connection.id, payload)
+    const plan = planGeminiAppPrefix(account, payload, ctx)
     const head = plan?.key ? takeGeminiAppHead(plan.key) : undefined
     const why = plan?.key && !head ? `; ${plan.explainMiss()}` : ""
     // A continued conversation already holds the earlier images: only the
@@ -381,7 +471,8 @@ export const geminiAppNativeAdapter = createOnceAdapter({
       !plan ? "bypass"
       : continued ? "hit"
       : "miss"
-    const seen: { handle?: GeminiAppHandle; conversationId?: string } = {}
+    const seen: { handle?: GeminiAppHandle; mode?: number; thinking?: number } =
+      {}
     const frames =
       head && delta ?
         continuedGeminiAppFrames({
@@ -396,6 +487,7 @@ export const geminiAppNativeAdapter = createOnceAdapter({
             ),
           full,
           conversationId: head.conversationId,
+          mode,
           signal,
           onFallback: () => {
             continued = false
@@ -405,12 +497,11 @@ export const geminiAppNativeAdapter = createOnceAdapter({
       : open(full)
     const onReply = (reply: GeminiAppReply) => {
       const { handle } = seen
-      const consistent =
-        handle
-        && (!seen.conversationId
-          || seen.conversationId === handle.conversationId)
-        && (!continued || handle.conversationId === head?.conversationId)
-      if (plan && consistent) {
+      if (
+        plan
+        && handle
+        && accountScope(connection.id, credential) === account
+      ) {
         putGeminiAppHead(
           plan.nextKey(reply),
           handle,
@@ -419,11 +510,11 @@ export const geminiAppNativeAdapter = createOnceAdapter({
         )
       }
       logger.info(
-        `Gemini App prefix ${status}: sent ${continued ? delta!.length : prompt.length} of ${prompt.length} chars${plan && !consistent ? ", no handle to keep" : ""}${status === "miss" ? why : ""}`,
+        `Gemini App prefix ${status}: sent ${continued ? delta!.length : prompt.length} of ${prompt.length} chars${plan && !handle ? ", no handle to keep" : ""}${status === "miss" ? why : ""}; requested=${mode} actual=${seen.mode ?? "unknown"} thinking=${seen.thinking ?? "unknown"}`,
       )
     }
     const events = geminiAppChatEvents(
-      geminiAppDeltas(tapHandle(frames, seen)),
+      geminiAppDeltas(tapHandle(frames, seen), mode),
       payload,
       {
         promptChars: prompt.length,
@@ -436,8 +527,12 @@ export const geminiAppNativeAdapter = createOnceAdapter({
       // before the response starts and dispatch can still fail over.
       const first = await events.next()
       return (async function* () {
-        if (!first.done) yield first.value
-        yield* events
+        try {
+          if (!first.done) yield first.value
+          yield* events
+        } finally {
+          await events.return(undefined)
+        }
       })()
     }
     return aggregateSseToResponse(events, payload.model)

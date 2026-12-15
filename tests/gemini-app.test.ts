@@ -1,6 +1,21 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import { EventEmitter } from "node:events"
+import http2 from "node:http2"
+import { Hono } from "hono"
 
 import { HTTPError, LocalPayloadUnsupportedError } from "~/lib/error"
+import {
+  __resetProviderConnectionsForTest,
+  upsertProviderConnection,
+  type ProviderConnection,
+} from "~/lib/provider-connections"
+import { prepareRequestAdmission } from "~/lib/request-admission"
+import { state } from "~/lib/state"
+import { initializeProtocolAdapters } from "~/services/protocols"
+import { dispatchRequest } from "~/services/dispatch/shared"
+import { classifyUpstreamError } from "~/lib/provider-connections/availability"
+import { openGeminiAppTurn } from "~/services/gemini-app/transport"
+import { aggregateSseToResponse } from "~/services/protocols/sse-aggregate"
 import { geminiAppQuotaWindows } from "~/lib/quota/fetchers/gemini-app"
 import {
   clearGeminiAppHeads,
@@ -78,6 +93,51 @@ async function* from<T>(items: Array<T>): AsyncGenerator<T> {
 }
 
 describe("gemini-app wire", () => {
+  test("a close without end or a partial gRPC frame cannot finish a turn", async () => {
+    const stream = Object.assign(new EventEmitter(), {
+      close() {},
+      end(this: EventEmitter) {
+        this.emit("response", { ":status": 200 })
+      },
+    })
+    const client = Object.assign(new EventEmitter(), {
+      request: () => stream,
+      close() {},
+    })
+    const connect = spyOn(http2, "connect").mockReturnValue(
+      client as unknown as http2.ClientHttp2Session,
+    )
+    try {
+      const read = () =>
+        collect(openGeminiAppTurn({ token: "fake", body: Buffer.alloc(0) }))
+      const closed = read()
+      stream.emit("close")
+      await expect(closed).rejects.toMatchObject({ response: { status: 502 } })
+      stream.removeAllListeners()
+      const truncated = read()
+      stream.emit("data", Buffer.from([0, 0, 0, 0, 2, 1]))
+      stream.emit("end")
+      await expect(truncated).rejects.toMatchObject({
+        response: { status: 502 },
+      })
+      stream.removeAllListeners()
+      const limited = read()
+      stream.emit("trailers", { "grpc-status": "8" })
+      stream.emit("end")
+      await expect(limited).rejects.toMatchObject({
+        response: { status: 429 },
+        message: "Gemini App rate limit",
+      })
+      stream.removeAllListeners()
+      const clean = read()
+      stream.emit("end")
+      stream.emit("close")
+      expect(await clean).toEqual([])
+    } finally {
+      connect.mockRestore()
+    }
+  })
+
   test("a turn matches gemini-app2api's encoder byte for byte", () => {
     // Produced by gemini-app2api v1.14.1's native-wire for the same inputs.
     const expected =
@@ -97,19 +157,39 @@ describe("gemini-app wire", () => {
         Buffer.from([...varint(n * 8 + 2), ...varint(b.length)]),
         b,
       ])
-    const reply = field(1, field(2, field(1, Buffer.from("héllo"))))
+    const reply = field(
+      1,
+      Buffer.concat([
+        field(1, Buffer.from("r1")),
+        field(2, field(1, Buffer.from("héllo"))),
+      ]),
+    )
     const frame = field(
       1003,
       field(
         1,
         Buffer.concat([
           reply,
+          field(30, Buffer.from("Gemini Neon")),
+          Buffer.from([
+            ...varint(11 << 3),
+            0,
+            ...varint(41 << 3),
+            3,
+            ...varint(42 << 3),
+            4,
+          ]),
           Buffer.from([...varint(9 << 3), 1, ...varint(31 << 3), 2]),
         ]),
       ),
     )
     expect(decodeGeminiAppFrame(frame)).toEqual({
       text: "héllo",
+      responseId: "r1",
+      attribution: "Gemini Neon",
+      resolvedModeCategory: 3,
+      thinkingLevel: 4,
+      fallback: 0,
       completed: true,
       downgradeReason: 2,
     })
@@ -220,6 +300,29 @@ describe("gemini-app prefix reuse", () => {
     ],
   }
   const handle = { conversationId: "c_1", bytes: Buffer.from("h1") }
+
+  test("storage opt-out and owner quotas apply separately from session isolation", () => {
+    expect(planGeminiAppPrefix("c", { ...turn1, store: false })).toBeUndefined()
+    expect(
+      planGeminiAppPrefix("c", turn1, { disableContinuation: true }),
+    ).toBeUndefined()
+    const seed = (owner: string, session: string) => {
+      const plan = planGeminiAppPrefix("c", turn1, {
+        transcriptScopeId: owner,
+        conversationScopeId: session,
+      })!
+      const reply = { content: "ok", calls: [] }
+      const key = plan.nextKey(reply)
+      putGeminiAppHead(key, handle, undefined, plan.nextTrail(reply))
+      return key
+    }
+    const other = seed("other", "1")
+    const keys = Array.from({ length: 9 }, (_, i) => seed("owner", String(i)))
+    expect(takeGeminiAppHead(keys[0]!)).toBeUndefined()
+    expect(takeGeminiAppHead(other)).toBeDefined()
+    for (const key of keys.slice(1))
+      expect(takeGeminiAppHead(key)).toBeDefined()
+  })
 
   test("the next request finds the handle the reply was stored under", () => {
     const first = planGeminiAppPrefix("conn", turn1)!
@@ -802,6 +905,18 @@ describe("gemini-app continued turn", () => {
     })
   })
 
+  test("a downgrade before conversation confirmation never resends history", async () => {
+    for (const completed of [false, true]) {
+      await expect(
+        run([{ completed, downgradeReason: 8 }]),
+      ).rejects.toMatchObject({ response: { status: 429 } })
+    }
+  })
+
+  test("an EOF without a reply does not trigger a full replay", async () => {
+    expect(await run([])).toEqual({ fellBack: false, texts: [] })
+  })
+
   test("a reply the App never tied to the conversation replays the history", async () => {
     // Without the confirmation the reply may lack every earlier turn.
     expect(await run([{ text: "Hi", completed: true }])).toEqual({
@@ -812,6 +927,12 @@ describe("gemini-app continued turn", () => {
       fellBack: true,
       texts: ["full"],
     })
+    expect(
+      await run([
+        { ...confirmed, conversationId: "c_other" },
+        { text: "Hi", completed: true },
+      ]),
+    ).toEqual({ fellBack: true, texts: ["full"] })
   })
 })
 
@@ -851,14 +972,276 @@ describe("gemini-app reply stream", () => {
     expect(chunks.at(-1).finish_reason).toBe("tool_calls")
   })
 
-  test("a quota downgrade is a 429", async () => {
-    const error = await collect(
-      geminiAppDeltas(
-        from([{ text: "x", completed: false, downgradeReason: 3 }]),
-      ),
-    ).catch((e: unknown) => e)
-    expect((error as HTTPError).response.status).toBe(429)
+  test("partial replies never finish or seed continuation, including non-streaming", async () => {
+    let saved = false
+    const events = () =>
+      geminiAppChatEvents(
+        geminiAppDeltas(from([{ text: "partial\n", completed: false }])),
+        payload,
+        {
+          onReply: () => {
+            saved = true
+          },
+        },
+      )
+    const stream = events()
+    expect((await stream.next()).value?.data).toContain("partial")
+    await expect(stream.next()).rejects.toMatchObject({
+      response: { status: 502 },
+    })
+    await expect(
+      aggregateSseToResponse(events(), payload.model),
+    ).rejects.toMatchObject({ response: { status: 502 } })
+    expect(saved).toBe(false)
   })
+
+  test("a changed snapshot cannot inherit completion or another reply's identity", async () => {
+    const start = {
+      text: "abc",
+      completed: true,
+      responseId: "r",
+      conversationId: "c",
+    }
+    for (const next of [
+      { text: "xyz" },
+      { text: "ab" },
+      { text: "abcdef", completed: false },
+      { responseId: "other" },
+      { conversationId: "other" },
+    ]) {
+      await expect(
+        collect(geminiAppDeltas(from([start, { ...start, ...next }]))),
+      ).rejects.toMatchObject({ response: { status: 502 } })
+    }
+    expect(
+      await collect(
+        geminiAppDeltas(
+          from([
+            start,
+            { ...start, text: "abcdef", completed: false },
+            { completed: true },
+          ]),
+        ),
+      ),
+    ).toEqual(["abc", "def"])
+  })
+
+  test("rejects positive downgrade evidence, not absent or tentative setup metadata", async () => {
+    const reply = {
+      text: "ok",
+      completed: true,
+      resolvedModeCategory: 3,
+      attribution: "Gemini Neon",
+    }
+    for (const evidence of [
+      { resolvedModeCategory: 8 },
+      { fallback: 1 },
+      { thinkingLevel: 5 },
+      { downgradeReason: 9 },
+      { attribution: "Gemini Carbon" },
+    ]) {
+      await expect(
+        geminiAppDeltas(from([{ ...reply, ...evidence }]), 3).next(),
+      ).rejects.toMatchObject({ response: { status: 502 } })
+      await expect(
+        collect(geminiAppDeltas(from([reply, { ...reply, ...evidence }]), 3)),
+      ).rejects.toMatchObject({ response: { status: 502 } })
+    }
+    expect(
+      await collect(
+        geminiAppDeltas(
+          from([
+            { completed: false, resolvedModeCategory: 0, attribution: "setup" },
+            reply,
+          ]),
+          3,
+        ),
+      ),
+    ).toEqual(["ok"])
+    expect(
+      await collect(
+        geminiAppDeltas(from([{ text: "ok", completed: true }]), 3),
+      ),
+    ).toEqual(["ok"])
+  })
+
+  test("completion may arrive alone but cannot hide a late failure or empty reply", async () => {
+    const frames = [
+      { text: "ok", completed: false },
+      { completed: true },
+      { completed: false },
+    ]
+    expect(await collect(geminiAppDeltas(from(frames)))).toEqual(["ok"])
+    const failure = new Error("bad trailer")
+    async function* broken() {
+      yield* frames
+      throw failure
+    }
+    await expect(collect(geminiAppDeltas(broken()))).rejects.toBe(failure)
+    for (const text of [undefined, "  \n"]) {
+      await expect(
+        collect(geminiAppDeltas(from([{ text, completed: true }]))),
+      ).rejects.toMatchObject({ response: { status: 502 } })
+    }
+  })
+
+  test("downgrade 8 is transient; only 2, 3 and 6 exhaust quota", async () => {
+    for (const downgradeReason of [2, 3, 6, 8]) {
+      const error = await collect(
+        geminiAppDeltas(from([{ completed: false, downgradeReason }])),
+      ).catch((e: unknown) => e)
+      if (!(error instanceof HTTPError)) throw new Error("expected HTTPError")
+      const status = error.response.status
+      expect(status).toBe(429)
+      expect(JSON.parse(error.responseBody!).error.downgradeReason).toBe(
+        downgradeReason,
+      )
+      expect(
+        classifyUpstreamError({ status, body: error.responseBody }).kind,
+      ).toBe(downgradeReason === 8 ? "rate_limited" : "quota_exhausted")
+    }
+  })
+})
+
+test("Chat admission prefers a live continuation only for its caller, session and eligible account", async () => {
+  const model = "gemini-neon"
+  const account = (id: string): ProviderConnection => ({
+    id,
+    name: id,
+    baseUrl: "https://example.invalid",
+    protocol: "gemini-app-native",
+    enabled: true,
+    priority: 10,
+    weight: 1,
+    createdAt: 1,
+    credentials: [
+      {
+        id,
+        authMode: "bearer",
+        value: "fake",
+        enabled: true,
+        status: "ready",
+        createdAt: 1,
+        context: { oauthAccountId: id },
+      },
+    ],
+    models: [
+      {
+        publicId: model,
+        upstreamId: model,
+        enabled: true,
+        endpoints: ["chat"],
+      },
+    ],
+  })
+  const a = account("a"),
+    b = account("b")
+  const handle = field(1, Buffer.from("c_1"))
+  const reply = Buffer.concat([
+    field(1, field(2, field(1, Buffer.from("ok")))),
+    field(2, handle),
+    Buffer.from([72, 1]),
+  ])
+  const response = Buffer.concat([
+    field(1003, field(1, reply)),
+    field(1014, field(1, handle)),
+  ])
+  const bodies: Buffer[] = []
+  const client = Object.assign(new EventEmitter(), {
+    close() {},
+    request: () =>
+      Object.assign(new EventEmitter(), {
+        close() {},
+        end(this: EventEmitter, body: Buffer) {
+          bodies.push(body)
+          this.emit("response", { ":status": 200 })
+          this.emit(
+            "data",
+            Buffer.concat([
+              Buffer.from([0, 0, 0, 0, response.length]),
+              response,
+            ]),
+          )
+          this.emit("end")
+        },
+      }),
+  })
+  const connect = spyOn(http2, "connect").mockReturnValue(
+    client as unknown as http2.ClientHttp2Session,
+  )
+  const routing = state.routing
+  __resetProviderConnectionsForTest()
+  try {
+    initializeProtocolAdapters()
+    state.routing = {
+      ...routing,
+      strategy: "fill-first",
+      affinity: "off",
+      sessionAffinity: false,
+    }
+    upsertProviderConnection(b)
+    const app = new Hono()
+    app.post("/", async (c) => {
+      const payload = await c.req.json<ChatCompletionsPayload>()
+      const admission = await prepareRequestAdmission(c, {
+        model,
+        endpoint: "chat",
+        sessionPayload: payload,
+        sessionHeaders: { session_id: c.req.header("session_id") },
+      })
+      if (c.req.query("send"))
+        await dispatchRequest({ routeKind: "chat", payload, c }, admission)
+      return c.text(admission.target.connectionId)
+    })
+    const first = [{ role: "user", content: "start" }]
+    const next = [
+      ...first,
+      { role: "assistant", content: "ok" },
+      { role: "user", content: "continue" },
+    ]
+    const route = async (
+      send = false,
+      owner = "one",
+      session = "s",
+      store = true,
+    ) =>
+      (
+        await app.request(send ? "/?send=1" : "/", {
+          method: "POST",
+          headers: {
+            authorization: owner,
+            session_id: session,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            model,
+            store,
+            messages: bodies.length ? next : first,
+          }),
+        })
+      ).text()
+    expect(await route(true)).toBe("b")
+    upsertProviderConnection(a)
+    expect(await route(false, "other")).toBe("a")
+    expect(await route(false, "one", "different")).toBe("a")
+    expect(await route(false, "one", "s", false)).toBe("a")
+    b.priority = 20
+    expect(await route()).toBe("a")
+    b.priority = 10
+    b.credentials[0]!.context = { oauthAccountId: "replaced" }
+    expect(await route()).toBe("a")
+    b.credentials[0]!.context = { oauthAccountId: "b" }
+    expect(await route()).toBe("b")
+    expect(await route(true)).toBe("b")
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]!.includes(field(6, handle))).toBe(true)
+    expect(bodies[1]!.includes("start")).toBe(false)
+    expect(await route()).toBe("a")
+  } finally {
+    connect.mockRestore()
+    state.routing = routing
+    __resetProviderConnectionsForTest()
+  }
 })
 
 describe("gemini-app sign-in", () => {

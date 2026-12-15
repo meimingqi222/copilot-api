@@ -30,6 +30,9 @@ export interface RequestExecutionContext {
   executionSessionId?: string
   /** Isolation scope for reconnectable in-memory Responses transcripts. */
   transcriptScopeId?: string
+  /** Stable source-wire conversation scope and storage opt-out across translation. */
+  conversationScopeId?: string
+  disableContinuation?: boolean
   /**
    * Cross-wire consumers can aggregate ordered events themselves. Stream-only
    * producers may skip their flat Chat aggregation even for non-streaming requests.

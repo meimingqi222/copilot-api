@@ -177,6 +177,7 @@ export function commitRouteTargetAffinity(
 }
 
 interface SelectRouteTargetOptions {
+  prefer?: (eligible: readonly RouteTarget[]) => RouteTarget | undefined
   /** A group changes policy and binding scope, never the selection algorithm. */
   strategy?: "quota" | "least-used"
   affinityScope?: string
@@ -284,6 +285,13 @@ export function selectRouteTarget(
     options.affinityMode !== undefined ? options.affinityMode !== "off"
     : poolAffinity === undefined ? isSessionAffinityEnabled()
     : poolAffinity !== "off"
+
+  // An exact continuation is stronger than a session-level guess, but never
+  // outranks availability, capacity, explicit priority or native endpoints.
+  if (options.prefer && topConn.length > 1 && !options.rebindAffinity) {
+    const hit = options.prefer(topConn)
+    if (hit && topConn.includes(hit) && !isQuotaSpent(hit)) return hit
+  }
 
   // Session affinity: the model-scoped binding first, then the model-agnostic
   // session binding (so a group that changed model keeps the account), then

@@ -18,6 +18,7 @@ import { selectRouteTarget } from "~/lib/route-target/select"
 import { selectGroupPolicyTarget } from "~/lib/route-target/group-policy"
 
 export interface GroupSelectOptions {
+  prefer?: (eligible: readonly RouteTarget[]) => RouteTarget | undefined
   routing?: GroupRoutingMode
   groupId?: string
   /** Transport constraints are applied before candidates are weighed (WS). */
@@ -90,6 +91,7 @@ export function selectGroupRouteTarget(
       candidates.filter((target) => options.acceptTarget?.(target) ?? true),
       {
         exclude: options.exclude,
+        prefer: options.prefer,
         sessionId: options.sessionId,
         fallbackSessionId: options.fallbackSessionId,
         turnKey: options.turnKey,

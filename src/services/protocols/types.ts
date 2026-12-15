@@ -106,6 +106,13 @@ export interface ProtocolAdapter {
    */
   resolveDispatchModel?(target: RouteTarget): string
 
+  /** Read-only hint among equivalent Chat routes. Never reserve or consume state here. */
+  preferredChatTarget?(
+    candidates: readonly RouteTarget[],
+    payload: ChatCompletionsPayload,
+    ctx: RequestExecutionContext,
+  ): RouteTarget | undefined
+
   /**
    * Handle a model-scoped rate limit (e.g. CodeBuddy 6004) without penalizing
    * the whole credential/connection. Returns `true` when handled.
