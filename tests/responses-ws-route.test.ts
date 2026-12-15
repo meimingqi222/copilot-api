@@ -165,11 +165,12 @@ loopbackTest.each([false, true])(
         },
       }),
     )
-    const first = JSON.parse(await queue.next()) as {
-      object: string
-      output_text: string
-      usage: unknown
+    const firstEvent = JSON.parse(await queue.next()) as {
+      type: string
+      response: { object: string; output_text: string; usage: unknown }
     }
+    expect(firstEvent.type).toBe("response.completed")
+    const first = firstEvent.response
     expect(first.object).toBe("response")
     expect(first.output_text).toBe(firstInput)
     expect(first.usage).toEqual({
@@ -187,10 +188,11 @@ loopbackTest.each([false, true])(
         },
       }),
     )
-    const second = JSON.parse(await queue.next()) as {
-      object: string
-      output_text: string
-    }
+    const second = (
+      JSON.parse(await queue.next()) as {
+        response: { object: string; output_text: string }
+      }
+    ).response
     expect(second.object).toBe("response")
     expect(second.output_text).toBe(secondInput)
 
@@ -441,11 +443,12 @@ loopbackTest.each([422, 500, 503])(
         }),
       )
       const next = JSON.parse(await queue.next()) as {
-        status: string
-        id: string
+        type: string
+        response: { status: string; id: string }
       }
-      expect(next.status).toBe("completed")
-      expect(next.id).toBe("resp_after_error")
+      expect(next.type).toBe("response.completed")
+      expect(next.response.status).toBe("completed")
+      expect(next.response.id).toBe("resp_after_error")
     }
 
     ws.close()

@@ -650,14 +650,22 @@ async function runResponsesAttempt(
       const completionTokens = completedResponse.usage?.output_tokens ?? 0
       usageTps = elapsed > 0 ? completionTokens / (elapsed / 1000) : 0
       usageStreaming = false
-      if (!(await sendJson(ws, result.response, signal))) {
+      const terminal = `response.${result.response.status ?? "completed"}`
+      // An adapter may still answer with a whole response; send it as the
+      // terminal event the socket protocol requires.
+      if (
+        !(await sendJson(
+          ws,
+          { type: terminal, response: result.response },
+          signal,
+        ))
+      ) {
         throw new ClientAbortError()
       }
       state.committed = true
       updateMemoryTrace(memoryTraceId, "downstream_committed", {
         responseMode: "non_streaming",
       })
-      const terminal = `response.${result.response.status ?? "completed"}`
       markStreamTerminal(
         c,
         terminal,

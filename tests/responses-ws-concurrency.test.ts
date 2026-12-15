@@ -296,14 +296,13 @@ loopbackTest(
 
     const message = JSON.parse(await queue.next()) as {
       type?: string
-      object?: string
-      output_text?: string
+      response?: { object?: string; output_text?: string }
     }
 
     // Served (rotated to the second account), not refused with a 429.
-    expect(message.type).toBeUndefined()
-    expect(message.object).toBe("response")
-    expect(message.output_text).toBe("rotated")
+    expect(message.type).toBe("response.completed")
+    expect(message.response?.object).toBe("response")
+    expect(message.response?.output_text).toBe("rotated")
     expect(upstreamCalls).toBe(1)
 
     // And it was the *second* account that served it — proving the rotation
@@ -590,10 +589,10 @@ loopbackTest(
     held.pop()!.release()
     const message = JSON.parse(await queue.next()) as {
       type?: string
-      output_text?: string
+      response?: { output_text?: string }
     }
-    expect(message.type).not.toBe("error")
-    expect(message.output_text).toBe("resumed")
+    expect(message.type).toBe("response.completed")
+    expect(message.response?.output_text).toBe("resumed")
     expect(upstreamCalls).toBe(1)
     for (const lease of held) lease.release()
     ws.close()
