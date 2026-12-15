@@ -2435,3 +2435,128 @@ describe("Responses IR result and stream codec", () => {
     await stream.return?.()
   })
 })
+
+test.each([false, true])(
+  "a translated continuation is expanded from the caller's history, and a miss still asks for replay (stream=%s)",
+  async (stream) => {
+    const sent: Array<unknown> = []
+    const call = (input: unknown, extra: Record<string, unknown> = {}) =>
+      createTranslatedCall({
+        source: "responses",
+        target: "messages",
+        connection: { id: "messages", protocol: "anthropic-compatible" },
+        credential: { id: "cred" },
+        routeTarget: {
+          protocol: "anthropic-compatible",
+          upstreamModelId: "test-model",
+        },
+        ctx: { transcriptScopeId: "caller-a" },
+        targetPayload: payload(input, { stream, ...extra }),
+        executor: async ({ payload: value }: { payload: unknown }) => {
+          sent.push(value)
+          const result = {
+            id: `msg_${sent.length}`,
+            model: "test-model",
+            source: { wire: "messages" as const },
+            parts: [{ type: "text" as const, text: `answer ${sent.length}` }],
+            stop: { reason: "complete" as const },
+          }
+          if (!stream)
+            return {
+              credentialId: "cred",
+              response: encodeMessagesResponse(result),
+            }
+          return {
+            credentialId: "cred",
+            response: (async function* () {
+              for await (const event of encodeMessagesStream(
+                (async function* (): AsyncIterable<StreamEvent> {
+                  yield {
+                    type: "message_start",
+                    id: result.id,
+                    model: "test-model",
+                    source: result.source,
+                  }
+                  yield {
+                    type: "part_start",
+                    partId: "0",
+                    index: 0,
+                    part: { type: "text", text: "" },
+                  }
+                  yield {
+                    type: "part_delta",
+                    partId: "0",
+                    index: 0,
+                    delta: { type: "text", text: result.parts[0]!.text },
+                  }
+                  yield { type: "part_end", partId: "0", index: 0 }
+                  yield { type: "message_end", stop: result.stop }
+                })(),
+                0,
+              ))
+                yield { data: JSON.stringify(event) }
+            })(),
+          }
+        },
+      } as never)
+    const drain = async (value: unknown) => {
+      if (
+        !(value && typeof value === "object" && Symbol.asyncIterator in value)
+      )
+        return (value as { id: string }).id
+      let id = ""
+      for await (const event of value as AsyncIterable<{ data?: string }>) {
+        const frame = JSON.parse(event.data ?? "{}") as {
+          type?: string
+          response?: { id: string }
+        }
+        if (frame.type === "response.completed") id = frame.response!.id
+      }
+      return id
+    }
+    const first = await drain(
+      (await call("first question", { instructions: "be brief" })).response,
+    )
+    expect(first).toBeTruthy()
+    await drain(
+      (await call("second question", { previous_response_id: first })).response,
+    )
+    const replayed = JSON.stringify(sent[1])
+    for (const text of [
+      "first question",
+      "answer 1",
+      "second question",
+      "be brief",
+    ])
+      expect(replayed).toContain(text)
+    await expect(
+      call("x", { previous_response_id: "resp_never_seen" }),
+    ).rejects.toThrow("previous_response_not_found")
+    await expect(
+      createTranslatedCall({
+        source: "responses",
+        target: "messages",
+        connection: { id: "messages", protocol: "anthropic-compatible" },
+        credential: { id: "cred" },
+        routeTarget: {
+          protocol: "anthropic-compatible",
+          upstreamModelId: "test-model",
+        },
+        ctx: { transcriptScopeId: "caller-b" },
+        targetPayload: payload("steal", { previous_response_id: first }),
+        executor: async () => {
+          throw new Error("must not dispatch")
+        },
+      } as never),
+    ).rejects.toThrow("previous_response_not_found")
+    expect(sent).toHaveLength(2)
+    const unkept = await drain(
+      (await call("private", { store: false, previous_response_id: first }))
+        .response,
+    )
+    expect(JSON.stringify(sent[2])).toContain("first question")
+    await expect(
+      call("next", { previous_response_id: unkept }),
+    ).rejects.toThrow("previous_response_not_found")
+  },
+)

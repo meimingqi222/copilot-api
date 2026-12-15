@@ -88,6 +88,7 @@ import { applyPromptCaching } from "~/services/claude/prompt-cache"
 import { streamChatResult } from "~/services/protocols/chat/result-stream"
 import type { ChatCompletionsPayload } from "~/services/protocols/chat/types"
 import type {
+  CopilotStreamEventLike,
   ResponsesPayload,
   ResponsesResponse,
 } from "~/services/protocols/responses/types"
@@ -101,6 +102,13 @@ import { replaysReasoningText } from "~/services/protocols/reasoning-replay"
 import { resolveTranscriptScopeId } from "~/lib/request-scope"
 import { hashKeyPart } from "~/lib/cache/persistent-map"
 import { ResponsesToolReplay } from "~/services/protocols/responses-tool-replay"
+import {
+  buildStatelessRequestInput,
+  getStatelessTranscript,
+  normalizeResponsesInputToItems,
+  recordStatelessTranscript,
+  snoopResponsesStreamForTranscript,
+} from "~/services/protocols/openai-responses-transcript"
 
 /** Every codec reads SSE frames off `.data`; the rest of the frame is ignored. */
 type SseLike = { data?: string }
@@ -442,6 +450,68 @@ function encodePromptedJsonObjectResult(result: ResultIR) {
  * preflight, and dispatches a translation.
  */
 export async function createTranslatedCall(
+  params: TranslatedCallParams,
+): Promise<{ credentialId: string; response: unknown }> {
+  if (params.source !== "responses" || params.target === "responses")
+    return translateCall(params)
+  // A Chat/Messages/Gemini target keeps no server-side state, so the proxy
+  // keeps each turn's full history under the response id the client saw,
+  // scoped to the caller, and expands a continuation from it. A miss still
+  // asks the client for a full replay (translateCall rejects the id).
+  const payload = params.targetPayload as ResponsesPayload
+  const scope = `translated:${
+    params.ctx?.c ?
+      resolveTranscriptScopeId(params.ctx.c)
+    : (params.ctx?.transcriptScopeId ?? "anonymous")
+  }`
+  const previousId =
+    typeof payload.previous_response_id === "string" ?
+      payload.previous_response_id.trim()
+    : ""
+  const cached =
+    previousId ? getStatelessTranscript(scope, previousId) : undefined
+  const delta = normalizeResponsesInputToItems(payload.input)
+  const input = cached ? buildStatelessRequestInput(cached.input, delta) : delta
+  const instructions = payload.instructions ?? cached?.instructions
+  const targetPayload: ResponsesPayload =
+    cached ?
+      {
+        ...payload,
+        input: input as ResponsesPayload["input"],
+        ...(instructions !== undefined && { instructions }),
+        previous_response_id: undefined,
+      }
+    : payload
+  const result = await translateCall({ ...params, targetPayload })
+  // As in Magpie: a client that says store false has nothing kept, though a
+  // conversation already held is still given back.
+  if (payload.store === false) return result
+  const record = { connectionId: scope, input, instructions }
+  const { response } = result
+  if (
+    response
+    && typeof response === "object"
+    && Symbol.asyncIterator in response
+  ) {
+    return {
+      ...result,
+      response: snoopResponsesStreamForTranscript(
+        response as AsyncIterable<CopilotStreamEventLike>,
+        record,
+      ),
+    }
+  }
+  const body = response as ResponsesResponse
+  if (body.id && body.id !== "resp_unknown" && body.status !== "failed")
+    recordStatelessTranscript({
+      ...record,
+      responseId: body.id,
+      output: Array.isArray(body.output) ? body.output : [],
+    })
+  return result
+}
+
+async function translateCall(
   params: TranslatedCallParams,
 ): Promise<{ credentialId: string; response: unknown }> {
   const { source, target, targetPayload, connection, routeTarget } = params

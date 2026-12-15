@@ -44,12 +44,12 @@ interface StatelessTranscript {
 /** 单条转录本(全量 input + output)上限:超了就丢,降级为无状态。 */
 const MAX_TRANSCRIPT_ITEMS = 4000
 const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
-/** 与转录本缓存同量级的内存预算,避免常驻对话吃掉服务内存。 */
-const MAX_TOTAL_TRANSCRIPT_BYTES = 32 * 1024 * 1024
-const MAX_TRANSCRIPT_ENTRIES = 256
+/** Magpie's budget (prevCap): bytes, not entries, bound what is kept. */
+const MAX_TOTAL_TRANSCRIPT_BYTES = 256 * 1024 * 1024
+const MAX_TRANSCRIPT_ENTRIES = 4096
 
-/** 超过这么久没被链式引用就淘汰。 */
-const TRANSCRIPT_IDLE_MS = 60 * 60_000
+/** Magpie's prevTTL: a turn is kept this long after it was answered. */
+const TRANSCRIPT_IDLE_MS = 6 * 60 * 60_000
 
 const transcripts = new BoundedEntryStore<StatelessTranscript>({
   maxEntries: MAX_TRANSCRIPT_ENTRIES,
