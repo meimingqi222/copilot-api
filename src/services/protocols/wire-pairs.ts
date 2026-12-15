@@ -459,11 +459,17 @@ export async function createTranslatedCall(
   // scoped to the caller, and expands a continuation from it. A miss still
   // asks the client for a full replay (translateCall rejects the id).
   const payload = params.targetPayload as ResponsesPayload
+  // A socket's history is that socket's (Magpie's responses_ws.go), so two
+  // sockets of one caller never resolve each other's turns.
+  const socket =
+    params.ctx?.downstreamWebsocket ?
+      `:ws:${params.ctx.executionSessionId ?? ""}`
+    : ""
   const scope = `translated:${
     params.ctx?.c ?
       resolveTranscriptScopeId(params.ctx.c)
     : (params.ctx?.transcriptScopeId ?? "anonymous")
-  }`
+  }${socket}`
   const previousId =
     typeof payload.previous_response_id === "string" ?
       payload.previous_response_id.trim()
@@ -483,9 +489,10 @@ export async function createTranslatedCall(
       }
     : payload
   const result = await translateCall({ ...params, targetPayload })
-  // As in Magpie: a client that says store false has nothing kept, though a
-  // conversation already held is still given back.
-  if (payload.store === false) return result
+  // As in Magpie: over HTTP store false keeps nothing. A socket keeps its
+  // turns whatever store says: Codex sends store false on every socket
+  // request and still continues by previous_response_id.
+  if (payload.store === false && !params.ctx?.downstreamWebsocket) return result
   const record = { connectionId: scope, input, instructions }
   const { response } = result
   if (

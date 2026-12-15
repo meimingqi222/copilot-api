@@ -121,6 +121,10 @@ const createPreparedResponses = async (
           ?? inferInitiatorFromResponsesPayload(routedPayload),
         forwardedHeaders: options.forwardedHeaders,
         c: options.c,
+        // The translated continuation keeps a socket's turns by socket.
+        downstreamWebsocket: options.downstreamWebsocket,
+        executionSessionId: options.executionSessionId,
+        transcriptScopeId: options.transcriptScopeId,
         memoryTraceId: options.memoryTraceId,
       },
       executor: ({ payload: chatPayload }) =>

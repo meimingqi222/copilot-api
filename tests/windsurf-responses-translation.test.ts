@@ -992,6 +992,70 @@ loopbackTest(
   },
 )
 
+loopbackTest(
+  "a socket continues a store:false turn by previous_response_id",
+  async () => {
+    using appServer = Bun.serve({
+      port: 0,
+      fetch: server.fetch,
+      websocket: bunWebsocket,
+    })
+    const ws = new WebSocket(`ws://localhost:${appServer.port}/v1/responses`)
+    await new Promise((resolve) => ws.addEventListener("open", resolve))
+    const turn = (body: Record<string, unknown>) =>
+      new Promise<{ type: string; response?: { id: string } }>(
+        (resolve, reject) => {
+          const timeout = setTimeout(
+            () => reject(new Error("WebSocket turn timed out")),
+            2000,
+          )
+          const listener = (event: MessageEvent<string>) => {
+            const value = JSON.parse(event.data) as {
+              type: string
+              response?: { id: string }
+            }
+            if (value.type !== "response.completed" && value.type !== "error")
+              return
+            clearTimeout(timeout)
+            ws.removeEventListener("message", listener)
+            resolve(value)
+          }
+          ws.addEventListener("message", listener)
+          ws.send(
+            JSON.stringify({
+              type: "response.create",
+              model: "deepseek-v4-1-flash",
+              stream: true,
+              store: false,
+              ...body,
+            }),
+          )
+        },
+      )
+    try {
+      const first = await turn({
+        input: [{ role: "user", content: "Synthetic first question" }],
+      })
+      expect(first.type).toBe("response.completed")
+      const id = first.response!.id
+      expect(id).not.toBe("resp_unknown")
+      const second = await turn({
+        previous_response_id: id,
+        input: [{ role: "user", content: "Synthetic follow-up" }],
+      })
+      expect(second.type).toBe("response.completed")
+      expect(packets).toHaveLength(2)
+      expect(
+        packets[1]
+          .filter((node) => node.field === 3)
+          .map((node) => fieldText(node.sub!, 3)),
+      ).toContain("Synthetic first question")
+    } finally {
+      ws.close()
+    }
+  },
+)
+
 for (const stream of [false, true]) {
   test(`Windsurf Chat keeps late reasoning out of visible content (stream=${stream})`, async () => {
     const response = await server.request(

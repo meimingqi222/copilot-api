@@ -2657,3 +2657,43 @@ test("a streamed translation mints its id when the upstream names none", async (
   expect(first).not.toBe("resp_unknown")
   expect(await idOf("two")).not.toBe(first)
 })
+
+test("a socket keeps its turns despite store false, scoped to that socket", async () => {
+  const sent: Array<unknown> = []
+  const call = (input: string, session: string, extra = {}) =>
+    createTranslatedCall({
+      source: "responses",
+      target: "messages",
+      connection: { id: "messages", protocol: "anthropic-compatible" },
+      credential: { id: "cred" },
+      routeTarget: {
+        protocol: "anthropic-compatible",
+        upstreamModelId: "test-model",
+      },
+      ctx: {
+        transcriptScopeId: "ws-caller",
+        downstreamWebsocket: true,
+        executionSessionId: session,
+      },
+      targetPayload: payload(input, { stream: false, store: false, ...extra }),
+      executor: async ({ payload: value }: { payload: unknown }) => {
+        sent.push(value)
+        return {
+          credentialId: "cred",
+          response: encodeMessagesResponse({
+            id: "",
+            model: "test-model",
+            source: { wire: "messages" as const },
+            parts: [{ type: "text" as const, text: `answer ${sent.length}` }],
+            stop: { reason: "complete" as const },
+          }),
+        }
+      },
+    } as never)
+  const first = (await call("first", "s1")).response as ResponsesResponse
+  await call("second", "s1", { previous_response_id: first.id })
+  expect(JSON.stringify(sent[1])).toContain("answer 1")
+  await expect(
+    call("steal", "s2", { previous_response_id: first.id }),
+  ).rejects.toThrow("previous_response_not_found")
+})

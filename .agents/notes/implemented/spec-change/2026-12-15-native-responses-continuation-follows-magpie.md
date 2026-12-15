@@ -28,8 +28,12 @@ adapter only sends:
 - A delta refused with a `previous_response` 400/404/422, or a relay reply that
   does not name the response it followed, is sent again whole once; the relay
   then goes whole for 24 hours.
-- A miss still returns `previous_response_not_found`, and `store: false` keeps
-  nothing.
+- A miss still returns `previous_response_not_found`. Over HTTP `store: false`
+  keeps nothing; a WebSocket turn is kept whatever `store` says (Codex sends
+  `store: false` on every socket request, as Magpie's `responses_ws.go`
+  notes), scoped `:ws:<execution session>` so only that socket resolves it.
+  `create-responses.ts` must pass the socket and session ids into the
+  translated branch's ctx, or the socket turn is dropped again.
 - A translated turn whose Chat upstream names no response is minted
   `resp_<uuid>` instead of a shared `resp_unknown`, so each turn's id resolves
   only to itself. Without it every translated turn shared one id and no
@@ -63,6 +67,10 @@ replay request.
 - `tests/openai-responses-strip-previous.test.ts::a relay that echoes the id keeps getting deltas`
 - `tests/ir-responses.test.ts::a translated turn whose upstream names no response still gets its own id and continues`
 - `tests/ir-responses.test.ts::a streamed translation mints its id when the upstream names none`
+- `tests/ir-responses.test.ts::a socket keeps its turns despite store false, scoped to that socket`
+- `tests/windsurf-responses-translation.test.ts::a socket continues a store:false turn by previous_response_id`
 
 Proved: With the adapter change stashed, 3 of the 4 failed; the echoing-relay
-case passes without it because passthrough already forwards the id.
+case passes without it because passthrough already forwards the id. Both
+socket tests fail with the `wire-pairs.ts`/`create-responses.ts` change
+stashed.
