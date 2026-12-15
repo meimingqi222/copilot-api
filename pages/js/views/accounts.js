@@ -963,9 +963,12 @@ function accountsView() {
         }
         if (importCli) payload.credentials.importCli = true
         this.claimCredentialBusy = true
-        const res = await API.accounts.create(payload).finally(() => {
+        let res
+        try {
+          res = await API.accounts.create(payload)
+        } finally {
           this.claimCredentialBusy = false
-        })
+        }
         if (this.selectedProvider()?.authMode === "device_flow") {
           if (!res?.flowId || !res?.userCode || !res?.verificationUri) {
             throw new Error("Invalid device flow response")
