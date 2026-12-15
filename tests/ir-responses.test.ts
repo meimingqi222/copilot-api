@@ -2560,3 +2560,100 @@ test.each([false, true])(
     ).rejects.toThrow("previous_response_not_found")
   },
 )
+
+test("a translated turn whose upstream names no response still gets its own id and continues", async () => {
+  const sent: Array<unknown> = []
+  const call = (input: string, extra: Record<string, unknown> = {}) =>
+    createTranslatedCall({
+      source: "responses",
+      target: "messages",
+      connection: { id: "messages", protocol: "anthropic-compatible" },
+      credential: { id: "cred" },
+      routeTarget: {
+        protocol: "anthropic-compatible",
+        upstreamModelId: "test-model",
+      },
+      ctx: { transcriptScopeId: "mint" },
+      targetPayload: payload(input, { stream: false, ...extra }),
+      executor: async ({ payload: value }: { payload: unknown }) => {
+        sent.push(value)
+        return {
+          credentialId: "cred",
+          response: encodeMessagesResponse({
+            id: "",
+            model: "test-model",
+            source: { wire: "messages" as const },
+            parts: [{ type: "text" as const, text: `answer ${sent.length}` }],
+            stop: { reason: "complete" as const },
+          }),
+        }
+      },
+    } as never)
+  const first = (await call("first")).response as ResponsesResponse
+  expect(first.id).toBeTruthy()
+  expect(first.id).not.toBe("resp_unknown")
+  const other = (await call("unrelated")).response as ResponsesResponse
+  expect(other.id).not.toBe(first.id)
+  const next = (await call("second", { previous_response_id: first.id }))
+    .response as ResponsesResponse
+  expect(JSON.stringify(sent[2])).toContain("first")
+  expect(JSON.stringify(sent[2])).toContain("answer 1")
+  expect(next.id).toBeTruthy()
+})
+
+test("a streamed translation mints its id when the upstream names none", async () => {
+  const call = (input: string) =>
+    createTranslatedCall({
+      source: "responses",
+      target: "messages",
+      connection: { id: "messages", protocol: "anthropic-compatible" },
+      credential: { id: "cred" },
+      routeTarget: {
+        protocol: "anthropic-compatible",
+        upstreamModelId: "test-model",
+      },
+      ctx: { transcriptScopeId: "mint-stream" },
+      targetPayload: payload(input, { stream: true }),
+      executor: async () => ({
+        credentialId: "cred",
+        response: (async function* () {
+          for await (const event of encodeMessagesStream(
+            (async function* (): AsyncIterable<StreamEvent> {
+              yield {
+                type: "message_start",
+                id: "",
+                model: "test-model",
+                source: { wire: "messages" as const },
+              }
+              yield {
+                type: "part_delta",
+                partId: "0",
+                index: 0,
+                delta: { type: "text", text: "hi" },
+              }
+              yield { type: "message_end", stop: { reason: "complete" } }
+            })(),
+            0,
+          ))
+            yield { data: JSON.stringify(event) }
+        })(),
+      }),
+    } as never)
+  const idOf = async (input: string) => {
+    let id = ""
+    for await (const frame of (await call(input)).response as AsyncIterable<{
+      data: string
+    }>) {
+      const value = JSON.parse(frame.data) as {
+        type?: string
+        response?: { id?: string }
+      }
+      if (value.type === "response.completed") id = value.response?.id ?? ""
+    }
+    return id
+  }
+  const first = await idOf("one")
+  expect(first).toBeTruthy()
+  expect(first).not.toBe("resp_unknown")
+  expect(await idOf("two")).not.toBe(first)
+})

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto"
+
 import type {
   CopilotStreamEventLike,
   ResponsesPayload,
@@ -676,7 +678,10 @@ export async function* encodeResponsesStream(
 ): AsyncIterable<CopilotStreamEventLike> {
   const parts = new Map<number, IRPart>()
   const customInputs = new Map<number, CustomToolInputDecoder>()
-  let responseId = "resp_unknown"
+  // Minted so a turn whose upstream names no id still gets one of its own;
+  // every event of the turn then carries it.
+  const mintedId = `resp_${randomUUID()}`
+  let responseId = mintedId
   let model = request?.model ?? "unknown"
   let source: ResultIR["source"] = { wire: "responses" }
   let createdAt: number | undefined
@@ -751,7 +756,7 @@ export async function* encodeResponsesStream(
         return
       }
       if (current.type === "message_start") {
-        responseId = current.id
+        responseId = current.id || mintedId
         model = current.model
         source = current.source
         createdAt = current.createdAt

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto"
+
 import { cacheCreationFor1h } from "~/lib/cache-usage"
 import { decodeUsageMetadata, encodeUsageMetadata } from "~/services/ir/usage"
 import type {
@@ -389,7 +391,10 @@ export function encodeResponsesResult(
       "incomplete"
     : "completed")
   const response: WireRecord = {
-    id: result.id,
+    // A Chat upstream may name no response; a shared placeholder would make
+    // every such turn the same id, so a client's continuation could resolve
+    // to another turn. Mint one instead.
+    id: result.id || `resp_${randomUUID()}`,
     object: "response",
     model: result.model,
     created_at: result.createdAt ?? Math.floor(Date.now() / 1000),
