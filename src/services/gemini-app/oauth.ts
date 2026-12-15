@@ -10,6 +10,7 @@
 
 import { HTTPError } from "~/lib/error"
 import { asNumber, asRecord, asTrimmedString } from "~/lib/json-shape"
+import { geminiAppUserAgent } from "~/services/gemini-app/transport"
 import { oauthFetch, type OAuthFetchOptions } from "~/services/oauth/fetch"
 import type { PkceCodes } from "~/services/oauth/pkce"
 
@@ -85,7 +86,10 @@ async function requestTokens(
     TOKEN_URL,
     {
       method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "user-agent": geminiAppUserAgent(),
+      },
       body: new URLSearchParams({
         client_id: clientId(),
         client_secret: clientSecret(),
@@ -164,7 +168,12 @@ export async function fetchGeminiAppIdentity(
   try {
     const response = await oauthFetch(
       "https://www.googleapis.com/oauth2/v2/userinfo?alt=json",
-      { headers: { authorization: `Bearer ${accessToken}` } },
+      {
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          "user-agent": geminiAppUserAgent(),
+        },
+      },
       options,
     )
     if (!response.ok) return {}

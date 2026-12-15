@@ -262,6 +262,7 @@ export interface ToolCall {
 export type ContentPart =
   | TextPart
   | ImagePart
+  | FilePart
   | OutputTextPart
   | ReasoningContentPart
 
@@ -300,6 +301,15 @@ interface ImagePart {
   image_url: {
     url: string
     detail?: "low" | "high" | "auto"
+  }
+}
+
+/** OpenAI's file input; only a base64 `file_data` URL is carried here. */
+interface FilePart {
+  type: "file"
+  file: {
+    file_data: string
+    filename?: string
   }
 }
 

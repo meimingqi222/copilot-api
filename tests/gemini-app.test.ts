@@ -14,7 +14,11 @@ import { state } from "~/lib/state"
 import { initializeProtocolAdapters } from "~/services/protocols"
 import { dispatchRequest } from "~/services/dispatch/shared"
 import { classifyUpstreamError } from "~/lib/provider-connections/availability"
-import { openGeminiAppTurn } from "~/services/gemini-app/transport"
+import {
+  geminiAppUserAgent,
+  openGeminiAppTurn,
+} from "~/services/gemini-app/transport"
+import { discoverGeminiAppModels } from "~/services/providers/modules/gemini-app"
 import { aggregateSseToResponse } from "~/services/protocols/sse-aggregate"
 import { geminiAppQuotaWindows } from "~/lib/quota/fetchers/gemini-app"
 import {
@@ -739,7 +743,7 @@ describe("gemini-app prompt", () => {
     expect(() =>
       buildGeminiAppPrompt({
         model: "gemini-neon",
-        messages: [withImage("gif", "data:image/gif;base64,R0lG")],
+        messages: [withImage("bmp", "data:image/bmp;base64,Qk0=")],
       }),
     ).toThrow(LocalPayloadUnsupportedError)
     // A JPEG labelled PNG is uploaded as the JPEG it is.
@@ -826,7 +830,87 @@ describe("gemini-app image upload", () => {
   })
 })
 
+describe("gemini-app GIF and PDF input", () => {
+  const pdf = (body: string) =>
+    `data:application/pdf;base64,${Buffer.from(body).toString("base64")}`
+  const withFile = (text: string, file_data: string) => ({
+    role: "user" as const,
+    content: [
+      { type: "text" as const, text },
+      { type: "file" as const, file: { file_data, filename: "x.pdf" } },
+    ],
+  })
+
+  test("a PDF shares the image numbering and is attached as a document", () => {
+    const gif = `data:image/gif;base64,${Buffer.from("GIF89a\x01\x00").toString("base64")}`
+    const files: Parameters<typeof buildGeminiAppPrompt>[1] = []
+    const prompt = buildGeminiAppPrompt(
+      {
+        model: "gemini-neon",
+        messages: [
+          withImage("Look", gif),
+          withFile("Read", pdf("%PDF-1.7\nbody\n%%EOF")),
+        ],
+      },
+      files,
+    )
+    expect(prompt).toContain("Look\n[Attached user image 1: image-1.gif]")
+    expect(prompt).toContain("Read\n[Attached user document 2: document-2.pdf]")
+    expect(files.map((f) => [f.name, f.mimeType])).toEqual([
+      ["image-1.gif", "image/gif"],
+      ["document-2.pdf", "application/pdf"],
+    ])
+    const body = buildGeminiAppTurn("x", 3, "id", undefined, [
+      { blobId: "b1", mimeType: "image/gif", name: "image-1.gif" },
+      { blobId: "b2", mimeType: "application/pdf", name: "document-2.pdf" },
+    ])
+    const blob = (type: number, mime: string) =>
+      Buffer.concat([
+        Buffer.from([0x10, type, 0x1a, mime.length]),
+        Buffer.from(mime),
+      ])
+    // Blob.FileType: IMAGE 1, PDF 11.
+    expect(body.includes(blob(1, "image/gif"))).toBe(true)
+    expect(body.includes(blob(11, "application/pdf"))).toBe(true)
+  })
+
+  test("refuses files that are not a whole PDF", () => {
+    for (const data of [
+      pdf("%PDF-1.7\ncut off"),
+      `data:text/plain;base64,${Buffer.from("hi").toString("base64")}`,
+    ]) {
+      expect(() =>
+        buildGeminiAppPrompt({
+          model: "gemini-neon",
+          messages: [withFile("Read", data)],
+        }),
+      ).toThrow(LocalPayloadUnsupportedError)
+    }
+  })
+})
+
 describe("gemini-app tool splitter", () => {
+  test("strips grounding span markers from prose, even split across chunks", () => {
+    const run = (chunks: Array<string>, options?: { stripSpans: boolean }) => {
+      const splitter = new GeminiAppToolSplitter(tools, options)
+      const out = chunks.flatMap((chunk) => splitter.feed(chunk))
+      out.push(...splitter.flush())
+      return out.map((f) => (f.kind === "text" ? f.text : "")).join("")
+    }
+    const chunks = [
+      "Paris[span_0](sta",
+      "rt_span) is the capital[span_",
+      "12](end_span).\n```\n[span_1](start_span)\n```\nSee [span_2] and [x](y)",
+    ]
+    expect(run(chunks)).toBe(
+      "Paris is the capital.\n```\n[span_1](start_span)\n```\nSee [span_2] and [x](y)",
+    )
+    // Structured output is returned exactly as written.
+    expect(run(chunks, { stripSpans: false })).toBe(chunks.join(""))
+    // A marker cut off by the end of the reply is ordinary text.
+    expect(run(["Done [span_3](end_"])).toBe("Done [span_3](end_")
+  })
+
   test("lifts a fence split across chunks and keeps the text around it", () => {
     const splitter = new GeminiAppToolSplitter(tools)
     const out = [
@@ -1244,9 +1328,102 @@ test("Chat admission prefers a live continuation only for its caller, session an
   }
 })
 
+test("an account Google confirms as Free or Plus is not offered Neon or Carbon", async () => {
+  let tier: number | undefined
+  const headers: Array<Record<string, string>> = []
+  const bodies: Array<Buffer> = []
+  const client = Object.assign(new EventEmitter(), {
+    close() {},
+    request: (sent: Record<string, string>) => {
+      headers.push(sent)
+      return Object.assign(new EventEmitter(), {
+        close() {},
+        end(this: EventEmitter, body: Buffer) {
+          bodies.push(body)
+          this.emit("response", { ":status": 200 })
+          // GetUserStatusResponse.user_subscription_tier is field 21.
+          const reply =
+            tier === undefined ? Buffer.alloc(0) : Buffer.from([0xa8, 1, tier])
+          this.emit(
+            "data",
+            Buffer.concat([Buffer.from([0, 0, 0, 0, reply.length]), reply]),
+          )
+          this.emit("end")
+        },
+      })
+    },
+  })
+  const connect = spyOn(http2, "connect").mockReturnValue(
+    client as unknown as http2.ClientHttp2Session,
+  )
+  const connection: ProviderConnection = {
+    id: "tier",
+    name: "tier",
+    baseUrl: "https://example.invalid",
+    protocol: "gemini-app-native",
+    enabled: true,
+    priority: 10,
+    weight: 1,
+    createdAt: 1,
+    credentials: [
+      {
+        id: "tier",
+        authMode: "bearer",
+        value: "fake",
+        enabled: true,
+        status: "ready",
+        createdAt: 1,
+      },
+    ],
+  }
+  const models = async (value: number | undefined) => {
+    tier = value
+    return (await discoverGeminiAppModels(connection)).map((m) => m.publicId)
+  }
+  const all = [
+    "gemini-neon",
+    "gemini-carbon",
+    "gemini-hydrogen",
+    "gemini-flash-lite",
+  ]
+  const light = ["gemini-hydrogen", "gemini-flash-lite"]
+  try {
+    expect(await models(1)).toEqual(light) // free
+    expect(await models(4)).toEqual(light) // plus
+    expect(await models(2)).toEqual(all) // pro
+    expect(await models(undefined)).toEqual(all) // not said
+  } finally {
+    connect.mockRestore()
+  }
+  expect(headers[0]).toMatchObject({
+    ":path": "/assistant.mobile.robin.RobinService/GetUserStatus",
+    "user-agent": "node",
+  })
+  // RequestMetadata.client_capabilities asks for the tier (529).
+  expect(bodies[0]!.includes(Buffer.from([0x32, 4, 0x12, 2, 0x91, 4]))).toBe(
+    true,
+  )
+})
+
+test("the User-Agent names no project unless the operator sets one", () => {
+  const saved = process.env.GEMINI_USER_AGENT
+  try {
+    delete process.env.GEMINI_USER_AGENT
+    expect(geminiAppUserAgent()).toBe("node")
+    process.env.GEMINI_USER_AGENT = " Custom/1.0 (x) "
+    expect(geminiAppUserAgent()).toBe("Custom/1.0 (x)")
+    process.env.GEMINI_USER_AGENT = "bad\nvalue"
+    expect(geminiAppUserAgent()).toBe("node")
+  } finally {
+    if (saved === undefined) delete process.env.GEMINI_USER_AGENT
+    else process.env.GEMINI_USER_AGENT = saved
+  }
+})
+
 describe("gemini-app sign-in", () => {
   test("exchanges the code, then refreshes for the App's full scopes", async () => {
     const bodies: Array<URLSearchParams> = []
+    const agents: Array<string | null> = []
     globalThis.fetch = Object.assign(
       (url: string | URL | Request, init?: RequestInit) => {
         const u = String(url)
@@ -1254,6 +1431,7 @@ describe("gemini-app sign-in", () => {
           return Promise.resolve(
             Response.json({ id: "42", email: "bot@example.com" }),
           )
+        agents.push(new Headers(init?.headers).get("user-agent"))
         const body = new URLSearchParams(String(init?.body))
         bodies.push(body)
         return Promise.resolve(
@@ -1279,6 +1457,7 @@ describe("gemini-app sign-in", () => {
       "authorization_code",
       "refresh_token",
     ])
+    expect(agents).toEqual(["node", "node"])
     expect(bodies[1]?.get("refresh_token")).toBe("r1")
     expect(bodies[1]?.get("scope")).toContain("auth/gemini")
     const credential = connection.credentials[0]!

@@ -48,18 +48,48 @@ function requestMetadata(instanceId: string): Buffer {
   ])
 }
 
-/** An uploaded image, named as the prompt text refers to it. */
+/**
+ * GetUserStatus asking for the subscription tier: request metadata with
+ * capability 529 (ENABLE_USER_SUBSCRIPTION_TIER), as gemini-app2api sends it.
+ */
+export function buildGeminiAppStatusRequest(): Buffer {
+  const metadata = Buffer.concat([
+    bytes(2, str(1, "en")),
+    num(4, 21),
+    str(7, "en"),
+    num(5, 1),
+    bytes(6, bytes(2, varint(529))),
+  ])
+  return grpcFrame(bytes(1, metadata))
+}
+
+const TIERS: Readonly<Record<number, string>> = {
+  1: "free",
+  2: "pro",
+  3: "ultra",
+  4: "plus",
+  5: "ultra_neon",
+}
+
+/** GetUserStatus reply → the tier in field 21, when Google names a known one. */
+export function decodeGeminiAppTier(message: Buffer): string | undefined {
+  const tier = scalar(parseFields(message), 21)
+  return tier === undefined ? undefined : TIERS[tier]
+}
+
+/** An uploaded image or PDF, named as the prompt text refers to it. */
 export interface GeminiAppAttachment {
   blobId: string
   mimeType: string
   name: string
 }
 
-/** Query.attachments (3): blob (1: id, type 1, MIME, source 1) and name (2). */
+/** Query.attachments (3): blob (1: id, file type, MIME, source 1) and name (2). */
 function attachment(file: GeminiAppAttachment): Buffer {
   const blob = Buffer.concat([
     str(1, file.blobId),
-    num(2, 1),
+    // Blob.FileType: IMAGE 1, PDF 11.
+    num(2, file.mimeType === "application/pdf" ? 11 : 1),
     str(3, file.mimeType),
     num(4, 1),
   ])

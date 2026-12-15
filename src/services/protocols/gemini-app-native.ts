@@ -369,6 +369,8 @@ function accountScope(connectionId: string, credential: ApiCredential): string {
 
 export const geminiAppNativeAdapter = createOnceAdapter({
   protocol: "gemini-app-native",
+  // PDFs from Responses `input_file` or Messages `document` reach it as Chat `file` parts.
+  translation: { acceptsFiles: true },
   preferredChatTarget(candidates, payload, ctx) {
     if (
       !Array.isArray(payload.messages)

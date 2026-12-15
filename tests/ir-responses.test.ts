@@ -651,6 +651,55 @@ describe("Responses IR request codec", () => {
     ).rejects.toThrow("target cannot receive file content")
     expect(called).toBe(false)
   })
+
+  test("a base64 PDF reaches only a Chat upstream that accepts files", async () => {
+    const pdf = `data:application/pdf;base64,${Buffer.from("%PDF-1.4\n%%EOF").toString("base64")}`
+    const sentTo = async (protocol: string) => {
+      let sent: unknown
+      await createResponsesViaChat({
+        target: { upstreamModelId: "test-model", protocol },
+        connection: { id: "conn", protocol },
+        credential: { id: "cred" },
+        payload: payload([
+          {
+            role: "user",
+            content: [
+              { type: "input_text", text: "Summarize" },
+              { type: "input_file", filename: "a.pdf", file_data: pdf },
+            ],
+          },
+        ]),
+        executor: (params: { payload: unknown }) => {
+          sent = params.payload
+          return Promise.resolve({
+            credentialId: "cred",
+            response: {
+              id: "x",
+              object: "chat.completion",
+              created: 0,
+              model: "test-model",
+              choices: [
+                {
+                  index: 0,
+                  message: { role: "assistant", content: "ok" },
+                  finish_reason: "stop",
+                },
+              ],
+            },
+          })
+        },
+      } as unknown as Parameters<typeof createResponsesViaChat>[0])
+      return sent as { messages: Array<{ content: unknown }> }
+    }
+    const sent = await sentTo("gemini-app-native")
+    expect(sent.messages.at(-1)!.content).toContainEqual({
+      type: "file",
+      file: { file_data: pdf, filename: "a.pdf" },
+    })
+    await expect(sentTo("openai-chat-compatible")).rejects.toThrow(
+      "target cannot receive file content",
+    )
+  })
 })
 
 describe("Responses IR result and stream codec", () => {

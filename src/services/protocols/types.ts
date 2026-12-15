@@ -92,6 +92,8 @@ export interface TranslationTraits {
    * prompted for the shape, sent unstreamed and validated before replying.
    */
   promptsForJsonObject?: boolean
+  /** Takes base64 files as Chat `file` parts, which the Chat wire cannot carry by default. */
+  acceptsFiles?: boolean
 }
 
 export interface ProtocolAdapter {

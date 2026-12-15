@@ -139,7 +139,7 @@ export function encodeChatRequest(
     if (
       turn.parts.some(
         (part) =>
-          part.type === "file"
+          (part.type === "file" && part.source.type !== "base64")
           || (part.type === "tool_result"
             && part.content.some((content) => content.type === "file")),
       )
@@ -164,14 +164,28 @@ export function encodeChatRequest(
         if (images.length > 0) messages.push({ role: "user", content: images })
       }
       const other = turn.parts.filter(
-        (part) => part.type === "text" || part.type === "image",
+        (part) =>
+          part.type === "text" || part.type === "image" || part.type === "file",
       )
-      const content = other.map(
-        (part): ContentPart =>
-          part.type === "image" ?
-            imageToChat(part)
-          : { type: "text", text: part.text },
-      )
+      const content = other.map((part): ContentPart => {
+        if (part.type === "image") return imageToChat(part)
+        if (part.type === "file") {
+          // Only base64 files get here; capability preflight keeps them from
+          // Chat targets that do not declare `acceptsFiles`.
+          const source = part.source as Extract<
+            typeof part.source,
+            { type: "base64" }
+          >
+          return {
+            type: "file",
+            file: {
+              file_data: `data:${source.mediaType};base64,${source.data}`,
+              ...(source.name && { filename: source.name }),
+            },
+          }
+        }
+        return { type: "text", text: part.text }
+      })
       if (content.length > 0 || results.length === 0)
         messages.push({
           role: "user",

@@ -69,6 +69,9 @@ function calculateContentPartsTokens(
         part.image_url.url.startsWith("data:") ?
           85
         : counter.count(part.image_url.url) + 85
+    } else if (part.type === "file") {
+      // A document's pages are not counted locally; charge one image's worth.
+      tokens += 85
     } else if (part.text && !isPlaceholderText(part.text)) {
       tokens += counter.count(part.text)
     }

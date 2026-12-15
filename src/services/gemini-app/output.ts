@@ -100,7 +100,9 @@ async function* split(
   deltas: AsyncIterable<string>,
   payload: ChatCompletionsPayload,
 ) {
-  const splitter = new GeminiAppToolSplitter(geminiAppTools(payload))
+  const splitter = new GeminiAppToolSplitter(geminiAppTools(payload), {
+    stripSpans: !payload.response_format,
+  })
   for await (const delta of deltas) yield* splitter.feed(delta)
   yield* splitter.flush()
 }

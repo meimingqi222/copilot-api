@@ -45,6 +45,20 @@ export async function createWindsurfMessagesOnce(
       "Devin does not support URL images; send base64 image blocks instead.",
     )
   }
+  if (
+    payload.messages.some(
+      (message) =>
+        Array.isArray(message.content)
+        // Not in the typed block union, but the Messages codec decodes it.
+        && message.content.some(
+          (block) => (block as { type: string }).type === "document",
+        ),
+    )
+  ) {
+    throw new LocalPayloadUnsupportedError(
+      "Devin does not take document blocks; send the text instead.",
+    )
+  }
   if (payload.tools?.some((tool) => !("input_schema" in tool))) {
     throw new LocalPayloadUnsupportedError(
       "Devin does not execute Anthropic server tools; use the Chat search orchestration path instead.",

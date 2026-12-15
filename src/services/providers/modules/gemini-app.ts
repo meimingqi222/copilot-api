@@ -1,4 +1,8 @@
-import type { ModelMapping } from "~/lib/provider-connections"
+import {
+  getConnectionProxyUrl,
+  type ModelMapping,
+  type ProviderConnection,
+} from "~/lib/provider-connections"
 import { fetchGeminiAppQuota } from "~/lib/quota/fetchers/gemini-app"
 import {
   exchangeGeminiAppCode,
@@ -7,7 +11,9 @@ import {
   buildGeminiAppAuthUrl,
   refreshGeminiAppTokens,
 } from "~/services/gemini-app/oauth"
+import { fetchGeminiAppTier } from "~/services/gemini-app/transport"
 import { applyOAuthBundleToCredential } from "~/services/oauth/apply-bundle"
+import { ensureOAuthConnectionAccessToken } from "~/services/oauth/ensure-access-token"
 import { generateOAuthState, generatePkceCodes } from "~/services/oauth/pkce"
 import {
   applyFlowSettingsToConnection,
@@ -46,6 +52,33 @@ function fallbackModels(): Array<ModelMapping> {
       reasoning: true,
     },
   }))
+}
+
+// Confirmed Free and Plus accounts are refused or downgraded on these, so
+// they are not offered there, as gemini-app2api does (GetUserStatus).
+const TIER_EXCLUDED: Readonly<Record<string, ReadonlySet<string>>> = {
+  "gemini-neon": new Set(["free", "plus"]),
+  "gemini-carbon": new Set(["free", "plus"]),
+}
+
+/** The models this account's tier can use; an unknown tier keeps them all. */
+export async function discoverGeminiAppModels(
+  connection: ProviderConnection,
+  signal?: AbortSignal,
+): Promise<Array<ModelMapping>> {
+  const credential = connection.credentials[0]
+  const token =
+    credential
+    && (await ensureOAuthConnectionAccessToken(connection, credential))
+  if (!token) throw new Error("Gemini App sign-in has no access token")
+  const tier = await fetchGeminiAppTier({
+    token,
+    proxyUrl: getConnectionProxyUrl(connection),
+    signal,
+  })
+  return fallbackModels().filter(
+    (model) => !(tier && TIER_EXCLUDED[model.publicId]?.has(tier)),
+  )
 }
 
 // Google redirects to the root path of a loopback port.
@@ -100,6 +133,7 @@ export function getGeminiAppModule(): ProviderModule {
     fetchQuota: fetchGeminiAppQuota,
     callback: geminiAppCallback,
     fallbackModels,
+    discoverModels: discoverGeminiAppModels,
     adapter: geminiAppNativeAdapter,
     oauth: geminiAppStrategy,
     refreshAuth,

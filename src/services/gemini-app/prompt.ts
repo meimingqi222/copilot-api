@@ -28,6 +28,7 @@ const IMAGE_EXTENSIONS: Readonly<Record<string, string>> = {
   "image/png": "png",
   "image/jpeg": "jpg",
   "image/webp": "webp",
+  "image/gif": "gif",
 }
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -78,7 +79,7 @@ function decodeImage(part: ImagePart): Omit<GeminiAppImage, "name"> {
   if (mimeType === "image/jpg") mimeType = "image/jpeg"
   if (!IMAGE_EXTENSIONS[mimeType]) {
     throw new LocalPayloadUnsupportedError(
-      `Gemini App takes PNG, JPEG or WebP images, not ${mimeType || "unknown"}`,
+      `Gemini App takes PNG, JPEG, WebP or GIF images, not ${mimeType || "unknown"}`,
     )
   }
   const image = {
@@ -90,9 +91,46 @@ function decodeImage(part: ImagePart): Omit<GeminiAppImage, "name"> {
   return image
 }
 
+type FilePart = Extract<
+  Exclude<Message["content"], string | null>[number],
+  { type: "file" }
+>
+
+const decodedFiles = new WeakMap<FilePart, Omit<GeminiAppImage, "name">>()
+
+/** A PDF as the App takes it: uploaded like an image, attached as a document. */
+function decodeDocument(part: FilePart): Omit<GeminiAppImage, "name"> {
+  const known = decodedFiles.get(part)
+  if (known) return known
+  const match = /^data:application\/pdf;base64,/i.exec(part.file.file_data)
+  if (!match) {
+    throw new LocalPayloadUnsupportedError(
+      "Gemini App takes files only as base64 PDF data URLs",
+    )
+  }
+  const data = Buffer.from(part.file.file_data.slice(match[0].length), "base64")
+  if (data.length > MAX_IMAGE_BYTES) {
+    throw new LocalPayloadUnsupportedError("Gemini App takes PDFs up to 20 MB")
+  }
+  const head = data.subarray(0, 1024).toString("latin1")
+  const tail = data.subarray(-4096).toString("latin1")
+  if (!/%PDF-[12]\.\d/.test(head) || !tail.includes("%%EOF")) {
+    throw new LocalPayloadUnsupportedError(
+      "Gemini App received an unreadable PDF",
+    )
+  }
+  const file = {
+    mimeType: "application/pdf",
+    data,
+    digest: createHash("sha256").update(data).digest("hex"),
+  }
+  decodedFiles.set(part, file)
+  return file
+}
+
 /**
- * The message as prompt text. Each image becomes a line naming the
- * attachment that carries it; without `sink` (system text) images are refused.
+ * The message as prompt text. Each image or PDF becomes a line naming the
+ * attachment that carries it; without `sink` (system text) they are refused.
  */
 export function messageText(message: Message, sink?: ImageSink): string {
   const { content } = message
@@ -112,6 +150,19 @@ export function messageText(message: Message, sink?: ImageSink): string {
         sink.images.push({ ...image, name })
         return `\n[Attached user image ${n}: ${name}]\n`
       }
+      if (part.type === "file") {
+        if (!sink) {
+          throw new LocalPayloadUnsupportedError(
+            "Gemini App takes files only in conversation messages",
+          )
+        }
+        // Documents share the image numbering, as gemini-app2api's do.
+        const file = decodeDocument(part)
+        const n = sink.first + sink.images.length + 1
+        const name = `document-${n}.pdf`
+        sink.images.push({ ...file, name })
+        return `\n[Attached user document ${n}: ${name}]\n`
+      }
       return part.type === "text" || part.type === "output_text" ?
           part.text
         : ""
@@ -123,7 +174,9 @@ function countImages(messages: Array<Message>): number {
   let count = 0
   for (const { content } of messages) {
     if (Array.isArray(content)) {
-      count += content.filter((part) => part.type === "image_url").length
+      count += content.filter(
+        (part) => part.type === "image_url" || part.type === "file",
+      ).length
     }
   }
   return count
@@ -331,6 +384,25 @@ function unreadable(reason: string): never {
 const TOOL_FENCE = /^ {0,3}```[ \t]*tool_call[ \t]*$/
 const FENCE = /^ {0,3}```/
 
+// The App sometimes leaves its grounding markers in the prose:
+// `[span_0](start_span)…[span_0](end_span)` (gemini-app2api #29).
+const SPAN_MARKER = /\[span_\d{1,6}\]\((?:start|end)_span\)/g
+const SPAN_HEAD = "[span_"
+
+/** Whether `tail` could still grow into a span marker. */
+function couldBeSpanMarker(tail: string): boolean {
+  if (tail.length <= SPAN_HEAD.length) return SPAN_HEAD.startsWith(tail)
+  if (!tail.startsWith(SPAN_HEAD)) return false
+  const rest = /^\d{1,6}(?:\](?:\((.*))?)?$/s.exec(tail.slice(SPAN_HEAD.length))
+  if (!rest) return false
+  const suffix = rest[1]
+  return (
+    suffix === undefined
+    || "start_span)".startsWith(suffix)
+    || "end_span)".startsWith(suffix)
+  )
+}
+
 /**
  * Splits streamed reply text into text and ```tool_call requests. A fence
  * opener is only recognised at a line start outside other code fences, so a
@@ -342,11 +414,30 @@ export class GeminiAppToolSplitter {
   private inFence = false
   private inTool = false
   private body = ""
+  /** The start of a span marker cut off at the end of the last chunk. */
+  private held = ""
 
   private readonly tools: Tools
+  private readonly stripSpans: boolean
 
-  constructor(tools: Tools) {
+  /** `stripSpans` is off for structured output, which is returned verbatim. */
+  constructor(tools: Tools, { stripSpans = true } = {}) {
     this.tools = tools
+    this.stripSpans = stripSpans
+  }
+
+  /** Prose without span markers; code fences are left as written. */
+  private prose(value: string): string {
+    if (!this.stripSpans || this.inFence) {
+      const out = this.held + value
+      this.held = ""
+      return out
+    }
+    const text = (this.held + value).replaceAll(SPAN_MARKER, "")
+    const open = text.lastIndexOf("[")
+    this.held =
+      open >= 0 && couldBeSpanMarker(text.slice(open)) ? text.slice(open) : ""
+    return this.held ? text.slice(0, open) : text
   }
 
   private call(body: string): GeminiAppFragment {
@@ -382,7 +473,8 @@ export class GeminiAppToolSplitter {
   feed(input: string): Array<GeminiAppFragment> {
     const out: Array<GeminiAppFragment> = []
     const text = (value: string) => {
-      if (value) out.push({ kind: "text", text: value })
+      const prose = this.prose(value)
+      if (prose) out.push({ kind: "text", text: prose })
     }
     let rest = this.pending + input
     this.pending = ""
@@ -448,8 +540,9 @@ export class GeminiAppToolSplitter {
       if (!body.trim()) unreadable("an empty tool call")
       return [this.call(body)]
     }
-    const rest = this.pending
+    const rest = this.prose(this.pending) + this.held
     this.pending = ""
+    this.held = ""
     return rest ? [{ kind: "text", text: rest }] : []
   }
 }

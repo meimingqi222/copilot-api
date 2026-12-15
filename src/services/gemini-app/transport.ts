@@ -1,6 +1,6 @@
 /**
  * Gemini App calls over HTTP/2 gRPC (`RobinService/ProcessQuery` for a turn,
- * `GetUsageInfo` for quota).
+ * `GetUsageInfo` for quota, `GetUserStatus` for the subscription tier).
  *
  * Bun's fetch cannot speak gRPC, so this uses `node:http2`. A connection
  * proxy is honoured with an HTTP CONNECT tunnel, since the fetch `proxy`
@@ -11,13 +11,15 @@
 import http from "node:http"
 import http2 from "node:http2"
 import https from "node:https"
-import type net from "node:net"
+import { isIP, type Socket } from "node:net"
 import tls from "node:tls"
 
 import { HTTPError } from "~/lib/error"
 
 import {
+  buildGeminiAppStatusRequest,
   decodeGeminiAppFrame,
+  decodeGeminiAppTier,
   decodeGeminiAppUsage,
   GrpcFrameReader,
   type GeminiAppFrame,
@@ -26,7 +28,17 @@ import {
 
 const HOST = "robinfrontend-pa.googleapis.com"
 const SERVICE = "/assistant.mobile.robin.RobinService"
-export const GEMINI_APP_USER_AGENT = "gemini-app2api/1.0"
+const USER_AGENT = /^[\x21-\x7e](?:[\x20-\x7e]{0,254}[\x21-\x7e])?$/
+
+/**
+ * The User-Agent for every call to Google. A project name would single this
+ * traffic out (gemini-app2api #37), so the default is Node's own `node`, as
+ * upstream sends; a printable `GEMINI_USER_AGENT` replaces it.
+ */
+export function geminiAppUserAgent(): string {
+  const value = process.env.GEMINI_USER_AGENT?.trim()
+  return value && USER_AGENT.test(value) ? value : "node"
+}
 
 function upstreamError(status: number, message: string): HTTPError {
   const body = JSON.stringify({ error: { message, type: "upstream_error" } })
@@ -50,14 +62,21 @@ async function tunnel(
     headers["proxy-authorization"] =
       `Basic ${Buffer.from(user).toString("base64")}`
   }
-  const socket = await new Promise<net.Socket>((resolve, reject) => {
+  const socket = await new Promise<Socket>((resolve, reject) => {
+    const host = proxy.hostname.replace(/^\[|\]$/g, "")
     const request = (proxy.protocol === "https:" ? https : http).request({
-      host: proxy.hostname.replace(/^\[|\]$/g, ""),
+      host,
       port: Number(proxy.port) || (proxy.protocol === "https:" ? 443 : 80),
       method: "CONNECT",
       path: `${HOST}:443`,
       headers,
       signal,
+      // TLS to an https:// proxy is checked against the proxy, not the Host
+      // header naming Google (gemini-app2api #36); an IP literal sends no SNI.
+      ...(proxy.protocol === "https:" && {
+        agent: false,
+        servername: isIP(host) ? "" : host,
+      }),
     })
     request.once("connect", (response, raw) => {
       if (response.statusCode === 200) resolve(raw)
@@ -249,7 +268,7 @@ async function* openGeminiAppCall<T>(
       "content-type": "application/grpc",
       "grpc-timeout": `${timeoutMs}m`,
       te: "trailers",
-      "user-agent": GEMINI_APP_USER_AGENT,
+      "user-agent": geminiAppUserAgent(),
     })
     request.on("response", readStatus)
     request.on("trailers", readStatus)
@@ -339,4 +358,19 @@ export async function fetchGeminiAppUsage(
     rows.push(...batch)
   }
   return rows
+}
+
+/** The account's subscription tier ("free", "plus", "pro", …), if Google names one. */
+export async function fetchGeminiAppTier(
+  input: Omit<CallInput, "body">,
+): Promise<string | undefined> {
+  let tier: string | undefined
+  for await (const reply of openGeminiAppCall(
+    "GetUserStatus",
+    { timeoutMs: 10_000, ...input, body: buildGeminiAppStatusRequest() },
+    (message) => ({ tier: decodeGeminiAppTier(message) }),
+  )) {
+    tier = reply.tier
+  }
+  return tier
 }

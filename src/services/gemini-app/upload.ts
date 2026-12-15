@@ -10,7 +10,7 @@
 import { HTTPError } from "~/lib/error"
 
 import type { GeminiAppImage } from "./prompt"
-import { GEMINI_APP_USER_AGENT } from "./transport"
+import { geminiAppUserAgent } from "./transport"
 import type { GeminiAppAttachment } from "./wire"
 
 const ORIGIN = "https://push.clients6.google.com"
@@ -57,7 +57,7 @@ async function upload(
       "x-goog-upload-command": "start",
       "x-goog-upload-content-type": image.mimeType,
       "x-goog-upload-content-length": String(image.data.length),
-      "user-agent": GEMINI_APP_USER_AGENT,
+      "user-agent": geminiAppUserAgent(),
     },
     body: "",
     signal,
@@ -87,7 +87,7 @@ async function upload(
       "x-goog-upload-protocol": "resumable",
       "x-goog-upload-command": "upload, finalize",
       "x-goog-upload-offset": "0",
-      "user-agent": GEMINI_APP_USER_AGENT,
+      "user-agent": geminiAppUserAgent(),
     },
     body: image.data,
     signal,

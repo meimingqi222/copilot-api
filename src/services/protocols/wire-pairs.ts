@@ -614,6 +614,7 @@ async function translateCall(
     model: routeTarget.upstreamModelId,
     issuer: connection.id,
     replayReasoningText,
+    ...(traits.acceptsFiles && { supports: { files: true } }),
     ...(cacheControlPolicy && {
       cacheControlPolicy,
     }),

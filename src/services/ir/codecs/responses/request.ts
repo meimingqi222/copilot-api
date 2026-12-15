@@ -105,6 +105,7 @@ function decodeContent(
             type: "base64",
             mediaType: match[1] ?? "application/octet-stream",
             data: match[2] ?? "",
+            ...(asString(part.filename) && { name: asString(part.filename) }),
           },
         })
       } else
