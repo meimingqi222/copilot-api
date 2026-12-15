@@ -154,16 +154,22 @@ export const openAIResponsesCompatibleAdapter: ProtocolAdapter = {
       return send(plan.whole!)
     }
 
+    // Once the whole payload is resent, the reply is no longer a delta and
+    // will not echo the previous response id; checking it as one would pay
+    // for the whole turn a second time.
+    let deltaReply = plan.delta
     let response = await send(plan.payload)
     if (
-      plan.delta
+      deltaReply
       && !response.ok
       && refusesPreviousResponse(
         response.status,
         await readUpstreamErrorBody(response),
       )
-    )
+    ) {
       response = await resendWhole("turned away a turn")
+      deltaReply = false
+    }
 
     if (!response.ok) {
       // 上游 400 诊断:控制台只记形状统计(条数/类型/tools),不记正文;
@@ -196,7 +202,7 @@ export const openAIResponsesCompatibleAdapter: ProtocolAdapter = {
       "record" in plan && plan.record ?
         { ...plan.record, readableReasoning }
       : undefined
-    const echoChecked = plan.delta && plan.relay
+    const echoChecked = deltaReply && plan.relay
 
     if (payload.stream) {
       let stream = (await safeSseStream(
@@ -274,9 +280,13 @@ async function peekCreated(
   const iterator = stream[Symbol.asyncIterator]()
   const head: Array<CopilotStreamEventLike> = []
   let previousId: string | undefined
+  let exhausted = false
   for (;;) {
     const next = await iterator.next()
-    if (next.done) break
+    if (next.done) {
+      exhausted = true
+      break
+    }
     head.push(next.value)
     let frame: Record<string, unknown> | undefined
     try {
@@ -298,11 +308,24 @@ async function peekCreated(
       await iterator.return?.()
     },
     stream: (async function* () {
-      yield* head
-      for (;;) {
-        const next = await iterator.next()
-        if (next.done) return
-        yield next.value
+      try {
+        yield* head
+        while (!exhausted) {
+          const next = await iterator.next()
+          if (next.done) {
+            exhausted = true
+            return
+          }
+          yield next.value
+        }
+      } finally {
+        if (!exhausted) {
+          try {
+            await iterator.return?.()
+          } catch {
+            // Teardown must not mask a read failure or client cancellation.
+          }
+        }
       }
     })(),
   }

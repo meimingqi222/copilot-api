@@ -349,13 +349,15 @@ export function encodeResponsesResult(
   result: ResultIR,
   request?: RequestIR | ResponsesPayload,
 ): ResponsesResponse {
+  // The response and every derived item ID must share the same fallback.
+  const responseId = result.id || `resp_${randomUUID()}`
   const output: Array<WireRecord> = []
   let messageText: Array<{ type: "output_text"; text: string }> = []
   const flushText = (): void => {
     if (messageText.length === 0) return
     output.push({
       type: "message",
-      id: `msg_${result.id}_${output.length}`,
+      id: `msg_${responseId}_${output.length}`,
       role: "assistant",
       content: messageText,
     })
@@ -369,7 +371,7 @@ export function encodeResponsesResult(
       continue
     }
     flushText()
-    const item = responseItem(part, result.id, index)
+    const item = responseItem(part, responseId, index)
     if (item) output.push(item)
   }
   flushText()
@@ -391,10 +393,7 @@ export function encodeResponsesResult(
       "incomplete"
     : "completed")
   const response: WireRecord = {
-    // A Chat upstream may name no response; a shared placeholder would make
-    // every such turn the same id, so a client's continuation could resolve
-    // to another turn. Mint one instead.
-    id: result.id || `resp_${randomUUID()}`,
+    id: responseId,
     object: "response",
     model: result.model,
     created_at: result.createdAt ?? Math.floor(Date.now() / 1000),

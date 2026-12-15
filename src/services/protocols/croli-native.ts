@@ -61,8 +61,9 @@ async function route(
 }
 
 /** Forget cached chat keys (tests, or after a re-login). */
-export function clearCroliRoutes(): void {
-  routes.clear()
+export function clearCroliRoutes(connectionId?: string): void {
+  if (connectionId) routes.delete(connectionId)
+  else routes.clear()
 }
 
 export const croliNativeAdapter: ProtocolAdapter = {

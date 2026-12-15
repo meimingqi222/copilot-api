@@ -99,7 +99,12 @@ import { getProtocolAdapter } from "./registry"
 import { aggregateTranslatedStream } from "./sse-aggregate"
 import type { TranslationTraits } from "./types"
 import { replaysReasoningText } from "~/services/protocols/reasoning-replay"
-import { resolveTranscriptScopeId } from "~/lib/request-scope"
+import {
+  continuationScope,
+  continuationSocketSessionId,
+  socketKeepsContinuation,
+  transcriptScopeOwner,
+} from "~/lib/request-scope"
 import { hashKeyPart } from "~/lib/cache/persistent-map"
 import { ResponsesToolReplay } from "~/services/protocols/responses-tool-replay"
 import {
@@ -460,16 +465,9 @@ export async function createTranslatedCall(
   // asks the client for a full replay (translateCall rejects the id).
   const payload = params.targetPayload as ResponsesPayload
   // A socket's history is that socket's (Magpie's responses_ws.go), so two
-  // sockets of one caller never resolve each other's turns.
-  const socket =
-    params.ctx?.downstreamWebsocket ?
-      `:ws:${params.ctx.executionSessionId ?? ""}`
-    : ""
-  const scope = `translated:${
-    params.ctx?.c ?
-      resolveTranscriptScopeId(params.ctx.c)
-    : (params.ctx?.transcriptScopeId ?? "anonymous")
-  }${socket}`
+  // sockets of one caller never resolve each other's turns. Shared with the
+  // native Responses continuation so both transports scope identically.
+  const scope = continuationScope("translated", params.ctx)
   const previousId =
     typeof payload.previous_response_id === "string" ?
       payload.previous_response_id.trim()
@@ -492,8 +490,15 @@ export async function createTranslatedCall(
   // As in Magpie: over HTTP store false keeps nothing. A socket keeps its
   // turns whatever store says: Codex sends store false on every socket
   // request and still continues by previous_response_id.
-  if (payload.store === false && !params.ctx?.downstreamWebsocket) return result
-  const record = { connectionId: scope, input, instructions }
+  if (payload.store === false && !socketKeepsContinuation(params.ctx))
+    return result
+  const executionSessionId = continuationSocketSessionId(params.ctx)
+  const record = {
+    connectionId: scope,
+    input,
+    instructions,
+    ...(executionSessionId ? { executionSessionId } : {}),
+  }
   const { response } = result
   if (
     response
@@ -695,9 +700,7 @@ async function translateCall(
     source === "chat" && target === "responses" && !replayReasoningText ?
       new ResponsesToolReplay(
         JSON.stringify([
-          params.ctx?.c ?
-            resolveTranscriptScopeId(params.ctx.c)
-          : (params.ctx?.transcriptScopeId ?? "anonymous"),
+          transcriptScopeOwner(params.ctx),
           connection.id,
           connection.protocol,
           connection.baseUrl,

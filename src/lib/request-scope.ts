@@ -30,3 +30,64 @@ export function resolveTranscriptScopeId(c: Context): string {
     c.req.header("authorization") ?? c.req.header("x-api-key") ?? "anonymous"
   return createHash("sha256").update(credential).digest("hex").slice(0, 24)
 }
+
+/** Fields continuation caches read to isolate one caller's (or socket's) history. */
+interface ContinuationScopeContext {
+  c?: Context
+  transcriptScopeId?: string
+  downstreamWebsocket?: boolean
+  executionSessionId?: string
+}
+
+export function transcriptScopeOwner(
+  ctx?: Pick<ContinuationScopeContext, "c" | "transcriptScopeId">,
+): string {
+  if (ctx?.c) return resolveTranscriptScopeId(ctx.c)
+  return ctx?.transcriptScopeId ?? "anonymous"
+}
+
+/**
+ * A Responses WebSocket owns its continuation history, so two sockets of one
+ * caller never resolve each other's turns. A socket without its session id
+ * would share an empty `:ws:` bucket; fail loudly instead of silently mixing.
+ */
+function socketContinuationSuffix(
+  ctx?: Pick<
+    ContinuationScopeContext,
+    "downstreamWebsocket" | "executionSessionId"
+  >,
+): string {
+  if (!ctx?.downstreamWebsocket) return ""
+  const session = ctx.executionSessionId?.trim()
+  if (!session)
+    throw new Error(
+      "Responses WebSocket continuation requires ctx.executionSessionId",
+    )
+  return `:ws:${session}`
+}
+
+/** Scope key for one continuation cache (translated or native Responses). */
+export function continuationScope(
+  prefix: "translated" | "native",
+  ctx?: ContinuationScopeContext,
+): string {
+  return `${prefix}:${transcriptScopeOwner(ctx)}${socketContinuationSuffix(ctx)}`
+}
+
+/** A WebSocket turn is kept whatever its `store` flag says (Magpie's responses_ws.go). */
+export function socketKeepsContinuation(
+  ctx?: Pick<ContinuationScopeContext, "downstreamWebsocket">,
+): boolean {
+  return ctx?.downstreamWebsocket === true
+}
+
+/** Socket session id to attach to a recorded transcript for close-time cleanup. */
+export function continuationSocketSessionId(
+  ctx?: Pick<
+    ContinuationScopeContext,
+    "downstreamWebsocket" | "executionSessionId"
+  >,
+): string | undefined {
+  if (!ctx?.downstreamWebsocket) return undefined
+  return ctx.executionSessionId?.trim() || undefined
+}

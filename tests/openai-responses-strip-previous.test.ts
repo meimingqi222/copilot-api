@@ -29,6 +29,7 @@ import {
 import { openAIResponsesCompatibleAdapter } from "~/services/protocols/openai-responses"
 import { clearResponsesDeltaLapsesForTest } from "~/services/protocols/openai-responses-continuation"
 import {
+  clearStatelessTranscriptsByExecutionId,
   clearStatelessTranscriptsForTest,
   getStatelessTranscript,
   sanitizeStatelessInputItems,
@@ -429,7 +430,7 @@ describe("openai-responses stripPreviousResponseId", () => {
 
     await openAIResponsesCompatibleAdapter.createResponses?.({
       target: buildTarget(),
-      connection: buildConnection(),
+      connection: buildConnection({ baseUrl: "https://api.openai.com/v1" }),
       credential: buildCredential(),
       payload: {
         model: "Atria-Dawn-Preview",
@@ -444,6 +445,32 @@ describe("openai-responses stripPreviousResponseId", () => {
       unknown
     >
     expect(sent["previous_response_id"]).toBe("resp_prev123")
+  })
+
+  test("a relay cache miss rejects instead of passing an id it cannot resolve", async () => {
+    const fetchMock = mock(() =>
+      Promise.resolve(new Response("{}", { status: 200 })),
+    )
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    await expect(
+      openAIResponsesCompatibleAdapter.createResponses?.({
+        target: buildTarget(),
+        connection: buildConnection({
+          baseUrl: "https://third-party.test/v1",
+        }),
+        credential: buildCredential(),
+        payload: {
+          model: "Atria-Dawn-Preview",
+          input: "follow up",
+          previous_response_id: "resp_missing",
+          stream: false,
+        },
+      }),
+    ).rejects.toMatchObject({
+      response: { status: 400 },
+      responseBody: expect.stringContaining("previous_response_not_found"),
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   test("flag persists through create/update", async () => {
@@ -875,6 +902,122 @@ describe("openai-responses transcript replay", () => {
       { role: "user", content: "and more" },
     ])
   })
+
+  test("a WebSocket turn keeps store:false and stays scoped to its socket", async () => {
+    const ctx = {
+      transcriptScopeId: "ws-caller",
+      downstreamWebsocket: true,
+      executionSessionId: "socket-a",
+    } as const
+    const first: Array<{ url: string; body: string }> = []
+    mockFetchSequence(
+      [{ id: "resp_ws1", model: "Atria-Dawn-Preview", output: turn1Output }],
+      first,
+    )
+    await openAIResponsesCompatibleAdapter.createResponses?.({
+      target: buildTarget(),
+      connection: buildConnection({ stripPreviousResponseId: true }),
+      credential: buildCredential(),
+      ctx,
+      payload: {
+        model: "Atria-Dawn-Preview",
+        input: turn1Input,
+        store: false,
+        stream: false,
+      },
+    })
+    expect(
+      getStatelessTranscript("native:ws-caller:ws:socket-a", "resp_ws1")?.input,
+    ).toEqual([...turn1Input, ...turn1Output])
+
+    const second: Array<{ url: string; body: string }> = []
+    mockFetchSequence(
+      [{ id: "resp_ws2", model: "Atria-Dawn-Preview", output: [] }],
+      second,
+    )
+    await openAIResponsesCompatibleAdapter.createResponses?.({
+      target: buildTarget(),
+      connection: buildConnection({ stripPreviousResponseId: true }),
+      credential: buildCredential(),
+      ctx,
+      payload: {
+        model: "Atria-Dawn-Preview",
+        input: "and more",
+        store: false,
+        previous_response_id: "resp_ws1",
+        stream: false,
+      },
+    })
+    const sent = JSON.parse(second[0]?.body ?? "{}") as Record<string, unknown>
+    expect(sent["input"]).toEqual([
+      ...turn1Input,
+      ...turn1OutputSanitized,
+      { role: "user", content: "and more" },
+    ])
+
+    await expect(
+      openAIResponsesCompatibleAdapter.createResponses?.({
+        target: buildTarget(),
+        connection: buildConnection({ stripPreviousResponseId: true }),
+        credential: buildCredential(),
+        ctx: { ...ctx, executionSessionId: "socket-b" },
+        payload: {
+          model: "Atria-Dawn-Preview",
+          input: "steal",
+          store: false,
+          previous_response_id: "resp_ws1",
+          stream: false,
+        },
+      }),
+    ).rejects.toMatchObject({
+      response: { status: 400 },
+      responseBody: expect.stringContaining("previous_response_not_found"),
+    })
+  })
+
+  test("closing a socket drops its stateless Responses transcripts", async () => {
+    const ctx = {
+      transcriptScopeId: "ws-caller",
+      downstreamWebsocket: true,
+      executionSessionId: "socket-close",
+    } as const
+    const captured: Array<{ url: string; body: string }> = []
+    mockFetchSequence(
+      [{ id: "resp_close", model: "Atria-Dawn-Preview", output: turn1Output }],
+      captured,
+    )
+    await openAIResponsesCompatibleAdapter.createResponses?.({
+      target: buildTarget(),
+      connection: buildConnection({ stripPreviousResponseId: true }),
+      credential: buildCredential(),
+      ctx,
+      payload: {
+        model: "Atria-Dawn-Preview",
+        input: turn1Input,
+        store: false,
+        stream: false,
+      },
+    })
+    expect(
+      getStatelessTranscript("native:ws-caller:ws:socket-close", "resp_close"),
+    ).toBeDefined()
+    expect(clearStatelessTranscriptsByExecutionId("socket-close")).toBe(1)
+    await expect(
+      openAIResponsesCompatibleAdapter.createResponses?.({
+        target: buildTarget(),
+        connection: buildConnection({ stripPreviousResponseId: true }),
+        credential: buildCredential(),
+        ctx,
+        payload: {
+          model: "Atria-Dawn-Preview",
+          input: "after close",
+          store: false,
+          previous_response_id: "resp_close",
+          stream: false,
+        },
+      }),
+    ).rejects.toMatchObject({ response: { status: 400 } })
+  })
 })
 
 describe("openai-responses translated targets", () => {
@@ -1067,11 +1210,18 @@ describe("native continuation (Magpie's prev_response)", () => {
       return Promise.resolve(replies[Math.min(i++, replies.length - 1)]!())
     }) as unknown as typeof fetch
   }
-  const run = (baseUrl: string, input: unknown, extra = {}, id = "c1") =>
+  const run = (
+    baseUrl: string,
+    input: unknown,
+    extra = {},
+    id = "c1",
+    ctx?: Record<string, unknown>,
+  ) =>
     openAIResponsesCompatibleAdapter.createResponses?.({
       target: buildTarget({ connectionId: id }),
       connection: buildConnection({ id, baseUrl }),
       credential: buildCredential(),
+      ...(ctx ? { ctx: ctx as never } : {}),
       payload: { model: "m", input, stream: false, ...extra } as never,
     })
 
@@ -1107,6 +1257,88 @@ describe("native continuation (Magpie's prev_response)", () => {
       { role: "user", content: "elsewhere" },
     ])
   })
+
+  test("a store:false WebSocket turn replays whole when the vendor was told not to store", async () => {
+    const sent: Array<Record<string, unknown>> = []
+    sequence(
+      [
+        () => reply(200, { id: "resp_ws_openai_1", output: [answer] }),
+        () => reply(200, { id: "resp_ws_openai_2", output: [] }),
+      ],
+      sent,
+    )
+    const ctx = {
+      transcriptScopeId: "ws-openai",
+      downstreamWebsocket: true,
+      executionSessionId: "sock-openai",
+    }
+    await run("https://api.openai.com/v1", hi, { store: false }, "c1", ctx)
+    expect(
+      getStatelessTranscript(
+        "native:ws-openai:ws:sock-openai",
+        "resp_ws_openai_1",
+      ),
+    ).toBeDefined()
+    await run(
+      "https://api.openai.com/v1",
+      "next",
+      { store: false, previous_response_id: "resp_ws_openai_1" },
+      "c1",
+      ctx,
+    )
+    expect(sent[1]?.previous_response_id).toBeUndefined()
+    expect(JSON.stringify(sent[1]?.input)).toContain("hi")
+  })
+
+  test.each([false, true])(
+    "a relay-refused delta is resent whole exactly once (stream=%s)",
+    async (stream) => {
+      const sent: Array<Record<string, unknown>> = []
+      const whole = {
+        id: "resp_2",
+        model: "m",
+        status: "completed",
+        output: [],
+      }
+      const sse = () =>
+        new Response(
+          [
+            `data: ${JSON.stringify({ type: "response.created", response: { ...whole, status: "in_progress" } })}`,
+            `data: ${JSON.stringify({ type: "response.completed", response: whole })}`,
+            "",
+          ].join("\n\n") + "\n",
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        )
+      sequence(
+        [
+          () => reply(200, { id: "resp_1", output: [answer] }),
+          () =>
+            reply(400, {
+              error: {
+                code: "previous_response_not_found",
+                message: "gone",
+              },
+            }),
+          () => (stream ? sse() : reply(200, whole)),
+        ],
+        sent,
+      )
+      await run("https://relay.test/v1", hi)
+      const result = await run("https://relay.test/v1", "next", {
+        previous_response_id: "resp_1",
+        stream,
+      })
+      if (stream)
+        await drain(
+          (result as { response: AsyncIterable<CopilotStreamEventLike> })
+            .response,
+        )
+      expect(sent).toHaveLength(3)
+      expect(sent[1]?.previous_response_id).toBe("resp_1")
+      expect(sent[2]?.previous_response_id).toBeUndefined()
+      expect(JSON.stringify(sent[2]?.input)).toContain("hi")
+    },
+  )
 
   test("a refused delta is sent again whole", async () => {
     const sent: Array<Record<string, unknown>> = []
@@ -1153,6 +1385,49 @@ describe("native continuation (Magpie's prev_response)", () => {
     })
     expect(sent[3]?.previous_response_id).toBeUndefined()
     expect(sent).toHaveLength(4)
+  })
+
+  test("an early break cancels an echoing relay's SSE body", async () => {
+    const sent: Array<unknown> = []
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const created = {
+          type: "response.created",
+          response: { id: "resp_2", previous_response_id: "resp_1" },
+        }
+        controller.enqueue(
+          new TextEncoder().encode(`data: ${JSON.stringify(created)}\n\n`),
+        )
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    sequence(
+      [
+        () => reply(200, { id: "resp_1", output: [answer] }),
+        () =>
+          new Response(body, {
+            headers: { "content-type": "text/event-stream" },
+          }),
+      ],
+      sent,
+    )
+    await run("https://relay.test/v1", hi)
+    const result = (await run("https://relay.test/v1", "next", {
+      stream: true,
+      previous_response_id: "resp_1",
+    })) as { response: AsyncIterable<CopilotStreamEventLike> }
+    for await (const event of result.response) {
+      expect(event.data).toContain("response.created")
+      break
+    }
+    // The reader's cancel callback can run on a later event-loop turn.
+    for (let waited = 0; waited < 100 && !cancelled; waited++)
+      await Bun.sleep(1)
+    expect(sent).toHaveLength(2)
+    expect(cancelled).toBe(true)
   })
 
   test("a relay that echoes the id keeps getting deltas", async () => {

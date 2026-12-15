@@ -119,7 +119,7 @@ function calculateMessageTokens(
   return tokens
 }
 
-function getModelConstants(model: Model) {
+function getModelConstants(model: Pick<Model, "id">) {
   return model.id === "gpt-3.5-turbo" || model.id === "gpt-4" ?
       {
         funcInit: 10,
@@ -268,7 +268,7 @@ function numTokensForTools(
  */
 export function getTokenCount(
   payload: ChatCompletionsPayload,
-  model: Model,
+  model: Pick<Model, "id">,
 ): Promise<{ input: number; history: number }> {
   const constants = getModelConstants(model)
 

@@ -18,6 +18,7 @@ import type { ProviderConnection } from "~/lib/provider-connections"
 
 import { PATHS } from "~/lib/paths"
 import { getConnectionProxyUrl } from "~/lib/provider-connections"
+import { globalTimers } from "~/lib/timer-registry"
 
 import {
   claudeConfigDir,
@@ -105,11 +106,37 @@ async function removeSignIn(state: string): Promise<void> {
   const entry = pending.get(state)
   if (!entry) return
   pending.delete(state)
-  clearTimeout(entry.timer)
-  entry.proc.kill()
-  await entry.exited.catch(() => undefined)
+  globalTimers.clearTimeout(entry.timer)
+  try {
+    entry.proc.kill()
+  } catch {
+    // Already gone.
+  }
+  const exited = await Promise.race([
+    entry.exited.then(
+      () => true,
+      () => true,
+    ),
+    Bun.sleep(2_000).then(() => false),
+  ])
+  if (!exited) {
+    try {
+      entry.proc.kill("SIGKILL")
+    } catch {
+      // Best effort.
+    }
+    await Promise.race([
+      entry.exited.then(
+        () => true,
+        () => true,
+      ),
+      Bun.sleep(1_000),
+    ])
+  }
   await clearClaudeDirSignIn(entry.dir).catch(() => undefined)
-  await fs.rm(entry.dir, { recursive: true, force: true })
+  await fs
+    .rm(entry.dir, { recursive: true, force: true })
+    .catch(() => undefined)
 }
 
 async function waitForLink(entry: PendingSignIn): Promise<string> {
@@ -196,7 +223,7 @@ export async function startClaudeCliSignIn(options: {
     proc,
     output,
     exited: proc.exited,
-    timer: setTimeout(() => void removeSignIn(state), SIGN_IN_TTL_MS),
+    timer: globalTimers.timeout(() => void removeSignIn(state), SIGN_IN_TTL_MS),
   }
   let state: string = randomUUID()
   pending.set(state, entry)
@@ -331,7 +358,12 @@ export async function renewClaudeCliSignIn(
   })
 }
 
+/** End every in-progress sign-in, killing its CLI process and removing its temp dir. */
+export async function closeClaudeCliSignIns(): Promise<void> {
+  await Promise.allSettled([...pending.keys()].map(removeSignIn))
+}
+
 /** 测试用：结束所有进行中的登录。 */
 export async function resetClaudeCliSignInsForTest(): Promise<void> {
-  await Promise.all([...pending.keys()].map(removeSignIn))
+  await closeClaudeCliSignIns()
 }

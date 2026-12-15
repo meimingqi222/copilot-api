@@ -44,6 +44,7 @@ const LABEL_SOURCE = [...REDACTION_LABELS]
   .join("|")
 
 export const HOME_USER_TOKEN_PREFIX = "user0_"
+const HOME_USER_LABEL = HOME_USER_TOKEN_PREFIX.slice(0, -1)
 
 /**
  * Current suffixes are 8 base32 characters (16 on a hash collision). The
@@ -81,7 +82,7 @@ export function loosePattern(): RegExp {
 /** The canonical placeholder a loose match stands for, if it can be one. */
 export function canonicalToken(label: string, suffix: string): string | null {
   const lower = label.toLowerCase()
-  if (lower === "user0") {
+  if (lower === HOME_USER_LABEL) {
     const normalized = suffix.toLowerCase()
     return /^(?:[a-z2-7]{16}|[a-z2-7]{8})$/.test(normalized) ?
         `${HOME_USER_TOKEN_PREFIX}${normalized}`

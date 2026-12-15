@@ -28,16 +28,36 @@ adapter only sends:
 - A delta refused with a `previous_response` 400/404/422, or a relay reply that
   does not name the response it followed, is sent again whole once; the relay
   then goes whole for 24 hours.
-- A miss still returns `previous_response_not_found`. Over HTTP `store: false`
-  keeps nothing; a WebSocket turn is kept whatever `store` says (Codex sends
+- A local cache miss returns `previous_response_not_found` on stripped
+  connections and relays. Official OpenAI/Azure connections with stripping
+  disabled retain passthrough on a miss, over HTTP or WebSocket: the upstream
+  can resolve a response it stored independently of the proxy.
+- A delta the relay refuses is resent whole exactly once and is no longer
+  echo-checked as a delta. On an accepted streamed delta, release the upstream
+  iterator if the downstream consumer stops before the stream is exhausted.
+- Over HTTP `store: false` keeps nothing locally; a WebSocket turn is kept
+  whatever `store` says (Codex sends
   `store: false` on every socket request, as Magpie's `responses_ws.go`
-  notes), scoped `:ws:<execution session>` so only that socket resolves it.
+  notes). `src/lib/request-scope.ts::continuationScope` builds both native and
+  translated cache scopes as `<owner>:ws:<execution session>` when
+  `ctx.downstreamWebsocket` is set, and rejects a socket context without an
+  execution session id instead of sharing an empty `:ws:` bucket. Both
+  `openai-responses-continuation.ts` and `wire-pairs.ts` use it, so
+  `store: false` no longer drops a socket turn on a native Responses target
+  either, and two sockets of one caller never share a local transcript.
+  A native upstream that was told `store: false` is not believed to keep the
+  response: the next turn replays the locally kept transcript whole instead of
+  sending it a delta by the id.
   `create-responses.ts` must pass the socket and session ids into the
   translated branch's ctx, or the socket turn is dropped again.
+- The proxy's local HTTP and socket caches do not resolve each other's IDs.
+  Closing a socket drops its local transcripts
+  (`clearStatelessTranscriptsByExecutionId` alongside the codex/xAI transcript
+  clear); it cannot delete or isolate responses stored at the upstream.
 - A translated turn whose Chat upstream names no response is minted
   `resp_<uuid>` instead of a shared `resp_unknown`, so each turn's id resolves
-  only to itself. Without it every translated turn shared one id and no
-  continuation ever hit.
+  only to itself. Derive output item IDs from that same response ID so
+  different ID-less replies do not collide during history deduplication.
 
 ## Alternatives considered
 
@@ -55,9 +75,9 @@ lose every continuation, which is the failure this fixes.
 History is shared within one caller across accounts of any Responses upstream,
 so a failover turn keeps its context. That deliberately reverses "other
 connections cannot borrow a cached transcript" from
-`2026-11-12-responses-cache-miss-requires-replay.md`; the miss still rejects.
-The store is bounded (256 MiB, six hours), so a long idle gap still ends with a
-replay request.
+`2026-11-12-responses-cache-miss-requires-replay.md`; strip/relay misses still
+require replay. The local store is bounded (256 MiB, six hours); after expiry,
+only official upstream passthrough can still resolve a missing ID.
 
 ## Verification
 
@@ -68,7 +88,17 @@ replay request.
 - `tests/ir-responses.test.ts::a translated turn whose upstream names no response still gets its own id and continues`
 - `tests/ir-responses.test.ts::a streamed translation mints its id when the upstream names none`
 - `tests/ir-responses.test.ts::a socket keeps its turns despite store false, scoped to that socket`
+- `tests/openai-responses-strip-previous.test.ts::a WebSocket turn keeps store:false and stays scoped to its socket`
+- `tests/openai-responses-strip-previous.test.ts::a store:false WebSocket turn replays whole when the vendor was told not to store`
+- `tests/openai-responses-strip-previous.test.ts::closing a socket drops its stateless Responses transcripts`
+- `tests/openai-responses-strip-previous.test.ts::a relay cache miss rejects instead of passing an id it cannot resolve`
+- `tests/openai-responses-strip-previous.test.ts::a relay-refused delta is resent whole exactly once (stream=%s)`
 - `tests/windsurf-responses-translation.test.ts::a socket continues a store:false turn by previous_response_id`
+- `tests/openai-responses-strip-previous.test.ts::an early break cancels an echoing relay's SSE body`
+- `tests/ir-responses.test.ts::uses the minted Responses ID for all derived output item IDs`
+
+The two final regressions failed against the prior code; see
+`.agents/notes-evidence/responses-relay-cleanup-and-item-ids-red.log`.
 
 Proved: With the adapter change stashed, 3 of the 4 failed; the echoing-relay
 case passes without it because passthrough already forwards the id. Both

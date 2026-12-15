@@ -1,0 +1,12 @@
+Offline regression run before the fixes (Bun 1.4.2, no upstream traffic)
+Filter: an early break cancels | uses the minted Responses ID
+
+FAIL Responses IR result and stream codec > uses the minted Responses ID for all derived output item IDs
+Expected: msg_<minted response ID>_0 and fc_<minted response ID>_1
+Received: msg__0 and fc__1
+
+FAIL native continuation (Magpie's prev_response) > an early break cancels an echoing relay's SSE body
+Expected underlying ReadableStream cancellation: true
+Received: false
+
+0 pass / 2 fail

@@ -58,6 +58,7 @@ import { getClientIp, isAbortError } from "~/lib/utils"
 import { clearResponsesTranscriptsByExecutionId } from "~/services/codex/ws-transcript-cache"
 import { createResponses } from "~/services/copilot/create-responses"
 import { inferInitiatorFromResponsesPayload } from "~/lib/initiator-header"
+import { clearStatelessTranscriptsByExecutionId } from "~/services/protocols/openai-responses-transcript"
 import { extractMessageContentFromResponsesPayload } from "~/services/protocols/responses/types"
 import {
   tryAcquireCredentialLease,
@@ -304,6 +305,7 @@ export function createResponsesWebSocketSession(c: Context) {
         "client_disconnect",
       )
       clearResponsesTranscriptsByExecutionId(executionSessionId)
+      clearStatelessTranscriptsByExecutionId(executionSessionId)
       if (closed > 0) {
         logger.info(
           `responses websocket: closed ${closed} upstream session(s) for id=${executionSessionId}`,
@@ -325,6 +327,7 @@ export function createResponsesWebSocketSession(c: Context) {
         "client_error",
       )
       clearResponsesTranscriptsByExecutionId(executionSessionId)
+      clearStatelessTranscriptsByExecutionId(executionSessionId)
     },
   }
 }

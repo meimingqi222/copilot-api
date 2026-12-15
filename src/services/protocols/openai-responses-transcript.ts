@@ -41,6 +41,8 @@ interface StatelessTranscript {
   route?: string
   /** Whether that upstream keeps the response, so a delta can follow it. */
   kept?: boolean
+  /** Downstream WebSocket that owns this turn, for close-time cleanup. */
+  executionSessionId?: string
   updatedAt: number
   bytes: number
 }
@@ -111,6 +113,7 @@ export function recordStatelessTranscript(args: {
   readableReasoning?: boolean
   route?: string
   kept?: boolean
+  executionSessionId?: string
 }): void {
   // 除可读 reasoning 的紧凑投影外,这里只拷贝数组,不深拷贝 item。
   // 调用方在 record 之后不得原地修改 input/output 对象,否则污染缓存(与
@@ -142,6 +145,7 @@ export function recordStatelessTranscript(args: {
     instructions,
     route: args.route,
     kept: args.kept,
+    executionSessionId: args.executionSessionId,
     updatedAt: Date.now(),
     bytes,
   })
@@ -219,6 +223,7 @@ export async function* snoopResponsesStreamForTranscript(
     readableReasoning?: boolean
     route?: string
     kept?: boolean
+    executionSessionId?: string
   },
 ): AsyncGenerator<CopilotStreamEventLike> {
   const byIndex = new Map<number, Record<string, unknown>>()
@@ -280,6 +285,7 @@ function recordTerminalTranscript(
     readableReasoning?: boolean
     route?: string
     kept?: boolean
+    executionSessionId?: string
   },
 ): void {
   const response = asRecord(parsed.response)
@@ -301,6 +307,7 @@ function recordTerminalTranscript(
     readableReasoning: record.readableReasoning,
     route: record.route,
     kept: record.kept,
+    executionSessionId: record.executionSessionId,
   })
 }
 
@@ -354,4 +361,19 @@ globalTimers.interval(() => transcripts.pruneIdle(), 5 * 60_000)
 /** Test hook: drop all cached transcripts. */
 export function clearStatelessTranscriptsForTest(): void {
   transcripts.clear()
+}
+
+/** Drop the turns owned by one downstream WebSocket when that socket closes. */
+export function clearStatelessTranscriptsByExecutionId(
+  executionSessionId: string,
+): number {
+  const id = executionSessionId.trim()
+  if (!id) return 0
+  let cleared = 0
+  for (const key of transcripts.keys()) {
+    if (transcripts.get(key)?.executionSessionId !== id) continue
+    transcripts.delete(key)
+    cleared += 1
+  }
+  return cleared
 }

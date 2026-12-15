@@ -136,7 +136,8 @@ export const SECRET_PATTERNS: Array<[RegExp, RedactionLabel, Array<string>?]> =
   ]
 
 // Keep OS roots intact so coding agents still recognize real paths, and stop
-// strictly before prose/punctuation/CJK delimiters so sentences are never swallowed.
+// before punctuation/CJK delimiters. Expand a spaced name only when path
+// syntax supplies a boundary; word case cannot distinguish names from prose.
 const HOME_USER_END_SOURCE =
   String.raw`[^\s.\\/"'`
   + "`"
@@ -148,14 +149,41 @@ const HOME_PATTERN = new RegExp(
   `(${HOME_ROOT_SOURCE})(${HOME_SEG_SOURCE}[ \\t]+${HOME_SEG_SOURCE}(?=[/\\\\])|${HOME_SEG_SOURCE}(?!(?:\\.*${HOME_USER_END_SOURCE})))`,
   "g",
 )
-const HOME_QUOTED_SPACED = new RegExp(
-  `^(${HOME_SEG_SOURCE}(?:[ \\t]+${HOME_SEG_SOURCE}){1,2})`,
+const HOME_SPACED_SEGMENT = new RegExp(
+  `^${HOME_SEG_SOURCE}(?:[ \\t]+${HOME_SEG_SOURCE})+`,
 )
-const HOME_ENCLOSING_CLOSERS: Record<string, string> = {
+const HOME_CLOSING_QUOTES: Record<string, string> = {
   '"': '"',
   "'": "'",
   "`": "`",
-  ">": "<",
+  "“": "”",
+  "‘": "’",
+}
+const HOME_OPEN_TAG = /<([A-Za-z][\w:.-]*)(?:[ \t]+[^<>\r\n]*)?>$/
+
+function delimitedHomeUsername(
+  text: string,
+  pathStart: number,
+  userStart: number,
+): string | undefined {
+  const opener = text[pathStart - 1]
+  const tag =
+    opener === ">" ?
+      HOME_OPEN_TAG.exec(
+        text.slice(Math.max(0, pathStart - 256), pathStart),
+      )?.[1]
+    : undefined
+  const closer = tag ? `</${tag}>` : HOME_CLOSING_QUOTES[opener]
+  if (!closer) return undefined
+  // Only inspect one path component, not the rest of a potentially large prompt.
+  const user = HOME_SPACED_SEGMENT.exec(
+    text.slice(userStart, userStart + 256),
+  )?.[0]
+  if (!user) return undefined
+  const end = userStart + user.length
+  if (text[end] === "/" || text[end] === "\\" || text.startsWith(closer, end))
+    return user
+  return undefined
 }
 
 /** True when `end` falls on a boundary that cannot continue a home username/dir segment. */
@@ -732,13 +760,8 @@ export function findRedactions(
   if (config.homePaths) {
     for (const match of text.matchAll(HOME_PATTERN)) {
       const root = match[1]
-      let user = match[2]
-      const closer = HOME_ENCLOSING_CLOSERS[text[match.index - 1]]
-      if (closer && !/[ \t]/.test(user)) {
-        const rest = text.slice(match.index + root.length)
-        const quoted = HOME_QUOTED_SPACED.exec(rest)
-        if (quoted && rest[quoted[1].length] === closer) user = quoted[1]
-      }
+      const start = match.index + root.length
+      const user = delimitedHomeUsername(text, match.index, start) ?? match[2]
       if (isHomeUserToken(user)) continue
       const normalizedRoot = root.replaceAll(/\\+/g, "\\")
       if (
@@ -746,7 +769,7 @@ export function findRedactions(
         || patterns.allow.has(normalizedRoot + user)
       )
         continue
-      add(match.index + root.length, user, "HOME", "HOME", "builtin")
+      add(start, user, "HOME", "HOME", "builtin")
     }
     for (const pattern of patterns.prefixes) {
       for (const match of text.matchAll(pattern)) {

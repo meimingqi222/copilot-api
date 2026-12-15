@@ -563,3 +563,10 @@ export function quickOutpost(): Outpost {
   outpost ??= new Outpost()
   return outpost
 }
+
+/** Stop the shared desktop backend, if this process started one. */
+export function stopQuickOutpost(): void {
+  const current = outpost
+  outpost = undefined
+  current?.stop()
+}

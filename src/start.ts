@@ -35,6 +35,8 @@ import { ensureDirectProviderConnections } from "./lib/provider-defaults"
 import { initProxyFromEnv } from "./lib/proxy"
 import { setAntigravityCallbackBaseUrl } from "./services/antigravity/acp/server-address"
 import { runRegistry as antigravityAcpRunRegistry } from "./services/antigravity/acp/run-registry"
+import { stopQuickOutpost } from "./services/aws-quick/desktop"
+import { closeClaudeCliSignIns } from "./services/claude/cli/sign-in"
 import { setClaudeCallbackBaseUrl } from "./services/claude/cli/server-address"
 import {
   loadAdminPasswordFromDb,
@@ -407,13 +409,27 @@ async function runServer(options: RunServerOptions): Promise<void> {
     cancelAllOAuthRefreshTimers()
     globalTimers.clearAll()
     stopMimoManager()
+    stopQuickOutpost()
     try {
-      await closeAllWebLoginFlows()
       await flushAllPersistentMaps()
       await flushManagedConnectionsOnShutdown()
       await flushUserTokens()
     } catch (error) {
       logger.warn("Failed to flush state on shutdown", {
+        error: (error as Error).message,
+      })
+    }
+    try {
+      await closeAllWebLoginFlows()
+    } catch (error) {
+      logger.warn("Failed to close web-login flows on shutdown", {
+        error: (error as Error).message,
+      })
+    }
+    try {
+      await closeClaudeCliSignIns()
+    } catch (error) {
+      logger.warn("Failed to close Claude sign-in flows on shutdown", {
         error: (error as Error).message,
       })
     }

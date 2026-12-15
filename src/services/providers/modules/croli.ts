@@ -29,7 +29,10 @@ import {
 import { prepareOAuthRefresh } from "~/services/providers/auth-update"
 import type { OAuthCallbackConfig } from "~/services/providers/callbacks/types"
 import type { ProviderModule } from "~/services/providers/module"
-import { croliNativeAdapter } from "~/services/protocols/croli-native"
+import {
+  clearCroliRoutes,
+  croliNativeAdapter,
+} from "~/services/protocols/croli-native"
 
 import { defineOAuthProviderModule } from "./define"
 
@@ -122,6 +125,7 @@ export function getCroliModule(): ProviderModule {
     quota: { source: "poll" },
     callback: croliCallback,
     fetchQuota: fetchCroliQuota,
+    afterAuthentication: (connection) => clearCroliRoutes(connection.id),
     // The free pool bans accounts after ~30 rapid requests: at most 3 at
     // once, then one every 2s (30 a minute).
     admit: (connection, signal) =>

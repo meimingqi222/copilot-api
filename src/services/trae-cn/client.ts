@@ -20,7 +20,6 @@
  */
 
 import { randomBytes, randomUUID } from "node:crypto"
-import type { Model } from "~/lib/model-catalog"
 import { iterateLines } from "~/lib/stream-lines"
 import { getTokenCount } from "~/lib/tokenizer"
 import { TraeCnTextTools } from "~/services/trae-cn/text-tools"
@@ -271,7 +270,7 @@ export async function traeCnLongContextModel(
     ?? payload.max_tokens
     ?? 0
   // 只用到 id（选 tokenizer 常量），不依赖全局模型列表。
-  const { input } = await getTokenCount(payload, { id: model } as Model)
+  const { input } = await getTokenCount(payload, { id: model })
   return input + output > window ? maxId : model
 }
 

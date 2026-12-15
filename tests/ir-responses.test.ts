@@ -33,6 +33,7 @@ import { createResponsesViaChat } from "~/services/protocols/responses-via-chat"
 import { CustomToolInputDecoder } from "~/services/ir/codecs/responses/custom-tool-input"
 import { customToolInputPrefix } from "~/services/ir/codecs/responses/custom-tool"
 import { createTranslatedCall } from "~/services/protocols/wire-pairs"
+import { clearStatelessTranscriptsByExecutionId } from "~/services/protocols/openai-responses-transcript"
 import { encodeMessagesResponse } from "~/services/ir/codecs/messages-chat/response"
 import { encodeMessagesStream } from "~/services/ir/codecs/messages-chat/stream"
 
@@ -1390,6 +1391,34 @@ describe("Responses IR result and stream codec", () => {
     expect(encoded.output?.[0]).not.toHaveProperty("encrypted_content")
   })
 
+  test("uses the minted Responses ID for all derived output item IDs", () => {
+    const result = {
+      id: "",
+      model: "test-model",
+      source: { wire: "chat" as const },
+      parts: [
+        { type: "text" as const, text: "hello" },
+        {
+          type: "tool_call" as const,
+          id: "upstream_call",
+          name: "lookup",
+          arguments: "{}",
+        },
+      ],
+    }
+    const first = encodeResponsesResult(result)
+    const second = encodeResponsesResult(result)
+    expect(first.id).not.toBe(second.id)
+    for (const response of [first, second]) {
+      expect(response.id).toMatch(/^resp_/)
+      expect(response.output).toMatchObject([
+        { id: `msg_${response.id}_0` },
+        { id: `fc_${response.id}_1`, call_id: "upstream_call" },
+      ])
+    }
+    expect(result.id).toBe("")
+  })
+
   test("restores namespace on a flattened Chat tool call", () => {
     const request = decodeResponsesRequest(
       payload("hello", {
@@ -2660,7 +2689,7 @@ test("a streamed translation mints its id when the upstream names none", async (
 
 test("a socket keeps its turns despite store false, scoped to that socket", async () => {
   const sent: Array<unknown> = []
-  const call = (input: string, session: string, extra = {}) =>
+  const run = (input: string, ctx: Record<string, unknown>, extra = {}) =>
     createTranslatedCall({
       source: "responses",
       target: "messages",
@@ -2670,12 +2699,8 @@ test("a socket keeps its turns despite store false, scoped to that socket", asyn
         protocol: "anthropic-compatible",
         upstreamModelId: "test-model",
       },
-      ctx: {
-        transcriptScopeId: "ws-caller",
-        downstreamWebsocket: true,
-        executionSessionId: session,
-      },
-      targetPayload: payload(input, { stream: false, store: false, ...extra }),
+      ctx,
+      targetPayload: payload(input, { stream: false, ...extra }),
       executor: async ({ payload: value }: { payload: unknown }) => {
         sent.push(value)
         return {
@@ -2690,10 +2715,45 @@ test("a socket keeps its turns despite store false, scoped to that socket", asyn
         }
       },
     } as never)
+  const call = (input: string, session: string, extra = {}) =>
+    run(
+      input,
+      {
+        transcriptScopeId: "ws-caller",
+        downstreamWebsocket: true,
+        executionSessionId: session,
+      },
+      { store: false, ...extra },
+    )
+  const httpCall = (input: string, extra = {}) =>
+    run(input, { transcriptScopeId: "ws-caller" }, extra)
   const first = (await call("first", "s1")).response as ResponsesResponse
   await call("second", "s1", { previous_response_id: first.id })
   expect(JSON.stringify(sent[1])).toContain("answer 1")
   await expect(
     call("steal", "s2", { previous_response_id: first.id }),
+  ).rejects.toThrow("previous_response_not_found")
+
+  // HTTP and WebSocket histories stay separate in both directions.
+  const overHttp = (await httpCall("http first")).response as ResponsesResponse
+  await expect(
+    call("steal-http", "s1", { previous_response_id: overHttp.id }),
+  ).rejects.toThrow("previous_response_not_found")
+  await expect(
+    httpCall("steal-ws", { previous_response_id: first.id }),
+  ).rejects.toThrow("previous_response_not_found")
+
+  // A socket context without its session id must not share an empty ws bucket.
+  await expect(
+    run("no session", {
+      transcriptScopeId: "ws-caller",
+      downstreamWebsocket: true,
+    }),
+  ).rejects.toThrow("executionSessionId")
+
+  // Closing the socket drops its kept turns.
+  expect(clearStatelessTranscriptsByExecutionId("s1")).toBeGreaterThan(0)
+  await expect(
+    call("after close", "s1", { previous_response_id: first.id }),
   ).rejects.toThrow("previous_response_not_found")
 })

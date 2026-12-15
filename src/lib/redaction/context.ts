@@ -36,7 +36,6 @@ import {
   base32,
   canonicalToken,
   HOME_USER_TOKEN_PREFIX,
-  isHomeUserToken,
   loosePattern,
   tokenPattern,
 } from "~/lib/redaction/token"
@@ -83,6 +82,7 @@ interface Entry {
   json: string
   kind: RedactionMatch["kind"]
   label: RedactionMatch["label"]
+  source: RedactionMatch["source"]
 }
 interface SignedReplay {
   original: Record<string, unknown>
@@ -471,6 +471,7 @@ export class RedactionScope {
         json,
         kind: match.kind,
         label: match.label,
+        source: match.source,
       })
       this.tenant.cache.set(token, bytes)
       this.tenant.version++
@@ -685,9 +686,10 @@ export class RedactionScope {
     const scanned = new Set<string>()
     const known = new Map<string, Array<Entry | RedactionMatch>>()
     const candidateEntries: Array<Entry | RedactionMatch> = []
-    for (const [token, entry] of this.tenant.entries) {
+    for (const entry of this.tenant.entries.values()) {
       // Builtin HOME entries only store bare usernames; never propagate them as bare prose words.
-      if (!isHomeUserToken(token)) candidateEntries.push(entry)
+      if (!(entry.kind === "HOME" && entry.source === "builtin"))
+        candidateEntries.push(entry)
     }
     for (const match of matches) {
       if (!(match.kind === "HOME" && match.source === "builtin"))

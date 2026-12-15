@@ -26,7 +26,11 @@ import type { ResponsesPayload } from "~/services/protocols/responses/types"
 import { HTTPError } from "~/lib/error"
 import { asRecord } from "~/lib/json-shape"
 import { logger } from "~/lib/logger"
-import { resolveTranscriptScopeId } from "~/lib/request-scope"
+import {
+  continuationScope,
+  continuationSocketSessionId,
+  socketKeepsContinuation,
+} from "~/lib/request-scope"
 
 import {
   buildStatelessRequestInput,
@@ -78,16 +82,9 @@ interface ResponsesContinuation {
     instructions?: string
     route: string
     kept: boolean
+    executionSessionId?: string
   }
   mode: string
-}
-
-function responsesHistoryScope(ctx?: RequestExecutionContext): string {
-  const owner =
-    ctx?.c ?
-      resolveTranscriptScopeId(ctx.c)
-    : (ctx?.transcriptScopeId ?? "anonymous")
-  return `native:${owner}`
 }
 
 function routeOf(connection: ProviderConnection, credential: ApiCredential) {
@@ -177,8 +174,14 @@ export function planResponsesContinuation(input: {
   const route = routeOf(connection, credential)
   const strip = connection.stripPreviousResponseId === true
   const relay = !strip && !vendorKeeps(connection)
+  // A socket keeps its turns whatever store says (Codex sends store:false on
+  // every WebSocket request); HTTP still honors store:false.
+  const storesTurn =
+    payload.store !== false || socketKeepsContinuation(input.ctx)
+  // A vendor told `store: false` did not keep the response even on a socket,
+  // so its next turn must be replayed whole from the locally kept transcript.
   const keeps = !strip && payload.store !== false && !deltaLapsed(route)
-  const scope = responsesHistoryScope(input.ctx)
+  const scope = continuationScope("native", input.ctx)
   const previousId =
     typeof payload.previous_response_id === "string" ?
       payload.previous_response_id.trim()
@@ -201,20 +204,23 @@ export function planResponsesContinuation(input: {
     route,
     mode,
     ...(full
-      && payload.store !== false && {
+      && storesTurn && {
         record: {
           connectionId: scope,
           input: full,
           instructions: first.instructions ?? whole?.instructions,
           route,
           kept: keeps,
+          executionSessionId: continuationSocketSessionId(input.ctx),
         },
       }),
   })
 
   if (previousId && !cached) {
-    // A stateless relay can't resolve it; another upstream may hold it.
-    if (strip) notFound()
+    // Only a vendor that keeps responses (OpenAI/Azure) may still resolve the
+    // id on its own. A relay that ignores it would silently answer from this
+    // turn alone, so a miss there asks for the full history instead.
+    if (strip || relay) notFound()
     return plan(payload, undefined, "passthrough")
   }
   if (!cached) {

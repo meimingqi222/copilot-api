@@ -55,4 +55,6 @@ excerpts are in `.agents/notes-evidence/responses-cache-miss-before.log`.
 `Partly-superseded-by: 2026-12-15-native-responses-continuation-follows-magpie.md`
 
 Keying history by connection, and refusing to let another account of the same
-caller replay it, is replaced. A miss still rejects exactly as decided here.
+caller replay it, is replaced. Stripped connections still reject a local miss.
+The successor note covers relay rejection and official OpenAI/Azure passthrough
+when stripping is disabled.

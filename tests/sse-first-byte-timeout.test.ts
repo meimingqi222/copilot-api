@@ -89,6 +89,10 @@ describe("safeSseStream first-byte timeout", () => {
       received.push(event.data)
       break
     }
+    // Cancellation propagates through the decoders on a later turn of the
+    // event loop, so give the body's cancel callback a chance to run.
+    for (let waited = 0; waited < 100 && !cancelled; waited++)
+      await Bun.sleep(1)
     expect(received).toHaveLength(1)
     expect(cancelled).toBe(true)
   })

@@ -103,6 +103,60 @@ test("HOME_PATTERN stops at prose, backticks, CJK punctuation, parentheses and p
   )
 })
 
+test("path syntax delimits whole spaced usernames independently of case", () => {
+  const scope = new RedactionScope(
+    redactionConfigSchema.parse({ enabled: true }),
+  )
+  for (const [prefix, user, suffix] of [
+    ['Open "/Users/', "sample name", '" and keep the notes.'],
+    ["Open `/home/", "sample project team account", "/work` now."],
+    ["<home>/home/", "SAMPLE Project Team Account", "</home> and continue."],
+    ["Read /home/", "sample name", "/work."],
+    [
+      JSON.stringify({ path: "C:\\Users\\" }).slice(0, -2),
+      "sample project team account",
+      '"}',
+    ],
+  ]) {
+    const input = prefix + user + suffix
+    const masked = scope.maskText(input)
+    expect(masked).toStartWith(prefix)
+    expect(masked).toEndWith(suffix)
+    expect(masked.slice(prefix.length, -suffix.length)).toMatch(
+      /^user0_[a-z2-7]{8}$/,
+    )
+    expect(scope.restoreText(masked)).toBe(input)
+  }
+})
+
+test("ambiguous bare home paths preserve following prose regardless of case", () => {
+  const scope = new RedactionScope(
+    redactionConfigSchema.parse({ enabled: true }),
+  )
+  for (const suffix of [
+    " in the editor and keep the notes.",
+    " DO NOT overwrite the notes.",
+    " Sample Name may be prose.",
+  ]) {
+    const input = "Open /Users/sample" + suffix
+    const masked = scope.maskText(input)
+    expect(masked).toStartWith("Open /Users/user0_")
+    expect(masked).toEndWith(suffix)
+    expect(scope.restoreText(masked)).toBe(input)
+  }
+
+  const configured = new RedactionScope(
+    redactionConfigSchema.parse({
+      enabled: true,
+      homePrefixes: ["/home/sample name"],
+    }),
+  )
+  const input = "Open /home/sample name and keep the notes."
+  const masked = configured.maskText(input)
+  expect(masked).toMatch(/^Open \{\{HOME_[a-z2-7]{8}\}\} and keep the notes\.$/)
+  expect(configured.restoreText(masked)).toBe(input)
+})
+
 test("inspection policy defaults to continuous masked evidence and never retains raw client input", async () => {
   process.env.UPSTREAM_REDACTION = '{"enabled":true}'
   initializeSystemConfig({ save: () => {}, onChange: () => {} })

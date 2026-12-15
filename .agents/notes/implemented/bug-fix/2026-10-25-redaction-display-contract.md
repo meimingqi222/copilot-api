@@ -27,7 +27,7 @@ clicks on two modes did nothing.
 
 ### Masking rules
 
-`src/lib/redaction/rules.ts` matches complete spaced usernames in the supported
+`src/lib/redaction/rules.ts` matches structurally delimited spaced usernames in the supported
 Windows Users, macOS Users and Linux home families, including escaped tool JSON.
 The drive and either slash style are matched before the Unix alternatives, and
 the Windows Users spelling is case-insensitive. Other roots require configured
@@ -40,11 +40,14 @@ token (`src/lib/redaction/context.ts`, `src/lib/redaction/token.ts`, mirrored in
 `pages/js/views/redaction.js`), so coding agents still see valid paths instead
 of treating `{{HOME_...}}` as an unexpanded template placeholder. `HOME_PATTERN`
 stops strictly before backticks, parentheses/brackets, CJK/prose punctuation and
-trailing sentence periods, matching spaced usernames only when immediately
-followed by `/` or `\` or enclosed in matching quotes or tags; bare builtin
-usernames are never propagated as standalone prose words. Configured
-`homePrefixes` continue emitting `{{HOME_<base32>}}` bounded by
-`isHomePathBoundary`.
+trailing sentence periods. Quotes/backticks and matching tags delimit a path
+independently of case. The existing two-part name immediately before `/` or
+`\` is also recognized. Without such syntax, the first segment is masked
+and ambiguous trailing words are left as written, including uppercase prose.
+For full masking of an ambiguous bare path, quote the path itself or configure
+the exact full prefix in `homePrefixes`. Bare builtin usernames are never
+propagated as standalone prose words. Configured `homePrefixes` continue
+emitting `{{HOME_<base32>}}` bounded by `isHomePathBoundary`.
 
 ### Counters and evidence
 
@@ -187,6 +190,8 @@ originals are fetched once when needed and failed loads keep the previous mode.
 - `tests/redaction-excerpts.test.ts::repeated home hits cannot crowd out distinct late placeholders across fields or HTTP bodies`
 - `tests/redaction-review.test.ts::masked HTTP inspection retains distinct late mappings after repeated home hits`
 - `tests/redaction-review.test.ts::HOME_PATTERN stops at prose, backticks, CJK punctuation, parentheses and periods without swallowing text`
+- `tests/redaction-review.test.ts::path syntax delimits whole spaced usernames independently of case`
+- `tests/redaction-review.test.ts::ambiguous bare home paths preserve following prose regardless of case`
 - `tests/redaction-kinds.test.ts::builtin HOME paths keep OS root prefixes, isolate bare usernames from prose, and honor allowlists`
 - `tests/redaction-stream-progress.test.ts::%s tool streams restore path-shaped user0 HOME tokens across every split`
 

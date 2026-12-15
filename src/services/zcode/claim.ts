@@ -73,7 +73,7 @@ const SATURDAY = 6
 const SUNDAY = 0
 
 /** 现在是否处在周末活动的投放窗口里（按北京时间判断）。 */
-export function isZcodeCampaignWindow(now: number): boolean {
+function isZcodeCampaignWindow(now: number): boolean {
   const local = new Date(now + ZCODE_TZ_OFFSET_MS)
   const day = local.getUTCDay()
   if (day === SATURDAY || day === SUNDAY) return true
@@ -106,7 +106,7 @@ interface ZcodeClaimPlan {
  * 已被领走），`deliveries: N, plans: 0` 才是抽取器不认新结构了 —— 后者是
  * 需要抓包复核的信号，早先只能靠猜。
  */
-export interface ZcodeClaimFeed {
+interface ZcodeClaimFeed {
   plans: Array<ZcodeClaimPlan>
   deliveries: number
 }
