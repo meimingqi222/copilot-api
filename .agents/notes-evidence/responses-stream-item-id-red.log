@@ -24,7 +24,7 @@ error: expect(received).toMatchObject(expected)
 - Expected  - 2
 + Received  + 6
 
-      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/normalize-responses-stream.test.ts:57:23)
+      at <anonymous> (tests/normalize-responses-stream.test.ts:57:23)
 (fail) normalizeResponsesStreamIds > fills missing item ids and part indexes on indexed events [1.62ms]
 (pass) normalizeResponsesStreamIds > hydrates empty completed output from output_item.done events [0.10ms]
 (pass) normalizeResponsesStreamIds > hydrates a missing completed item id by output index [0.05ms]
@@ -121,7 +121,7 @@ error: expect(received).toMatchObject(expected)
 - Expected  - 2
 + Received  + 2
 
-      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/ir-responses.test.ts:1993:27)
+      at <anonymous> (tests/ir-responses.test.ts:1993:27)
 (fail) Responses IR result and stream codec > streams reasoning, text, usage and completion incrementally [0.27ms]
 (pass) Responses IR result and stream codec > turns image_generation_call into an image the client can render [0.12ms]
 (pass) Responses IR result and stream codec > recovers an image that arrives only on output_item.done [0.24ms]
@@ -189,7 +189,7 @@ error: expect(received).toBe(expected)
 Expected: "text_0"
 Received: undefined
 
-      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/responses-ws-route.test.ts:717:30)
+      at <anonymous> (tests/responses-ws-route.test.ts:717:30)
 (fail) WS /v1/responses serves a model routed to an endpoint connection [7.49ms]
 <-- GET /v1/responses
 --> GET /v1/responses 200 0ms
@@ -213,7 +213,7 @@ error: expect(received).toMatchObject(expected)
 - Expected  - 2
 + Received  + 1
 
-      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/responses-ws-route.test.ts:830:21)
+      at <anonymous> (tests/responses-ws-route.test.ts:830:21)
 (fail) WS /v1/responses fills missing item_id on a Responses-compatible stream [5.56ms]
 (pass) Responses WS send detects a message dropped by Bun [1.39ms]
 <-- GET /v1/responses
@@ -267,7 +267,7 @@ error: expect(received).toMatchObject(expected)
 - Expected  - 2
 + Received  + 1
 
-      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/responses-route.test.ts:615:19)
+      at <anonymous> (tests/responses-route.test.ts:615:19)
 (fail) POST /v1/responses fills missing item_id on a Responses-compatible stream [2.37ms]
 <-- POST /v1/responses
 --> POST /v1/responses 200 1ms

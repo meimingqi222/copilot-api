@@ -15,7 +15,7 @@ error: expect(received).toBe(expected)
 Expected: "deepseek-v4.1-flash-1214"
 Received: "deepseek-v4.1-flash"
 
-      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/responses-ws-route.test.ts:922:23)
+      at <anonymous> (tests/responses-ws-route.test.ts:922:23)
 (fail) WS /v1/responses sends the mapped upstream model id for account connections [15.88ms]
 
  0 pass
