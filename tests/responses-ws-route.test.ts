@@ -670,6 +670,15 @@ loopbackTest(
       }
       expect(sent.model).toBe("vendor/endpoint-model-v2")
       expect(sent.stream).toBe(true)
+      // The usage row names its connection, so the performance table groups
+      // it under that connection rather than a bare protocol bucket.
+      const { byProvider } = await statsStore.getPerformanceInRange({
+        startMs: 0,
+        endMs: Date.now() + 1_000,
+      })
+      expect(byProvider.map((row) => row.provider)).toEqual([
+        "connection:endpoint-ws",
+      ])
       ws.close()
     } finally {
       removeProviderConnection("endpoint-ws")

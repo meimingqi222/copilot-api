@@ -67,6 +67,7 @@ import { closeUpstreamWebsocketSessionsByExecutionId } from "~/services/response
 import { classifyWsFailure } from "~/services/responses/ws-failure"
 
 import { isNonStreaming, recordResponsesUsage } from "./handler"
+import { applyUsageIdentity, identityFromAdmission } from "~/lib/usage"
 import { getResponsesStatusOutcome, hasResponsesOutput } from "./logging"
 import {
   getResponsesTerminalOutcome,
@@ -620,7 +621,9 @@ async function runResponsesAttempt(
       accountId: result.accountId,
       streaming: !isNonStreaming(result.response),
     })
-    c.set("accountId" as never, result.accountId)
+    // Same usage identity as the HTTP route: without connectionId and
+    // credentialId the usage row cannot be attributed to its connection.
+    applyUsageIdentity(c, identityFromAdmission(current))
     c.set("model", payload.model)
     const turn = getRequestLogContext(c)
     if (turn) turn.entry.accountId = result.accountId
