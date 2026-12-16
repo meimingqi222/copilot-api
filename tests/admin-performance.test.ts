@@ -517,6 +517,21 @@ function recordPlainUsage(
 test("performance by-provider names the real upstream instead of the protocol", async () => {
   const deepseek = addPlainConnection("DeepSeek (深度求索)")
   recordPlainUsage(deepseek, "deepseek-v4.1-flash", 400)
+  // Older Responses WebSocket rows named the connection only in account_id.
+  const timestamp = Date.now()
+  statsStore.recordUsage({
+    date: statsStore.getDateString(timestamp),
+    accountId: deepseek,
+    provider: "openai-compatible",
+    model: "deepseek-v4.1-flash",
+    promptTokens: 10,
+    completionTokens: 20,
+    totalTokens: 30,
+    timestamp,
+    ttftMs: 400,
+    tps: 50,
+    streaming: true,
+  })
 
   const response = await server.fetch(
     adminRequest("http://localhost/admin/api/usage/performance?range=all"),
@@ -528,6 +543,7 @@ test("performance by-provider names the real upstream instead of the protocol", 
   expect(row?.providerLabel).toBe("DeepSeek (深度求索)")
   expect(row?.provider).toBe(`connection:${deepseek}`)
   expect(row?.providerId).toBe("openai-compatible")
+  expect(row?.requests).toBe(2)
 })
 
 test("performance by-provider keeps distinct upstreams apart instead of merging them", async () => {

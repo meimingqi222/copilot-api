@@ -61,6 +61,7 @@ function isPlainCompatibleProvider(providerId: string): boolean {
 interface ProviderBucketRow {
   provider: string | null
   connection_id?: string | null
+  account_id?: string | null
 }
 
 /**
@@ -75,7 +76,10 @@ interface ProviderBucketRow {
 export function providerBucketKey(row: ProviderBucketRow): string {
   const provider = row.provider ?? "unknown"
   if (!isPlainCompatibleProvider(provider)) return provider
-  const connectionId = row.connection_id?.trim()
+  // Rows without connection_id (Responses WebSocket turns before 2026-12-16)
+  // still name their connection in account_id. An older credential id there
+  // matches no connection and keeps the protocol bucket.
+  const connectionId = row.connection_id?.trim() || row.account_id?.trim()
   if (!connectionId || !connectionDisplayName(connectionId)) return provider
   return CONNECTION_KEY_PREFIX + connectionId
 }
