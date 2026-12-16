@@ -8,8 +8,8 @@ import type { RequestPerformance } from "~/lib/request-performance"
 import type { UsageRawRow } from "~/lib/stats/types"
 
 /**
- * 物理上限：当前没有上游能持续跑到 800 tok/s，超过即视为计时噪声
- * （典型来源是整段回答只落在极少帧里的突发流）。与前端 `formatTps` 的钳位一致。
+ * 物理上限：当前没有上游能持续跑到 800 tok/s，超过即视为整块吐出
+ * （整段回答只落在极少帧里），该样本不参与解码 TPS。与前端 `formatTps` 的钳位一致。
  */
 const MAX_PLAUSIBLE_TPS = 800
 
@@ -35,24 +35,12 @@ export function readGenerationSample(
     || !Number.isFinite(generationMs)
     || generationMs <= 0
     || row.completion_tokens <= 0
+    // 整块吐出（几毫秒内落下整段输出）没有解码速度可言，直接排除；用端到端
+    // TPS 反推耗时会把首字等待混进解码口径，把该供应商的解码速度压低。
+    || row.completion_tokens / (generationMs / 1000) > MAX_PLAUSIBLE_TPS
   )
     return undefined
-  return {
-    tokens: row.completion_tokens,
-    generationMs: clampGenerationMs(row, generationMs),
-  }
-}
-
-function clampGenerationMs(row: UsageRawRow, generationMs: number): number {
-  const tokens = row.completion_tokens
-  if (tokens / (generationMs / 1000) <= MAX_PLAUSIBLE_TPS) return generationMs
-  // 单帧突发会把耗时压到几毫秒。优先用已持久化的端到端 TPS 反推真实耗时做
-  // 平滑校准（它一定 >= 首输出后耗时），缺失时退回物理上限，避免速率爆表。
-  const tps =
-    typeof row.tps === "number" && row.tps > 0 && row.tps <= MAX_PLAUSIBLE_TPS ?
-      row.tps
-    : MAX_PLAUSIBLE_TPS
-  return Math.max(generationMs, (tokens / tps) * 1000)
+  return { tokens: row.completion_tokens, generationMs }
 }
 
 // 一次性能请求会把同一批行对象依次交给按模型 / 按供应商 / 按通道三个聚合函数，

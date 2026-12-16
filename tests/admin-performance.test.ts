@@ -310,7 +310,7 @@ test("GET /admin/api/usage/performance reports decode TPS without TTFT", async (
   statsStore.recordUsage({ ...base, performance: metrics(2000) })
   // 只有旧口径的行：没有首输出边界，不参与解码 TPS
   statsStore.recordUsage({ ...base, timestamp: ts + 1 })
-  // 单帧突发 1ms 会算出 300000 tok/s，须用持久化 tps 校准回 10s
+  // 单帧突发 1ms 会算出 300000 tok/s：整块吐出没有解码速度，排除出解码口径
   statsStore.recordUsage({
     ...base,
     timestamp: ts + 2,
@@ -334,14 +334,14 @@ test("GET /admin/api/usage/performance reports decode TPS without TTFT", async (
   expect(row?.requests).toBe(4)
   // 两列的分母不同，覆盖样本也不同
   expect(row?.avgStreamingTps).toBeCloseTo(30, 5)
-  expect(row?.decodeSamples).toBe(2)
-  expect(row?.avgDecodeTps).toBeCloseTo(600 / 12, 5)
+  expect(row?.decodeSamples).toBe(1)
+  expect(row?.avgDecodeTps).toBeCloseTo(150, 5)
   expect(
     body.byProvider.find((it) => it.model === "decode-tps-model")?.avgDecodeTps,
-  ).toBeCloseTo(600 / 12, 5)
+  ).toBeCloseTo(150, 5)
   expect(
     body.details.find((it) => it.model === "decode-tps-model")?.generationTps,
-  ).toBeCloseTo(600 / 12, 5)
+  ).toBeCloseTo(150, 5)
 })
 
 test("GET /admin/api/usage/performance splits the same model by provider", async () => {
