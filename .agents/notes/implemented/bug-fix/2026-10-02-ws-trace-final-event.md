@@ -24,7 +24,7 @@ Live trace subscribers receive actual results immediately after each turn settle
 
 - `tests/responses-ws-route.test.ts`
 - `tests/responses-ws-route.test.ts::WS /responses supports sequential response.create requests`
-- `tests/responses-ws-route.test.ts::WS /v1/responses returns busy error on concurrent response.create`
+- `tests/responses-ws-route.test.ts::WS /v1/responses queues concurrent response.create requests in order`
 - `tests/responses-ws-route.test.ts::WS /v1/responses forwards upstream errors as error events`
 - `tests/responses-ws-route.test.ts::WS /v1/responses logs an active turn as cancelled on client close`
 

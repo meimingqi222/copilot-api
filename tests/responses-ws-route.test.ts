@@ -257,31 +257,51 @@ test("WS /v1/responses handshake requires API key middleware", async () => {
 })
 
 loopbackTest(
-  "WS /v1/responses returns busy error on concurrent response.create",
+  "WS /v1/responses queues concurrent response.create requests in order",
   async () => {
-    const fetchMock = mock(
-      () =>
-        new Promise<Response>((resolve) => {
-          setTimeout(() => {
-            resolve(
-              new Response(
-                [
-                  'data: {"type":"response.created","response":{"id":"resp_123","model":"gpt-responses","status":"in_progress"}}',
-                  "",
-                  'data: {"type":"response.completed","response":{"id":"resp_123","object":"response","model":"gpt-responses","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"output_text":"ok","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}',
-                  "",
-                  "data: [DONE]",
-                  "",
-                ].join("\n"),
+    const receivedInputs: Array<string> = []
+    let inFlightUpstream = 0
+    let maxConcurrentUpstream = 0
+    const fetchMock = mock(async (_url: string, opts: { body?: string }) => {
+      const payload = JSON.parse(opts.body ?? "{}") as { input?: string }
+      const input = typeof payload.input === "string" ? payload.input : ""
+      receivedInputs.push(input)
+      inFlightUpstream += 1
+      maxConcurrentUpstream = Math.max(maxConcurrentUpstream, inFlightUpstream)
+      await Bun.sleep(80)
+      inFlightUpstream -= 1
+      return new Response(
+        [
+          'data: {"type":"response.created","response":{"id":"resp_123","model":"gpt-responses","status":"in_progress"}}',
+          "",
+          `data: ${JSON.stringify({
+            type: "response.completed",
+            response: {
+              id: "resp_123",
+              object: "response",
+              model: "gpt-responses",
+              status: "completed",
+              output: [
                 {
-                  status: 200,
-                  headers: { "content-type": "text/event-stream" },
+                  type: "message",
+                  role: "assistant",
+                  content: [{ type: "output_text", text: input }],
                 },
-              ),
-            )
-          }, 80)
-        }),
-    )
+              ],
+              output_text: input,
+              usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+            },
+          })}`,
+          "",
+          "data: [DONE]",
+          "",
+        ].join("\n"),
+        {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        },
+      )
+    })
     globalThis.fetch = fetchMock as unknown as typeof fetch
 
     using appServer = Bun.serve({
@@ -315,36 +335,44 @@ loopbackTest(
       }),
     )
 
-    let sawBusy = false
-    let sawCompleted = false
+    const completedTexts: Array<string> = []
+    const errors: Array<unknown> = []
 
-    for (let i = 0; i < 6 && (!sawBusy || !sawCompleted); i += 1) {
+    for (let i = 0; i < 12 && completedTexts.length < 2; i += 1) {
       const message = JSON.parse(await queue.next(4_000)) as {
         type?: string
         error?: {
           code?: string
         }
+        response?: {
+          output_text?: string
+        }
       }
 
-      if (message.type === "error" && message.error?.code === "busy") {
-        sawBusy = true
-      }
+      if (message.type === "error") errors.push(message.error)
 
       if (message.type === "response.completed") {
-        sawCompleted = true
+        completedTexts.push(message.response?.output_text ?? "")
       }
     }
 
-    expect(sawBusy).toBe(true)
-    expect(sawCompleted).toBe(true)
+    expect(errors).toEqual([])
+    expect(completedTexts).toEqual(["first", "second"])
+    expect(receivedInputs).toEqual(["first", "second"])
+    expect(maxConcurrentUpstream).toBe(1)
 
-    await waitFor(() =>
-      recentTraces().some((entry) => entry.inFlight === false),
+    await waitFor(
+      () =>
+        recentTraces().filter(
+          (entry) => entry.method === "WS" && entry.inFlight === false,
+        ).length >= 2,
     )
-    expect(
-      recentTraces().filter((entry) => entry.method === "WS"),
-    ).toHaveLength(1)
-    expect(recentTraces()[0]?.outcome).toBe("success")
+    const wsTraces = recentTraces().filter((entry) => entry.method === "WS")
+    expect(wsTraces).toHaveLength(2)
+    expect(wsTraces.map((entry) => entry.outcome)).toEqual([
+      "success",
+      "success",
+    ])
 
     ws.close()
   },
@@ -498,6 +526,16 @@ loopbackTest(
         },
       }),
     )
+    ws.send(
+      JSON.stringify({
+        type: "response.create",
+        response: {
+          model: "gpt-responses",
+          input: "queued behind the cancelled turn",
+          stream: false,
+        },
+      }),
+    )
     await waitFor(() => fetchMock.mock.calls.length > 0)
     ws.close()
 
@@ -528,6 +566,10 @@ loopbackTest(
         ),
       ).toEqual(cancelledTrace)
       expect(fetchMock).toHaveBeenCalledTimes(1)
+      // The queued turn is dropped on close, never started or traced.
+      expect(
+        recentTraces().filter((entry) => entry.method === "WS"),
+      ).toHaveLength(1)
     } finally {
       releaseUpstream?.()
       unsubscribe()

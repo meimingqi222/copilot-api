@@ -30,7 +30,7 @@ WS 两个机制都没有。
 
 N 个不同的 WS 客户端（各自一个 `executionSessionId`）可以**同时选中同一个凭证**。
 
-- 单个 WS 连接内部已经串行（`ws-handler.ts:153` 的 `if (inFlight)` 拒绝并发 `response.create`），所以**单个客户端无法制造并发**。
+- 单个 WS 连接内部已经串行（`ws-handler.ts` 对同连接的 `response.create` 做 FIFO 排队，同一时刻只有一个在途 turn），所以**单个客户端无法制造并发**。
 - 上游 socket 复用 key = `provider::accountId::executionSessionId`，全局上限 `MAX_UPSTREAM_WS_SESSIONS = 1024`（`services/responses/upstream-ws.ts`）。
 - 缺的是**跨 session** 的那道界。
 
@@ -68,7 +68,7 @@ if (failure.scope === "connection" && !httpRecoveryTried) {
 
 ## 决策：粒度 = credential（计"在途 turn"）
 
-**不用 session 粒度** —— 每个 session 已被 `inFlight` 限成 1 个在途 turn，再按 session 加界等于空操作。
+**不用 session 粒度** —— 每个 session 已被连接内 FIFO 队列限成 1 个在途 turn，再按 session 加界等于空操作。
 
 **用 credential 粒度**，理由：
 
@@ -146,5 +146,5 @@ HTTP attempts 会记成 `errorCode: rate_limited` —— 与语义相矛盾。
   `RateLimitQueueFullError` 的"不冷却、直接轮转"处理
 - `src/services/windsurf/concurrency.ts` — 已有的 per-account 并发上限先例
   （`WINDSURF_MAX_CONCURRENT_REQUESTS`），可参照其错误类型与日志形态
-- `src/routes/responses/ws-handler.ts` — WS turn 生命周期（`inFlight` /
+- `src/routes/responses/ws-handler.ts` — WS turn 生命周期（连接内 FIFO 队列 /
   `activeController` / `activeTurn` / `finishTurn` / `cancelActiveTurn`）

@@ -91,11 +91,25 @@ interface ResponsesWebSocketMessage {
   [key: string]: unknown
 }
 
+interface QueuedResponsesTurn {
+  ws: WebSocketSendTarget
+  payload: ResponsesPayload
+  memoryTraceId: string
+  reasoningEffort: ResponsesReasoningEffort | undefined
+}
+
+// A client that pipelines more than this many `response.create` frames without
+// waiting is almost certainly stuck in a retry loop; the frame gets a terminal
+// error instead of growing the queue (and its parsed payloads) without bound.
+const MAX_QUEUED_TURNS = 16
+
 export function createResponsesWebSocketSession(c: Context) {
-  let inFlight = false
+  let active = false
+  let closed = false
   let turnSequence = 0
   let activeController: AbortController | undefined
   let activeTurn: ReturnType<typeof createDetachedRequestLog> | undefined
+  const queue: Array<QueuedResponsesTurn> = []
   const executionSessionId = randomUUID()
   const handshakeRequestId = getRequestLogContext(c)?.requestId ?? randomUUID()
   const transcriptScopeId = resolveTranscriptScopeId(c)
@@ -104,8 +118,114 @@ export function createResponsesWebSocketSession(c: Context) {
   )
 
   const endActiveRequest = () => {
-    inFlight = false
+    active = false
     activeController = undefined
+  }
+
+  const discardQueuedTurns = () => {
+    for (const queued of queue.splice(0)) {
+      endMemoryTrace(queued.memoryTraceId, "client_closed")
+    }
+  }
+
+  const drainQueue = () => {
+    if (active || closed) return
+    const next = queue.shift()
+    if (next) startTurn(next)
+  }
+
+  // The default lane is FIFO: one turn runs at a time, and a `response.create`
+  // that arrives while a turn is streaming waits its turn instead of failing.
+  // A turn only finishes (and the next one starts) after the previous turn's
+  // terminal frame, log settlement and context restore all ran, so a client
+  // that reacts to the terminal frame never races the handler's cleanup.
+  const startTurn = (queued: QueuedResponsesTurn) => {
+    const { ws, payload, memoryTraceId, reasoningEffort } = queued
+    active = true
+    const controller = new AbortController()
+    activeController = controller
+    const turnCtx = createDetachedRequestLog({
+      parentRequestId: handshakeRequestId,
+      method: "WS",
+      path: c.req.path,
+      endpoint: "responses",
+      apiKind: "responses",
+      clientIp: getClientIp(c),
+      userAgent: c.req.header("user-agent") || undefined,
+      userId: c.get("userId"),
+      username: c.get("username"),
+      modelRequested: payload.model,
+      model: payload.model,
+      streaming: true,
+      outcome: "incomplete",
+      reasoningEffort,
+    })
+    activeTurn = turnCtx
+    const previousCtx = bindRequestLogContext(c, turnCtx)
+    const diagnostics = beginStreamDiagnostics(c, payload)
+
+    const finishTurn = (status: number) => {
+      if (turnCtx.finished) return
+      turnCtx.finished = true
+      void diagnostics?.finish(
+        status === 499 ? "cancelled"
+        : status >= 400 ? "failed"
+        : "completed",
+      )
+      // 上游模型审计必须在 finalize 之前结算，否则 WS turn 的日志同样会
+      // 缺 modelResponse/modelMismatch。WS 路径自己 finish，不走
+      // log-middleware，所以这里必须显式调用。
+      // 传 turnCtx 而不是依赖 c 的当前绑定：onClose/onError 可能在 turn
+      // 之间的时机触发，用显式 context 才能保证结算的总是这个 turn。
+      const modelVerdict = finalizeUpstreamModelAuditForContext(turnCtx)
+      const finalized = finalizeRequestLogContext(turnCtx, status, {
+        method: "WS",
+        path: c.req.path,
+      })
+      if (modelVerdict === "mismatch" && status < 400) {
+        finalized.level = "warn"
+        logger.warn(
+          `[upstream-model-audit] response model mismatch: sent "${finalized.modelUpstream ?? finalized.model ?? "-"}" but upstream reported "${finalized.modelResponse}"`,
+          {
+            requestId: finalized.requestId,
+            endpoint: finalized.endpoint,
+            connectionId: finalized.connectionId,
+            modelResponse: finalized.modelResponse,
+          },
+        )
+      }
+      logStore.push(finalized)
+      appendRequestLogSync(finalized)
+      publishTrace({ ...finalized, requestId: turnCtx.requestId }, "final")
+    }
+    turnCtx.finish = () => finishTurn(turnCtx.entry.statusCode ?? 500)
+
+    void processResponseCreate({
+      c,
+      ws,
+      payload,
+      signal: controller.signal,
+      executionSessionId,
+      transcriptScopeId,
+      memoryTraceId,
+    })
+      .then((outcome) => {
+        endMemoryTrace(memoryTraceId, outcome)
+        if (outcome === "completed") finishTurn(200)
+        else if (outcome === "aborted") finishTurn(499)
+        else finishTurn(turnCtx.entry.upstreamStatus ?? 500)
+      })
+      .catch((error: unknown) => {
+        recordTraceError(c, error)
+        endMemoryTrace(memoryTraceId, "error")
+        finishTurn(error instanceof HTTPError ? error.response.status : 500)
+      })
+      .finally(() => {
+        restoreRequestLogContext(c, turnCtx, previousCtx)
+        if (activeTurn === turnCtx) activeTurn = undefined
+        endActiveRequest()
+        drainQueue()
+      })
   }
 
   return {
@@ -157,16 +277,6 @@ export function createResponsesWebSocketSession(c: Context) {
         return
       }
 
-      if (inFlight) {
-        void sendError(
-          ws,
-          "Connection is busy processing another response.create request.",
-          "busy",
-        )
-        endMemoryTrace(memoryTraceId, "rejected_busy")
-        return
-      }
-
       const payload = parseResponsePayload(message)
       if (!payload) {
         void sendError(ws, "Invalid request. Missing response payload object.")
@@ -203,90 +313,34 @@ export function createResponsesWebSocketSession(c: Context) {
         inputItems: Array.isArray(payload.input) ? payload.input.length : 1,
       })
 
-      inFlight = true
-      const controller = new AbortController()
-      activeController = controller
-      const turnCtx = createDetachedRequestLog({
-        parentRequestId: handshakeRequestId,
-        method: "WS",
-        path: c.req.path,
-        endpoint: "responses",
-        apiKind: "responses",
-        clientIp: getClientIp(c),
-        userAgent: c.req.header("user-agent") || undefined,
-        userId: c.get("userId"),
-        username: c.get("username"),
-        modelRequested: payload.model,
-        model: payload.model,
-        streaming: true,
-        outcome: "incomplete",
-        reasoningEffort: wsReasoningEffort,
-      })
-      activeTurn = turnCtx
-      const previousCtx = bindRequestLogContext(c, turnCtx)
-      const diagnostics = beginStreamDiagnostics(c, payload)
-
-      const finishTurn = (status: number) => {
-        if (turnCtx.finished) return
-        turnCtx.finished = true
-        void diagnostics?.finish(
-          status === 499 ? "cancelled"
-          : status >= 400 ? "failed"
-          : "completed",
-        )
-        // 上游模型审计必须在 finalize 之前结算，否则 WS turn 的日志同样会
-        // 缺 modelResponse/modelMismatch。WS 路径自己 finish，不走
-        // log-middleware，所以这里必须显式调用。
-        // 传 turnCtx 而不是依赖 c 的当前绑定：onClose/onError 可能在 turn
-        // 之间的时机触发，用显式 context 才能保证结算的总是这个 turn。
-        const modelVerdict = finalizeUpstreamModelAuditForContext(turnCtx)
-        const finalized = finalizeRequestLogContext(turnCtx, status, {
-          method: "WS",
-          path: c.req.path,
-        })
-        if (modelVerdict === "mismatch" && status < 400) {
-          finalized.level = "warn"
-          logger.warn(
-            `[upstream-model-audit] response model mismatch: sent "${finalized.modelUpstream ?? finalized.model ?? "-"}" but upstream reported "${finalized.modelResponse}"`,
-            {
-              requestId: finalized.requestId,
-              endpoint: finalized.endpoint,
-              connectionId: finalized.connectionId,
-              modelResponse: finalized.modelResponse,
-            },
+      if (active || queue.length > 0) {
+        if (queue.length >= MAX_QUEUED_TURNS) {
+          void sendError(
+            ws,
+            "Connection is busy processing another response.create request.",
+            "busy",
           )
+          endMemoryTrace(memoryTraceId, "rejected_busy")
+          return
         }
-        logStore.push(finalized)
-        appendRequestLogSync(finalized)
-        publishTrace({ ...finalized, requestId: turnCtx.requestId }, "final")
+        updateMemoryTrace(memoryTraceId, "queued", {
+          queuedBehind: queue.length + 1,
+        })
+        queue.push({
+          ws,
+          payload,
+          memoryTraceId,
+          reasoningEffort: wsReasoningEffort,
+        })
+        return
       }
-      turnCtx.finish = () => finishTurn(turnCtx.entry.statusCode ?? 500)
 
-      void processResponseCreate({
-        c,
+      startTurn({
         ws,
         payload,
-        signal: controller.signal,
-        executionSessionId,
-        transcriptScopeId,
         memoryTraceId,
+        reasoningEffort: wsReasoningEffort,
       })
-        .then((outcome) => {
-          endMemoryTrace(memoryTraceId, outcome)
-          if (outcome === "completed") finishTurn(200)
-          else if (outcome === "aborted") finishTurn(499)
-          else finishTurn(turnCtx.entry.upstreamStatus ?? 500)
-        })
-        .catch((error: unknown) => {
-          recordTraceError(c, error)
-          endMemoryTrace(memoryTraceId, "error")
-          finishTurn(error instanceof HTTPError ? error.response.status : 500)
-        })
-        .finally(() => {
-          restoreRequestLogContext(c, turnCtx, previousCtx)
-          if (activeTurn === turnCtx) activeTurn = undefined
-          endActiveRequest()
-        })
     },
 
     onClose(event?: CloseEvent) {
@@ -294,19 +348,21 @@ export function createResponsesWebSocketSession(c: Context) {
         `responses websocket: client session closed id=${executionSessionId} `
           + `code=${event?.code ?? 0} reason=${event?.reason || "(none)"}`,
       )
+      closed = true
+      discardQueuedTurns()
       activeController?.abort()
       if (activeTurn) recordTraceError(c, new ClientAbortError())
       cancelActiveTurn(activeTurn)
       endActiveRequest()
-      const closed = closeUpstreamWebsocketSessionsByExecutionId(
+      const closedSessions = closeUpstreamWebsocketSessionsByExecutionId(
         executionSessionId,
         "client_disconnect",
       )
       clearResponsesTranscriptsByExecutionId(executionSessionId)
       clearStatelessTranscriptsByExecutionId(executionSessionId)
-      if (closed > 0) {
+      if (closedSessions > 0) {
         logger.info(
-          `responses websocket: closed ${closed} upstream session(s) for id=${executionSessionId}`,
+          `responses websocket: closed ${closedSessions} upstream session(s) for id=${executionSessionId}`,
         )
       }
     },
@@ -316,6 +372,8 @@ export function createResponsesWebSocketSession(c: Context) {
         `responses websocket: client session error id=${executionSessionId} `
           + `event=${event?.type ?? "unknown"}`,
       )
+      closed = true
+      discardQueuedTurns()
       activeController?.abort()
       if (activeTurn) recordTraceError(c, new ClientAbortError())
       cancelActiveTurn(activeTurn)
