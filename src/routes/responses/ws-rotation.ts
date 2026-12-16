@@ -14,10 +14,7 @@ import { retargetGroupDecision } from "~/lib/request-admission"
 
 import { logger } from "~/lib/logger"
 import { updateMemoryTrace } from "~/lib/memory-diagnostics"
-import {
-  connectionProvider,
-  isAccountManagedConnection,
-} from "~/lib/provider-connections"
+import { connectionProvider } from "~/lib/provider-connections"
 import {
   resolveConnectionFromTarget,
   selectNextResponsesWsTarget,
@@ -49,7 +46,7 @@ export function selectNextResponsesAdmission(
   })
   if (!next) return null
   const resolved = resolveConnectionFromTarget(next)
-  if (!resolved || !isAccountManagedConnection(resolved.connection)) {
+  if (!resolved) {
     return null
   }
   return {

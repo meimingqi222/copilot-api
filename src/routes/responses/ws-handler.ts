@@ -17,10 +17,7 @@ import {
   endMemoryTrace,
   updateMemoryTrace,
 } from "~/lib/memory-diagnostics"
-import {
-  connectionProvider,
-  isAccountManagedConnection,
-} from "~/lib/provider-connections"
+import { connectionProvider } from "~/lib/provider-connections"
 import { prepareRequestAdmission } from "~/lib/request-admission"
 import { patchRequestLog } from "~/lib/request-log"
 import { applyGroupOverrides } from "~/lib/routing-groups/apply"
@@ -589,20 +586,6 @@ async function runResponsesAttempt(
     compact,
   } = params
 
-  // Rotation is account-managed; the selector only returns account-managed
-  // candidates and the initial admission is validated as account-managed.
-  if (!isAccountManagedConnection(current.connection)) {
-    await handleResponseError(
-      ws,
-      new HTTPError(
-        "Responses API requires an account-managed connection",
-        new Response("Not Implemented", { status: 501 }),
-      ),
-      signal,
-    )
-    return { type: "stop" }
-  }
-
   const state = { committed: false }
   const attemptStarted = Date.now()
   const attemptsBefore = getRequestLogContext(c)?.entry.attempts?.length ?? 0
@@ -618,6 +601,7 @@ async function runResponsesAttempt(
       initiatorOverride: current.initiator,
       connection: current.connection,
       credential: current.credential,
+      upstreamModelId: current.target.upstreamModelId,
       forwardedHeaders: sessionHeaders,
       c,
       downstreamWebsocket: true,
@@ -876,11 +860,5 @@ async function prepareResponsesAdmission(
     sessionPayload: payload,
     compact: compact || undefined,
   })
-  if (!isAccountManagedConnection(admission.connection)) {
-    throw new HTTPError(
-      "Responses API requires an account-managed connection",
-      new Response("Not Implemented", { status: 501 }),
-    )
-  }
   return admission
 }

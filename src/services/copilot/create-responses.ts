@@ -18,7 +18,10 @@ import {
   inferInitiatorFromChatMessages,
   inferInitiatorFromResponsesPayload,
 } from "~/lib/initiator-header"
-import { accountManagedModelPrefix } from "~/lib/provider-connections"
+import {
+  accountManagedModelPrefix,
+  isAccountManagedConnection,
+} from "~/lib/provider-connections"
 import { runRedactedCall } from "~/lib/redaction/context"
 import { connectionModelSupportsEndpoint } from "~/lib/route-target/model-support"
 import { hasVisionInput } from "~/services/copilot/create-responses-once"
@@ -32,6 +35,11 @@ import { buildDirectAdapterTarget } from "~/services/providers/adapter-target"
 interface CreateResponsesOptions {
   connection: ProviderConnection
   credential: ApiCredential
+  /**
+   * The model id the route target resolved. An endpoint connection maps its
+   * public ids itself, so it needs this rather than a provider prefix.
+   */
+  upstreamModelId?: string
   signal?: AbortSignal
   initiatorOverride?: "agent" | "user"
   forwardedHeaders?: Record<string, string | undefined>
@@ -55,6 +63,19 @@ interface CreateResponsesOptions {
    * transcript、不链 previous_response_id），上游一律 HTTP。
    */
   compact?: boolean
+}
+
+/** Account connections carry a provider prefix; endpoint connections map ids. */
+function nativeModelIdFor(model: string, options: CreateResponsesOptions) {
+  const { connection } = options
+  if (!isAccountManagedConnection(connection)) {
+    return (
+      options.upstreamModelId
+      ?? parseModelReference(model, connection.modelPrefix).nativeModelId
+    )
+  }
+  return parseModelReference(model, accountManagedModelPrefix(connection))
+    .nativeModelId
 }
 
 export function createResponses(
@@ -102,10 +123,7 @@ const createPreparedResponses = async (
       connection,
       credential,
       payloadModel: routedPayload.model,
-      nativeModelId: parseModelReference(
-        routedPayload.model,
-        accountManagedModelPrefix(connection),
-      ).nativeModelId,
+      nativeModelId: nativeModelIdFor(routedPayload.model, options),
       endpoint: "chat",
     })
 
@@ -166,10 +184,7 @@ const createPreparedResponses = async (
     )
   }
 
-  const nativeModelId = parseModelReference(
-    routedPayload.model,
-    accountManagedModelPrefix(connection),
-  ).nativeModelId
+  const nativeModelId = nativeModelIdFor(routedPayload.model, options)
   const target = buildDirectAdapterTarget({
     connection,
     credential,

@@ -3,6 +3,10 @@ import { afterEach, beforeEach, expect, mock, test } from "bun:test"
 import { bunWebsocket } from "~/lib/bun-websocket"
 import { listTestAccounts as listAccounts } from "./helpers/set-accounts"
 import { logStore } from "~/lib/log-store"
+import {
+  removeProviderConnection,
+  upsertProviderConnection,
+} from "~/lib/provider-connections"
 import { resetProtectedRouteGuardForTest } from "~/lib/protected-route-guard"
 import { resetAdaptiveRateLimiterForTest } from "~/lib/rate-limit"
 import { state } from "~/lib/state"
@@ -573,6 +577,90 @@ loopbackTest(
     )
     expect(fetchMock).toHaveBeenCalledTimes(2)
     ws.close()
+  },
+)
+
+loopbackTest(
+  "WS /v1/responses serves a model routed to an endpoint connection",
+  async () => {
+    // Only an endpoint (non-account) connection carries this model.
+    setTestAccounts([])
+    upsertProviderConnection({
+      id: "endpoint-ws",
+      name: "endpoint-ws",
+      baseUrl: "https://endpoint.invalid/v1",
+      protocol: "openai-compatible",
+      enabled: true,
+      priority: 10,
+      weight: 1,
+      createdAt: 1,
+      credentials: [
+        {
+          id: "endpoint-ws-key",
+          authMode: "bearer",
+          value: "fake",
+          enabled: true,
+          status: "ready",
+          createdAt: 1,
+        },
+      ],
+      models: [
+        {
+          publicId: "endpoint-model",
+          upstreamId: "vendor/endpoint-model-v2",
+          enabled: true,
+          endpoints: ["chat"],
+        },
+      ],
+    })
+    const chunk = (delta: Record<string, unknown>, finish: string | null) =>
+      `data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 0, model: "endpoint-model", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+    const fetchMock = mock(
+      (_url: string, _init?: RequestInit) =>
+        new Response(
+          chunk({ role: "assistant", content: "hello" }, null)
+            + chunk({}, "stop")
+            + "data: [DONE]\\n\\n",
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        ),
+    )
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    try {
+      using appServer = Bun.serve({
+        port: 0,
+        fetch: server.fetch,
+        websocket: bunWebsocket,
+      })
+      const { ws, queue } = await openSocket(
+        `ws://localhost:${appServer.port}/v1/responses`,
+      )
+      ws.send(
+        JSON.stringify({
+          type: "response.create",
+          response: { model: "endpoint-model", input: "hi", stream: true },
+        }),
+      )
+      const types: Array<string> = []
+      for (;;) {
+        const message = JSON.parse(await queue.next()) as {
+          type: string
+          error?: { message?: string }
+        }
+        types.push(message.type)
+        if (message.type === "error") throw new Error(message.error?.message)
+        if (message.type === "response.completed") break
+      }
+      expect(types).toContain("response.output_text.delta")
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      // The connection's own mapping names the upstream model.
+      const sent = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as {
+        model: string
+      }
+      expect(sent.model).toBe("vendor/endpoint-model-v2")
+      ws.close()
+    } finally {
+      removeProviderConnection("endpoint-ws")
+    }
   },
 )
 

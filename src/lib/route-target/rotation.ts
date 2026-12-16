@@ -16,10 +16,7 @@ import type {
 import type { AffinityMode } from "~/lib/state"
 import type { GroupRoutingMode } from "~/lib/routing-groups/types"
 
-import {
-  getProviderConnection,
-  isAccountManagedProtocol,
-} from "~/lib/provider-connections"
+import { getProviderConnection } from "~/lib/provider-connections"
 import { findEffectiveCredential } from "~/lib/provider-connections/anonymous-credential"
 
 import { buildRouteTargetsForRouting } from "./build"
@@ -83,18 +80,18 @@ export function switchToNextRouteTarget(
  * WS-only same-protocol account rotation selector for in-round Responses
  * failover. Deliberately separate from `switchToNextRouteTarget` (which the
  * HTTP dispatch path and its cross-system failover test depend on), because
- * this selector adds three WS-specific constraints:
+ * this selector adds two WS-specific constraints:
  *
  *   1. Forwards `routing.connectionId` so an explicit `connectionId/model` pin
  *      is honored — never switches to a different connection (returns null
  *      once the pinned connection's account is exhausted).
  *   2. Keeps the same protocol as the initial target — a bare model resolving
  *      to both codex + xAI must not cross protocols mid-turn.
- *   3. Only returns account-managed candidates (*-native protocols), since
- *      rotation resolves the connection and calls
- *      `createResponses({ connection, credential })`.
  *
- * Returns null when no other same-protocol, account-managed candidate remains
+ * Endpoint connections rotate too: `createResponses({ connection, credential })`
+ * dispatches through any protocol adapter, as the HTTP route does.
+ *
+ * Returns null when no other same-protocol candidate remains
  * (excluding those already in `tried`).
  */
 export function selectNextResponsesWsTarget(
@@ -124,20 +121,14 @@ export function selectNextResponsesWsTarget(
       turnKey: session.turnKey,
       rebindAffinity: true,
       exclude: tried,
-      acceptTarget: (target) =>
-        target.protocol === initialTarget.protocol
-        && isAccountManagedProtocol(target.protocol),
+      acceptTarget: (target) => target.protocol === initialTarget.protocol,
     })
   }
   const routing = resolveModelRouting(modelId)
   const candidates = buildRouteTargetsForRouting(routing, {
     endpoint: "responses",
     compact: session?.compact,
-  }).filter(
-    (candidate) =>
-      candidate.protocol === initialTarget.protocol
-      && isAccountManagedProtocol(candidate.protocol),
-  )
+  }).filter((candidate) => candidate.protocol === initialTarget.protocol)
   return selectRouteTarget(candidates, {
     exclude: tried,
     sessionId: session?.sessionId,
