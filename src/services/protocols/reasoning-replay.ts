@@ -14,6 +14,7 @@ export function replaysReasoningText(
   if (
     connection.protocol !== "openai-responses-compatible"
     && connection.protocol !== "anthropic-compatible"
+    && connection.protocol !== "openkodo-native"
   )
     return false
   const url = URL.parse(connection.baseUrl)

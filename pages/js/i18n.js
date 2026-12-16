@@ -784,6 +784,10 @@ const i18n = {
       "accounts.provider.astudio.importDesktop":
         "读取本机桌面客户端会话（仅本机代理）",
       "accounts.provider.dumate.name": "百度 DuMate",
+      "accounts.provider.openkodo.name": "OpenKodo",
+      "accounts.provider.openkodo.apiKey": "OpenKodo API Key",
+      "accounts.provider.openkodo.hint":
+        "在 OpenKodo 控制台 → API keys 创建一个 ok_live_ 开头的 API Key 后粘贴。额度按 5 小时、7 天与套餐周期显示已用比例。",
       "accounts.provider.inkstone.name": "书生·端砚（Token Plan）",
       "accounts.provider.inkstone.apiKey": "Token Plan API Key（可选）",
       "accounts.provider.inkstone.session": "端砚控制台会话（可选）",
@@ -1207,6 +1211,7 @@ const i18n = {
       "quota.window.usageOnDemandPackageCredit": "按需套餐额度",
       "quota.window.usageTokenChatMessages": "对话 Token 额度",
       "quota.window.5h": "5 小时窗口",
+      "quota.window.requests-5h": "5 小时请求上限",
       "quota.window.7d": "7 天窗口",
       "quota.window.five-hour": "5 小时窗口",
       "quota.window.weekly": "每周窗口",
@@ -3111,6 +3116,10 @@ const i18n = {
       "accounts.provider.astudio.importDesktop":
         "Read the desktop session on this proxy host",
       "accounts.provider.dumate.name": "Baidu DuMate",
+      "accounts.provider.openkodo.name": "OpenKodo",
+      "accounts.provider.openkodo.apiKey": "OpenKodo API key",
+      "accounts.provider.openkodo.hint":
+        "Create an API key starting with ok_live_ in the OpenKodo console → API keys and paste it here. Quota shows the used share of the 5-hour, 7-day and plan windows.",
       "accounts.provider.inkstone.name": "InkStone Token Plan",
       "accounts.provider.inkstone.apiKey": "Token Plan API key (optional)",
       "accounts.provider.inkstone.session":
@@ -3552,6 +3561,7 @@ const i18n = {
       "quota.window.usageOnDemandPackageCredit": "On-demand package credits",
       "quota.window.usageTokenChatMessages": "Chat token allowance",
       "quota.window.5h": "5-hour window",
+      "quota.window.requests-5h": "5-hour request cap",
       "quota.window.7d": "7-day window",
       "quota.window.five-hour": "5-hour window",
       "quota.window.weekly": "Weekly window",

@@ -35,6 +35,7 @@ import { getCodeArtsModule } from "~/services/providers/modules/codearts"
 import { getDisabledDoubaoWorkModule } from "~/services/providers/modules/doubao-work"
 import { getDuMateModule } from "~/services/providers/modules/dumate"
 import { getInkstoneModule } from "~/services/providers/modules/inkstone"
+import { getOpenKodoModule } from "~/services/providers/modules/openkodo"
 import { getMeooModule } from "~/services/providers/modules/meoo"
 import { getRaccoonModule } from "~/services/providers/modules/raccoon"
 import { getWpsLingxiModule } from "~/services/providers/modules/wps-lingxi"
@@ -79,6 +80,7 @@ const modules: Record<ProviderId, () => ProviderModule> = {
   "aws-quick": getAwsQuickModule,
   croli: getCroliModule,
   "gemini-app": getGeminiAppModule,
+  openkodo: getOpenKodoModule,
 }
 
 export function listBuiltinProviderModules(): Array<ProviderModule> {
