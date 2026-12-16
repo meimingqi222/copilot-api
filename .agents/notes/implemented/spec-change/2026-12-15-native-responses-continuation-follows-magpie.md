@@ -14,8 +14,13 @@ never find it.
 ## Decision
 
 Record every answered turn's whole conversation under the response id the
-client saw, scoped to the caller (`native:<scope>`), with the account and
-credential that answered it and whether that upstream keeps responses.
+client saw, scoped to the caller (`responses:<scope>`), with the account and
+credential that answered it and whether that upstream keeps responses. Native
+and translated turns share that one scope: a conversation that moves from a
+Chat/Messages upstream to a Responses one (or back) still resolves the
+previous id, and a record without the current route is replayed whole with
+foreign ids stripped. Separate `native:`/`translated:` scopes made every
+cross-provider turn answer `previous_response_not_found`.
 `src/services/protocols/openai-responses-continuation.ts` decides, and the
 adapter only sends:
 
@@ -94,6 +99,7 @@ only official upstream passthrough can still resolve a missing ID.
 - `tests/openai-responses-strip-previous.test.ts::a relay cache miss rejects instead of passing an id it cannot resolve`
 - `tests/openai-responses-strip-previous.test.ts::a relay-refused delta is resent whole exactly once (stream=%s)`
 - `tests/windsurf-responses-translation.test.ts::a socket continues a store:false turn by previous_response_id`
+- `tests/ir-responses.test.ts::a native Responses turn continues a turn a translated upstream answered`
 - `tests/openai-responses-strip-previous.test.ts::an early break cancels an echoing relay's SSE body`
 - `tests/ir-responses.test.ts::uses the minted Responses ID for all derived output item IDs`
 

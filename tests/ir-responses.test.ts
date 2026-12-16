@@ -32,6 +32,7 @@ import {
 import { createResponsesViaChat } from "~/services/protocols/responses-via-chat"
 import { CustomToolInputDecoder } from "~/services/ir/codecs/responses/custom-tool-input"
 import { customToolInputPrefix } from "~/services/ir/codecs/responses/custom-tool"
+import { planResponsesContinuation } from "~/services/protocols/openai-responses-continuation"
 import { createTranslatedCall } from "~/services/protocols/wire-pairs"
 import { clearStatelessTranscriptsByExecutionId } from "~/services/protocols/openai-responses-transcript"
 import { encodeMessagesResponse } from "~/services/ir/codecs/messages-chat/response"
@@ -2677,6 +2678,52 @@ test("a translated turn whose upstream names no response still gets its own id a
   expect(JSON.stringify(sent[2])).toContain("first")
   expect(JSON.stringify(sent[2])).toContain("answer 1")
   expect(next.id).toBeTruthy()
+})
+
+test("a native Responses turn continues a turn a translated upstream answered", async () => {
+  const translated = (
+    await createTranslatedCall({
+      source: "responses",
+      target: "messages",
+      connection: { id: "messages", protocol: "anthropic-compatible" },
+      credential: { id: "cred" },
+      routeTarget: {
+        protocol: "anthropic-compatible",
+        upstreamModelId: "test-model",
+      },
+      ctx: { transcriptScopeId: "cross" },
+      targetPayload: payload("first question", { stream: false }),
+      executor: async () => ({
+        credentialId: "cred",
+        response: encodeMessagesResponse({
+          id: "",
+          model: "test-model",
+          source: { wire: "messages" as const },
+          parts: [{ type: "text" as const, text: "first answer" }],
+          stop: { reason: "complete" as const },
+        }),
+      }),
+    } as never)
+  ).response as ResponsesResponse
+  // The next turn lands on a Responses relay of another provider.
+  const plan = planResponsesContinuation({
+    connection: {
+      id: "relay",
+      protocol: "openai-responses-compatible",
+      baseUrl: "https://relay.example",
+    } as never,
+    credential: { id: "relay-key" } as never,
+    payload: payload("second question", {
+      previous_response_id: translated.id,
+    }),
+    ctx: { transcriptScopeId: "cross" },
+  })
+  expect(plan.mode).toBe("replayed-elsewhere")
+  expect(plan.payload.previous_response_id).toBeUndefined()
+  const sent = JSON.stringify(plan.payload.input)
+  expect(sent).toContain("first question")
+  expect(sent).toContain("first answer")
+  expect(sent).toContain("second question")
 })
 
 test("a streamed translation mints its id when the upstream names none", async () => {

@@ -38,7 +38,7 @@ import {
 
 const originalFetch = globalThis.fetch
 /** Transcripts are the caller's; these tests run without one. */
-const SCOPE = "native:anonymous"
+const SCOPE = "responses:anonymous"
 
 afterEach(() => {
   globalThis.fetch = originalFetch
@@ -927,7 +927,8 @@ describe("openai-responses transcript replay", () => {
       },
     })
     expect(
-      getStatelessTranscript("native:ws-caller:ws:socket-a", "resp_ws1")?.input,
+      getStatelessTranscript("responses:ws-caller:ws:socket-a", "resp_ws1")
+        ?.input,
     ).toEqual([...turn1Input, ...turn1Output])
 
     const second: Array<{ url: string; body: string }> = []
@@ -999,7 +1000,10 @@ describe("openai-responses transcript replay", () => {
       },
     })
     expect(
-      getStatelessTranscript("native:ws-caller:ws:socket-close", "resp_close"),
+      getStatelessTranscript(
+        "responses:ws-caller:ws:socket-close",
+        "resp_close",
+      ),
     ).toBeDefined()
     expect(clearStatelessTranscriptsByExecutionId("socket-close")).toBe(1)
     await expect(
@@ -1275,7 +1279,7 @@ describe("native continuation (Magpie's prev_response)", () => {
     await run("https://api.openai.com/v1", hi, { store: false }, "c1", ctx)
     expect(
       getStatelessTranscript(
-        "native:ws-openai:ws:sock-openai",
+        "responses:ws-openai:ws:sock-openai",
         "resp_ws_openai_1",
       ),
     ).toBeDefined()

@@ -467,7 +467,7 @@ export async function createTranslatedCall(
   // A socket's history is that socket's (Magpie's responses_ws.go), so two
   // sockets of one caller never resolve each other's turns. Shared with the
   // native Responses continuation so both transports scope identically.
-  const scope = continuationScope("translated", params.ctx)
+  const scope = continuationScope(params.ctx)
   const previousId =
     typeof payload.previous_response_id === "string" ?
       payload.previous_response_id.trim()

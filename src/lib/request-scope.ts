@@ -66,12 +66,13 @@ function socketContinuationSuffix(
   return `:ws:${session}`
 }
 
-/** Scope key for one continuation cache (translated or native Responses). */
-export function continuationScope(
-  prefix: "translated" | "native",
-  ctx?: ContinuationScopeContext,
-): string {
-  return `${prefix}:${transcriptScopeOwner(ctx)}${socketContinuationSuffix(ctx)}`
+/**
+ * Scope key for the Responses continuation cache. Native and translated turns
+ * share it: a conversation that moves between a Responses upstream and a
+ * Chat/Messages one must still resolve the previous turn's id.
+ */
+export function continuationScope(ctx?: ContinuationScopeContext): string {
+  return `responses:${transcriptScopeOwner(ctx)}${socketContinuationSuffix(ctx)}`
 }
 
 /** A WebSocket turn is kept whatever its `store` flag says (Magpie's responses_ws.go). */

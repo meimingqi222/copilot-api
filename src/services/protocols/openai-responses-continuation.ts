@@ -181,7 +181,7 @@ export function planResponsesContinuation(input: {
   // A vendor told `store: false` did not keep the response even on a socket,
   // so its next turn must be replayed whole from the locally kept transcript.
   const keeps = !strip && payload.store !== false && !deltaLapsed(route)
-  const scope = continuationScope("native", input.ctx)
+  const scope = continuationScope(input.ctx)
   const previousId =
     typeof payload.previous_response_id === "string" ?
       payload.previous_response_id.trim()
