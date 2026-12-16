@@ -609,7 +609,9 @@ loopbackTest(
           publicId: "endpoint-model",
           upstreamId: "vendor/endpoint-model-v2",
           enabled: true,
-          endpoints: ["chat"],
+          // Declared, but openai-compatible has no Responses method: the turn
+          // must be translated to Chat rather than sent to a missing method.
+          endpoints: ["chat", "responses"],
         },
       ],
     })

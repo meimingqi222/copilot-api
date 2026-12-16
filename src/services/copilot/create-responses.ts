@@ -105,8 +105,12 @@ const createPreparedResponses = async (
 
   // 该模型在这个 connection 上不支持 responses 端点时，走共享的
   // Responses→Chat 翻译路径（IR codec），而不是 adapter 私有翻译器。
+  // A model may declare `responses` on a protocol whose adapter has no
+  // Responses method (an endpoint connection switched to openai-compatible
+  // keeps the declaration); translate through Chat then too.
   if (
-    !connectionModelSupportsEndpoint(
+    !adapter?.createResponses
+    || !connectionModelSupportsEndpoint(
       routedPayload.model,
       connection,
       "responses",
