@@ -85,8 +85,8 @@ bodies.
 
 Saturation is handled like the HTTP path's `RateLimitQueueFullError`: the
 saturated credential is **not** cooled (it is healthy, just busy, and cooling it
-would punish its other clients), the loop rotates to the next same-protocol
-account, and when none is left it surfaces the retryable 429.
+would punish its other clients), the loop rotates to the next account
+(any protocol), and when none is left it surfaces the retryable 429.
 
 The rotation loop's saturation branch and its `selectNextResponsesAdmission`
 helper moved to `ws-rotation.ts`, and the WS error serialization moved to

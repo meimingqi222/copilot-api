@@ -77,25 +77,23 @@ export function switchToNextRouteTarget(
 }
 
 /**
- * WS-only same-protocol account rotation selector for in-round Responses
+ * WS-only account rotation selector for in-round Responses
  * failover. Deliberately separate from `switchToNextRouteTarget` (which the
  * HTTP dispatch path and its cross-system failover test depend on), because
- * this selector adds two WS-specific constraints:
+ * this selector forwards `routing.connectionId` so an explicit
+ * `connectionId/model` pin is honored — it never switches to a different
+ * connection (returns null once the pinned connection's account is exhausted).
  *
- *   1. Forwards `routing.connectionId` so an explicit `connectionId/model` pin
- *      is honored — never switches to a different connection (returns null
- *      once the pinned connection's account is exhausted).
- *   2. Keeps the same protocol as the initial target — a bare model resolving
- *      to both codex + xAI must not cross protocols mid-turn.
+ * Any protocol may follow, as on the HTTP route: rotation only happens before
+ * the client saw output, `createResponses({ connection, credential })`
+ * dispatches through any adapter (natively or translated), and native and
+ * translated turns share one continuation scope, so the next upstream still
+ * resolves `previous_response_id`.
  *
- * Endpoint connections rotate too: `createResponses({ connection, credential })`
- * dispatches through any protocol adapter, as the HTTP route does.
- *
- * Returns null when no other same-protocol candidate remains
+ * Returns null when no other candidate remains
  * (excluding those already in `tried`).
  */
 export function selectNextResponsesWsTarget(
-  initialTarget: RouteTarget,
   modelId: string,
   tried: Set<string>,
   session?: {
@@ -121,14 +119,13 @@ export function selectNextResponsesWsTarget(
       turnKey: session.turnKey,
       rebindAffinity: true,
       exclude: tried,
-      acceptTarget: (target) => target.protocol === initialTarget.protocol,
     })
   }
   const routing = resolveModelRouting(modelId)
   const candidates = buildRouteTargetsForRouting(routing, {
     endpoint: "responses",
     compact: session?.compact,
-  }).filter((candidate) => candidate.protocol === initialTarget.protocol)
+  })
   return selectRouteTarget(candidates, {
     exclude: tried,
     sessionId: session?.sessionId,

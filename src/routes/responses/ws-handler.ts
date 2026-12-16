@@ -417,8 +417,8 @@ async function processResponseCreate(
   // Commit-aware, account-rotating loop. Each attempt buffers leading control
   // frames and only "commits" when the first real frame reaches the client;
   // before that a credential-scoped failure silently fails over to the next
-  // same-protocol account, and a connection-scoped failure gets one same-
-  // account HTTP recovery.
+  // route target (any protocol), and a connection-scoped failure gets one
+  // same-account HTTP recovery.
   let current = admission
   let httpRecoveryTried = false
   const tried = new Set<string>()
@@ -440,7 +440,7 @@ async function processResponseCreate(
     let lease = tryAcquireCredentialLease(current.target)
     if (!lease) {
       saturated.set(targetKey(current.target), current)
-      const saturation = resolveSaturatedCredential(admission, current, {
+      const saturation = resolveSaturatedCredential(current, {
         modelId: payload.model,
         tried,
         memoryTraceId,
@@ -499,7 +499,6 @@ async function processResponseCreate(
           executionSessionId,
           transcriptScopeId,
           sessionHeaders,
-          admission,
           current,
           tried,
           httpRecoveryTried,
@@ -544,7 +543,6 @@ interface RunResponsesAttemptParams {
   executionSessionId: string
   transcriptScopeId: string
   sessionHeaders: Record<string, string | undefined>
-  admission: RequestAdmission
   current: RequestAdmission
   tried: Set<string>
   httpRecoveryTried: boolean
@@ -577,7 +575,6 @@ async function runResponsesAttempt(
     executionSessionId,
     transcriptScopeId,
     sessionHeaders,
-    admission,
     current,
     tried,
     httpRecoveryTried,
@@ -799,7 +796,6 @@ async function runResponsesAttempt(
       await recordUpstreamFailure(current, failure)
     }
     const next = selectNextResponsesAdmission(
-      admission,
       current,
       payload.model,
       tried,

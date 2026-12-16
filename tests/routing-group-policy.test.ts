@@ -236,7 +236,7 @@ describe("routing group candidate policy", () => {
     ).toBe("alpha")
   })
 
-  test("WS group rotation keeps same-protocol account constraints and group policy", () => {
+  test("WS group rotation follows group policy across protocols", () => {
     const members = ["alpha/model", "beta/model", "gamma/model", "other/model"]
     for (const [id, left] of [
       ["alpha", 60],
@@ -258,18 +258,19 @@ describe("routing group candidate policy", () => {
       groupId: "lane",
     }
     const tried = new Set([targetKey(initial)])
-    const next = selectNextResponsesWsTarget(
-      initial,
-      "group/lane",
-      tried,
-      options,
-    )!
-    expect(next.connectionId).toBe("gamma")
-    tried.add(targetKey(next))
-    expect(
-      selectNextResponsesWsTarget(initial, "group/lane", tried, options)
-        ?.connectionId,
-    ).toBe("beta")
+    // A claude-native member is eligible: rotation happens before the client
+    // saw output and createResponses translates for any adapter.
+    const order: Array<string | undefined> = []
+    for (
+      let next;
+      (next = selectNextResponsesWsTarget("group/lane", tried, options));
+
+    ) {
+      order.push(next.connectionId)
+      tried.add(targetKey(next))
+    }
+    expect(order.toSorted()).toEqual(["beta", "gamma", "other"])
+    expect(order.at(-1)).toBe("beta")
   })
 
   test("failover resets member suffixes to the caller's fields before applying the next member", async () => {

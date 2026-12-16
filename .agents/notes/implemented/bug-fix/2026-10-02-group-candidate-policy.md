@@ -14,7 +14,7 @@ Smart and usage groups flatten all available member targets and apply their poli
 
 Group-scoped affinity uses the group's mode, falling back to global affinity. It preserves healthy or low accounts for cache reuse, but releases spent accounts (98 percent by default), missing or unavailable targets. Preview does not bind; admission commits only after checks. Explicit matching rules retain their lead-first behavior; order, rotate and manual retain their resolver-prepared member order.
 
-Carry the producing member on the target. Apply that member's effort/fast suffixes and trace identity after actual selection. Preserve the caller's override fields so retries restore them before applying another member; classifier effort remains independent of member suffixes. HTTP and WS preserve group/session context across every switch. WS filters to same-protocol account-managed candidates before weighing. Chosen trace candidates include the upstream model in their identity.
+Carry the producing member on the target. Apply that member's effort/fast suffixes and trace identity after actual selection. Preserve the caller's override fields so retries restore them before applying another member; classifier effort remains independent of member suffixes. HTTP and WS preserve group/session context across every switch. WS weighs every candidate that serves the model, of any protocol: rotation happens before the client sees output, and createResponses translates for adapters without a Responses method (a Responses relay 5xx must reach a Chat- or Messages-only connection). Chosen trace candidates include the upstream model in their identity.
 
 ## Alternatives considered
 
@@ -35,7 +35,8 @@ Smart/usage groups can now choose a different connection despite its ordinary pr
 - `tests/routing-group-policy.test.ts::smart selects the best credential, rather than fill-first within the winning member`
 - `tests/routing-group-policy.test.ts::affinity keeps an answering account until spent, then releases it`
 - `tests/routing-group-policy.test.ts::repeated failover preserves the whole group and its policy`
-- `tests/routing-group-policy.test.ts::WS group rotation keeps same-protocol account constraints and group policy`
+- `tests/routing-group-policy.test.ts::WS group rotation follows group policy across protocols`
+- `tests/responses-ws-route.test.ts::WS /v1/responses fails over a relay 5xx to a %s connection`
 - `tests/routing-groups-admission.test.ts::smart admission uses the selected credential and that member's suffixes and trace`
 - `tests/routing-groups-admission.test.ts::a large request follows the rule's member`
 

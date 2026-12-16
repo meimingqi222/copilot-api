@@ -5,7 +5,7 @@
  * owns its own account rotation. These two pieces live here to keep
  * `ws-handler.ts` within the file-size budget:
  *
- *   - `selectNextResponsesAdmission` — same-protocol, account-backed next target.
+ *   - `selectNextResponsesAdmission` — next route target, any protocol.
  *   - `resolveSaturatedCredential` — the local in-flight-cap rejection path.
  */
 
@@ -23,18 +23,17 @@ import {
 import { CredentialConcurrencyLimitError } from "~/services/dispatch/concurrency"
 
 /**
- * Same-protocol, account-backed next-target selection for the rotation loop.
+ * Next-target selection for the rotation loop (any protocol).
  * Returns a fully resolved admission for the next candidate, or null when the
  * candidate set is exhausted (or the pinned connection has no more accounts).
  */
 export function selectNextResponsesAdmission(
-  initial: RequestAdmission,
   current: RequestAdmission,
   modelId: string,
   tried: Set<string>,
   compact?: boolean,
 ): RequestAdmission | null {
-  const next = selectNextResponsesWsTarget(initial.target, modelId, tried, {
+  const next = selectNextResponsesWsTarget(modelId, tried, {
     sessionId: current.sessionId,
     fallbackSessionId: current.fallbackSessionId,
     turnKey: current.turnKey,
@@ -73,12 +72,11 @@ interface SaturationOutcome {
  * Local saturation is not an upstream failure, so the caller must not cool the
  * account — it is healthy, just busy, and cooling it would punish its other
  * clients. This marks the target tried, logs the rejected attempt via the
- * returned error, and picks the next same-protocol account. A null `next` means
+ * returned error, and picks the next account. A null `next` means
  * the caller should wait in the bounded shared queue; full queues and expired
  * waits surface a local retryable 429 rather than a 500.
  */
 export function resolveSaturatedCredential(
-  admission: RequestAdmission,
   current: RequestAdmission,
   options: {
     modelId: string
@@ -95,13 +93,7 @@ export function resolveSaturatedCredential(
     `responses websocket: credential ${error.credentialKey} at in-flight cap, rotating to next account`,
   )
   tried.add(targetKey(current.target))
-  const next = selectNextResponsesAdmission(
-    admission,
-    current,
-    modelId,
-    tried,
-    compact,
-  )
+  const next = selectNextResponsesAdmission(current, modelId, tried, compact)
   if (next) {
     updateMemoryTrace(memoryTraceId, "provider_account_rotation", {
       provider: connectionProvider(next.connection),

@@ -677,6 +677,135 @@ test("Responses WS send detects a message dropped by Bun", async () => {
   )
   expect(accepted).toBe(false)
 })
+const chatFallbackBody = () => {
+  const chunk = (delta: Record<string, unknown>, finish: string | null) =>
+    `data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 0, model: "relay-model", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+  return (
+    chunk({ role: "assistant", content: "hello" }, null)
+    + chunk({}, "stop")
+    + "data: [DONE]\n\n"
+  )
+}
+const messagesFallbackBody = () =>
+  [
+    {
+      type: "message_start",
+      message: {
+        id: "msg_1",
+        type: "message",
+        role: "assistant",
+        model: "relay-model",
+        content: [],
+        stop_reason: null,
+        usage: { input_tokens: 1, output_tokens: 0 },
+      },
+    },
+    {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "text", text: "" },
+    },
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "text_delta", text: "hello" },
+    },
+    { type: "content_block_stop", index: 0 },
+    {
+      type: "message_delta",
+      delta: { stop_reason: "end_turn" },
+      usage: { output_tokens: 1 },
+    },
+    { type: "message_stop" },
+  ]
+    .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+    .join("")
+
+// A relay 5xx before any output must rotate to whatever else serves the model,
+// including Chat-only and Messages-only upstreams.
+test.each([
+  ["openai-compatible", chatFallbackBody],
+  ["anthropic-compatible", messagesFallbackBody],
+] as const)(
+  "WS /v1/responses fails over a relay 5xx to a %s connection",
+  async (fallbackProtocol, fallbackBody) => {
+    setTestAccounts([])
+    const endpoint = (id: string, protocol: string, priority: number) =>
+      upsertProviderConnection({
+        id,
+        name: id,
+        baseUrl: `https://${id}.invalid/v1`,
+        protocol: protocol as "openai-compatible",
+        enabled: true,
+        priority,
+        weight: 1,
+        createdAt: 1,
+        credentials: [
+          {
+            id: `${id}-key`,
+            authMode: "bearer",
+            value: "fake",
+            enabled: true,
+            status: "ready",
+            createdAt: 1,
+          },
+        ],
+        models: [
+          {
+            publicId: "relay-model",
+            upstreamId: "relay-model",
+            enabled: true,
+            endpoints: ["chat", "responses", "messages"],
+          },
+        ],
+      })
+    endpoint("relay-ws", "openai-responses-compatible", 1)
+    endpoint("fallback-ws", fallbackProtocol, 2)
+    const fetchMock = mock((url: string, _init?: RequestInit) =>
+      String(url).includes("relay-ws.invalid") ?
+        new Response("error code: 520", { status: 520 })
+      : new Response(fallbackBody(), {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        }),
+    )
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    try {
+      using appServer = Bun.serve({
+        port: 0,
+        fetch: server.fetch,
+        websocket: bunWebsocket,
+      })
+      const { ws, queue } = await openSocket(
+        `ws://localhost:${appServer.port}/v1/responses`,
+      )
+      ws.send(
+        JSON.stringify({
+          type: "response.create",
+          response: { model: "relay-model", input: "hi", stream: true },
+        }),
+      )
+      const types: Array<string> = []
+      for (;;) {
+        const message = JSON.parse(await queue.next()) as {
+          type: string
+          error?: { message?: string }
+        }
+        types.push(message.type)
+        if (message.type === "error") throw new Error(message.error?.message)
+        if (message.type === "response.completed") break
+      }
+      expect(types).toContain("response.output_text.delta")
+      const hosts = fetchMock.mock.calls.map(([url]) => new URL(url).host)
+      expect(hosts[0]).toBe("relay-ws.invalid")
+      expect(hosts.at(-1)).toBe("fallback-ws.invalid")
+      ws.close()
+    } finally {
+      removeProviderConnection("relay-ws")
+      removeProviderConnection("fallback-ws")
+    }
+  },
+)
 
 test("Responses WS send waits for buffered output to drain", async () => {
   let buffered = 2 * 1024 * 1024

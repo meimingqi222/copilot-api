@@ -3,6 +3,7 @@ import type { Context } from "hono"
 import type {
   ApiCredential,
   ProviderConnection,
+  RouteTarget,
 } from "~/lib/provider-connections"
 import type {
   CopilotStreamEventLike,
@@ -30,6 +31,8 @@ import {
   initializeProtocolAdapters,
 } from "~/services/protocols"
 import { createResponsesViaChat } from "~/services/protocols/responses-via-chat"
+import { createTranslatedCall } from "~/services/protocols/wire-pairs"
+import type { RequestExecutionContext } from "~/services/providers/runtime"
 import { buildDirectAdapterTarget } from "~/services/providers/adapter-target"
 
 interface CreateResponsesOptions {
@@ -117,11 +120,7 @@ const createPreparedResponses = async (
     )
   ) {
     const createChat = adapter?.createChatCompletions?.bind(adapter)
-    if (!createChat) {
-      throw new Error(
-        `Protocol "${connection.protocol}" does not support responses via chat`,
-      )
-    }
+    if (!createChat) return createResponsesViaOtherWire(routedPayload, options)
 
     const target = buildDirectAdapterTarget({
       connection,
@@ -220,5 +219,74 @@ const createPreparedResponses = async (
   return {
     accountId: connection.id,
     response: result.response,
+  }
+}
+
+/**
+ * A Messages- or Gemini-only upstream (a WebSocket turn rotated there from
+ * another protocol) is served through the shared IR translation.
+ */
+async function createResponsesViaOtherWire(
+  payload: ResponsesPayload,
+  options: CreateResponsesOptions,
+): Promise<{
+  accountId: string
+  response: ResponsesResponse | AsyncIterable<CopilotStreamEventLike>
+}> {
+  const { connection, credential } = options
+  const adapter = getProtocolAdapter(connection.protocol)
+  const via =
+    adapter?.createMessages ? ("messages" as const)
+    : adapter?.createGeminiGenerateContent ? ("gemini" as const)
+    : undefined
+  if (!adapter || !via) {
+    throw new Error(
+      `Protocol "${connection.protocol}" does not support responses`,
+    )
+  }
+  const execute = (
+    via === "messages" ?
+      adapter.createMessages!
+    : adapter.createGeminiGenerateContent!).bind(adapter) as (params: {
+    target: RouteTarget
+    connection: ProviderConnection
+    credential: ApiCredential
+    payload: unknown
+    signal?: AbortSignal
+    ctx?: RequestExecutionContext
+  }) => Promise<{ credentialId: string; response: unknown }>
+  const target = buildDirectAdapterTarget({
+    connection,
+    credential,
+    payloadModel: payload.model,
+    nativeModelId: nativeModelIdFor(payload.model, options),
+    endpoint: via,
+  })
+  const ctx: RequestExecutionContext = {
+    initiator:
+      options.initiatorOverride ?? inferInitiatorFromResponsesPayload(payload),
+    forwardedHeaders: options.forwardedHeaders,
+    c: options.c,
+    downstreamWebsocket: options.downstreamWebsocket,
+    executionSessionId: options.executionSessionId,
+    transcriptScopeId: options.transcriptScopeId,
+    memoryTraceId: options.memoryTraceId,
+  }
+  const result = await createTranslatedCall({
+    source: "responses",
+    target: via,
+    targetPayload: payload,
+    connection,
+    credential,
+    routeTarget: target,
+    signal: options.signal,
+    ctx,
+    executor: (params) => execute({ ...params, ctx: params.ctx ?? ctx }),
+  })
+  return {
+    accountId: connection.id,
+    response: result.response as
+      | ResponsesResponse
+      | AsyncIterable<CopilotStreamEventLike>,
   }
 }
