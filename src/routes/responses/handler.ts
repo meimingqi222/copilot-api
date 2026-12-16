@@ -549,7 +549,14 @@ export function createResponsesErrorPayload(error: unknown): {
     status,
     error: {
       message: structured?.message ?? message,
-      type: structured?.type ?? "error",
+      // Clients that ignore the top-level status (Maka before 2026-12-12)
+      // classify by type/code; a bare "error" reads as a non-retryable
+      // adapter failure even for a Cloudflare 520.
+      type:
+        structured?.type
+        ?? (code >= 500 ? "server_error"
+        : code === 429 ? "rate_limit_error"
+        : "error"),
       ...(structured?.code ? { code: structured.code } : { code }),
       ...(retryable ? { retryable: true } : {}),
       ...(structured?.param ? { param: structured.param } : {}),

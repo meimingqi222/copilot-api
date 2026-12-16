@@ -159,6 +159,23 @@ describe("createResponsesErrorPayload", () => {
     expect(payload.error).toMatchObject({ code: 500, retryable: true })
   })
 
+  test("an untyped 5xx or 429 names a standard type for type-only clients", () => {
+    // Cloudflare's 520 body has no `error` object; Maka before 2026-12-12
+    // drops the top-level status and reads a bare "error" type as fatal.
+    const cloudflare = createResponsesErrorPayload(
+      jsonError(520, { title: "Error 520", status: 520, retryable: true }),
+    )
+    expect(cloudflare.error.type).toBe("server_error")
+    const limited = createResponsesErrorPayload(
+      jsonError(429, { message: "slow down" }),
+    )
+    expect(limited.error.type).toBe("rate_limit_error")
+    const bad = createResponsesErrorPayload(
+      jsonError(400, { message: "bad request" }),
+    )
+    expect(bad.error.type).toBe("error")
+  })
+
   test("a 4xx stays non-retryable", () => {
     const payload = createResponsesErrorPayload(
       jsonError(400, { error: { message: "bad request" } }),

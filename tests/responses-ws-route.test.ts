@@ -396,7 +396,7 @@ loopbackTest.each([422, 500, 503])(
     expect(message.type).toBe("error")
     expect(message.status).toBe(status)
     expect(message.error.code).toBe(String(status))
-    expect(message.error.type).toBe("error")
+    expect(message.error.type).toBe(status >= 500 ? "server_error" : "error")
     expect(message.error.message).toContain("upstream failed")
     expect(message.headers?.["Retry-After"]).toBe(
       status >= 500 ? "17" : undefined,
