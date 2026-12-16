@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test"
 
 import { listTestAccounts as listAccounts } from "./helpers/set-accounts"
+import {
+  removeProviderConnection,
+  upsertProviderConnection,
+} from "~/lib/provider-connections"
 import { resetProtectedRouteGuardForTest } from "~/lib/protected-route-guard"
 import { state } from "~/lib/state"
 import { statsStore } from "~/lib/stats-store"
@@ -531,6 +535,92 @@ test("POST /v1/responses streaming ignores terminal [DONE] frame", async () => {
   const body = await response.text()
   expect(body).toContain("response.created")
   expect(body).toContain("response.completed")
+})
+
+test("POST /v1/responses fills missing item_id on a Responses-compatible stream", async () => {
+  setTestAccounts([])
+  upsertProviderConnection({
+    id: "relay-responses",
+    name: "relay-responses",
+    baseUrl: "https://relay-responses.invalid/v1",
+    protocol: "openai-responses-compatible",
+    enabled: true,
+    priority: 1,
+    weight: 1,
+    createdAt: 1,
+    credentials: [
+      {
+        id: "relay-responses-key",
+        authMode: "bearer",
+        value: "fake",
+        enabled: true,
+        status: "ready",
+        createdAt: 1,
+      },
+    ],
+    models: [
+      {
+        publicId: "relay-model",
+        upstreamId: "relay-model",
+        enabled: true,
+        endpoints: ["responses"],
+      },
+    ],
+  })
+  const fetchMock = mock(
+    () =>
+      new Response(
+        [
+          'data: {"type":"response.created","response":{"id":"resp_1","model":"relay-model","status":"in_progress"}}',
+          "",
+          'data: {"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}',
+          "",
+          'data: {"type":"response.output_text.delta","output_index":0,"delta":"hi"}',
+          "",
+          'data: {"type":"response.completed","response":{"id":"resp_1","object":"response","model":"relay-model","status":"completed","output":[]}}',
+          "",
+          "data: [DONE]",
+          "",
+        ].join("\n"),
+        {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        },
+      ),
+  )
+  globalThis.fetch = fetchMock as unknown as typeof fetch
+  try {
+    const response = await server.fetch(
+      new Request("http://localhost/v1/responses", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "relay-model",
+          input: "hi",
+          stream: true,
+        }),
+      }),
+    )
+    expect(response.status).toBe(200)
+    const events = (await response.text())
+      .split("\n")
+      .filter((line) => line.startsWith("data: {"))
+      .map(
+        (line) =>
+          JSON.parse(line.slice("data: ".length)) as Record<string, unknown>,
+      )
+    const delta = events.find(
+      (event) => event.type === "response.output_text.delta",
+    )
+    expect(delta).toMatchObject({
+      item_id: "msg_1",
+      output_index: 0,
+      content_index: 0,
+      delta: "hi",
+    })
+  } finally {
+    removeProviderConnection("relay-responses")
+  }
 })
 
 test("POST /v1/responses streaming sends ping while the stream is stalled mid-response", async () => {

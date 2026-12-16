@@ -31,6 +31,8 @@ import {
   initializeProtocolAdapters,
 } from "~/services/protocols"
 import { createResponsesViaChat } from "~/services/protocols/responses-via-chat"
+import { normalizeResponsesStreamIds } from "~/services/protocols/responses/normalize-stream"
+import { isAsyncIterable } from "~/services/protocols/result-shape"
 import { createTranslatedCall } from "~/services/protocols/wire-pairs"
 import type { RequestExecutionContext } from "~/services/providers/runtime"
 import { buildDirectAdapterTarget } from "~/services/providers/adapter-target"
@@ -68,26 +70,38 @@ interface CreateResponsesOptions {
   compact?: boolean
 }
 
-/** Account connections carry a provider prefix; endpoint connections map ids. */
+/**
+ * The route target has already resolved the upstream model id (model mapping,
+ * public aliases, provider prefix), so prefer it for every connection. Prefix
+ * parsing stays as a fallback for callers that do not pass a target.
+ */
 function nativeModelIdFor(model: string, options: CreateResponsesOptions) {
+  if (options.upstreamModelId) return options.upstreamModelId
   const { connection } = options
-  if (!isAccountManagedConnection(connection)) {
-    return (
-      options.upstreamModelId
-      ?? parseModelReference(model, connection.modelPrefix).nativeModelId
-    )
-  }
-  return parseModelReference(model, accountManagedModelPrefix(connection))
-    .nativeModelId
+  return parseModelReference(
+    model,
+    isAccountManagedConnection(connection) ?
+      accountManagedModelPrefix(connection)
+    : connection.modelPrefix,
+  ).nativeModelId
 }
 
 export function createResponses(
   payload: ResponsesPayload,
   options: CreateResponsesOptions,
 ): ReturnType<typeof createPreparedResponses> {
-  return runRedactedCall(payload, options.c, (prepared) =>
-    createPreparedResponses(prepared, options),
-  )
+  return runRedactedCall(payload, options.c, async (prepared) => {
+    const result = await createPreparedResponses(prepared, options)
+    return {
+      ...result,
+      // Every Responses stream leaving the proxy carries stable item ids and
+      // part indexes, whichever adapter or translation produced it.
+      response:
+        isAsyncIterable<CopilotStreamEventLike>(result.response) ?
+          normalizeResponsesStreamIds(result.response)
+        : result.response,
+    }
+  })
 }
 
 const createPreparedResponses = async (
@@ -102,6 +116,11 @@ const createPreparedResponses = async (
     model: canonicalModelId(payload.model),
   }
   const { connection, credential } = options
+  const nativeModelId = nativeModelIdFor(routedPayload.model, options)
+  // HTTP dispatch hands adapters the route target's upstream model id; the
+  // WebSocket path must do the same or a publicId → upstreamId model mapping
+  // is ignored by adapters that read the payload's model.
+  const upstreamPayload = { ...routedPayload, model: nativeModelId }
 
   initializeProtocolAdapters()
   const adapter = getProtocolAdapter(connection.protocol)
@@ -120,13 +139,14 @@ const createPreparedResponses = async (
     )
   ) {
     const createChat = adapter?.createChatCompletions?.bind(adapter)
-    if (!createChat) return createResponsesViaOtherWire(routedPayload, options)
+    if (!createChat)
+      return createResponsesViaOtherWire(upstreamPayload, options)
 
     const target = buildDirectAdapterTarget({
       connection,
       credential,
       payloadModel: routedPayload.model,
-      nativeModelId: nativeModelIdFor(routedPayload.model, options),
+      nativeModelId,
       endpoint: "chat",
     })
 
@@ -134,7 +154,7 @@ const createPreparedResponses = async (
       target,
       connection,
       credential,
-      payload: routedPayload,
+      payload: upstreamPayload,
       signal: options.signal,
       ctx: {
         initiator:
@@ -187,7 +207,6 @@ const createPreparedResponses = async (
     )
   }
 
-  const nativeModelId = nativeModelIdFor(routedPayload.model, options)
   const target = buildDirectAdapterTarget({
     connection,
     credential,
@@ -200,7 +219,7 @@ const createPreparedResponses = async (
     target,
     connection,
     credential,
-    payload: routedPayload,
+    payload: upstreamPayload,
     signal: options.signal,
     ctx: {
       initiator,

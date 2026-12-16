@@ -1,0 +1,289 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/normalize-responses-stream.test.ts:
+52 |         output_index: 2,
+53 |         delta: "orphan",
+54 |       },
+55 |     ])
+56 | 
+57 |     expect(events[1]).toMatchObject({
+                           ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "content_index": 0,
+-   "item_id": "msg_1",
++   "output_index": 0,
++   "part": {
++     "text": "",
++     "type": "output_text",
++   },
++   "type": "response.content_part.added",
+  }
+
+- Expected  - 2
++ Received  + 6
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/normalize-responses-stream.test.ts:57:23)
+(fail) normalizeResponsesStreamIds > fills missing item ids and part indexes on indexed events [1.62ms]
+(pass) normalizeResponsesStreamIds > hydrates empty completed output from output_item.done events [0.10ms]
+(pass) normalizeResponsesStreamIds > hydrates a missing completed item id by output index [0.05ms]
+(pass) normalizeResponsesStreamIds > appends output_item.done items missing from a partial completed output [0.09ms]
+(pass) normalizeResponsesStreamIds > hydrates response.incomplete output from observed done items [0.04ms]
+
+tests/ir-responses.test.ts:
+(pass) Responses encoded terminal type agrees with status, including quiet truncation [0.58ms]
+(pass) Responses IR request codec > consecutive reasoning blocks survive DeepSeek Messages replay without crossing boundaries [0.64ms]
+(pass) Responses IR request codec > native reasoning replay stays native; foreign signed thinking never becomes prose or ciphertext [0.20ms]
+(pass) Responses IR request codec > hosted tool dropping cannot weaken a required or named tool contract [0.11ms]
+(pass) Responses IR request codec > lifts developer-role Lite tools and unwraps functions namespace consistently [0.23ms]
+(pass) Responses IR request codec > client tool search restores discovered tools, history and response kinds [0.25ms]
+(pass) Responses IR request codec > Codex compatibility keeps effort, agent messages and late instructions in order [0.03ms]
+(pass) Responses IR request codec > decode losses report dropped Codex history and hosted tools without their contents [0.05ms]
+(pass) Responses IR request codec > encodes boolean search intent and respects explicit opt-out [0.03ms]
+(pass) Responses IR request codec > retains namespace mapping and rejects unknown allowed tool names [0.06ms]
+(pass) Responses IR request codec > flattens long namespace tool names within the Chat limit [0.07ms]
+(pass) Responses IR request codec > allowed_tools filters Chat tools before required mode is applied [0.04ms]
+(pass) Responses IR request codec > reasoning does not cross a user or tool-result boundary [0.01ms]
+(pass) Responses IR request codec > encodes image tool results and namespace calls as structured Responses items [0.02ms]
+(pass) Responses IR request codec > rejects non-portable file URLs before calling a Chat upstream [0.84ms]
+(pass) Responses IR request codec > a base64 PDF reaches only a Chat upstream that accepts files [0.32ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (output_item.done reasoning_text deltaIndexed=false doneIndexed=false) [1.21ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (output_item.done reasoning_text deltaIndexed=false doneIndexed=true) [0.12ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (output_item.done reasoning_text deltaIndexed=true doneIndexed=false) [0.15ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (output_item.done reasoning_text deltaIndexed=true doneIndexed=true) [0.10ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (output_item.done summary_text deltaIndexed=false doneIndexed=false) [0.09ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (output_item.done summary_text deltaIndexed=false doneIndexed=true) [0.08ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (output_item.done summary_text deltaIndexed=true doneIndexed=false) [0.08ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (output_item.done summary_text deltaIndexed=true doneIndexed=true) [0.09ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (completed reasoning_text deltaIndexed=false doneIndexed=false) [0.06ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (completed reasoning_text deltaIndexed=false doneIndexed=true) [0.04ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (completed reasoning_text deltaIndexed=true doneIndexed=false) [0.04ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (completed reasoning_text deltaIndexed=true doneIndexed=true) [0.06ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (completed summary_text deltaIndexed=false doneIndexed=false) [0.04ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (completed summary_text deltaIndexed=false doneIndexed=true) [0.04ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (completed summary_text deltaIndexed=true doneIndexed=false) [0.04ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (completed summary_text deltaIndexed=true doneIndexed=true) [0.03ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (empty_done_completed reasoning_text deltaIndexed=false doneIndexed=false) [0.05ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (empty_done_completed reasoning_text deltaIndexed=false doneIndexed=true) [0.05ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (empty_done_completed reasoning_text deltaIndexed=true doneIndexed=false) [0.05ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (empty_done_completed reasoning_text deltaIndexed=true doneIndexed=true) [0.05ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (empty_done_completed summary_text deltaIndexed=false doneIndexed=false) [0.04ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (empty_done_completed summary_text deltaIndexed=false doneIndexed=true) [0.04ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (empty_done_completed summary_text deltaIndexed=true doneIndexed=false) [0.04ms]
+(pass) Responses IR result and stream codec > reasoning snapshots recover per-item suffixes and terminal-only blocks (empty_done_completed summary_text deltaIndexed=true doneIndexed=true) [0.04ms]
+(pass) Responses IR result and stream codec > interleaved unindexed reasoning retains each identity through repeated completion [0.61ms]
+(pass) Responses IR result and stream codec > reasoning IDs match unindexed events without merging equal thoughts or hiding text (mode=added) [0.41ms]
+(pass) Responses IR result and stream codec > reasoning IDs match unindexed events without merging equal thoughts or hiding text (mode=delta) [0.03ms]
+(pass) Responses IR result and stream codec > reasoning IDs match unindexed events without merging equal thoughts or hiding text (mode=done) [0.03ms]
+(pass) Responses IR result and stream codec > recovers reasoning with only delta events, without duplicate parts [0.11ms]
+(pass) Responses IR result and stream codec > recovers reasoning with only done events, without duplicate parts [0.02ms]
+(pass) Responses IR result and stream codec > rejects a reasoning snapshot that contradicts already streamed text (closed=%s) [0.08ms]
+(pass) Responses IR result and stream codec > rejects a reasoning snapshot that contradicts already streamed text (closed=%s) [0.01ms]
+(pass) Responses IR result and stream codec > DeepSeek reasoning_text streams before the terminal snapshot without duplication [0.08ms]
+(pass) Responses IR result and stream codec > Messages upstream restores custom and search calls (stream=%s) [0.24ms]
+(pass) Responses IR result and stream codec > Messages upstream restores custom and search calls (stream=%s) [1.08ms]
+(pass) Responses IR result and stream codec > custom input prefixes decode fragmented escapes without exposing JSON wrappers [0.03ms]
+(pass) Responses IR result and stream codec > incremental custom input preserves every escape and surrogate split [0.26ms]
+(pass) Responses IR result and stream codec > incremental custom input withholds incomplete and invalid strings [0.01ms]
+(pass) Responses IR result and stream codec > preserves refusal text in results and replayed history [0.03ms]
+(pass) Responses IR result and stream codec > preserves refusal text and stop without duplicating snapshots after prefix "" [0.11ms]
+(pass) Responses IR result and stream codec > preserves refusal text and stop without duplicating snapshots after prefix "Cannot " [0.02ms]
+(pass) Responses IR result and stream codec > preserves refusal text and stop without duplicating snapshots after prefix "Cannot comply"
+(pass) Responses IR result and stream codec > keeps reasoning order and reported usage without inventing ciphertext [0.05ms]
+(pass) Responses IR result and stream codec > uses the minted Responses ID for all derived output item IDs [0.03ms]
+(pass) Responses IR result and stream codec > restores namespace on a flattened Chat tool call [0.02ms]
+(pass) Responses IR result and stream codec > offers a custom tool and its history to Chat as a function [0.05ms]
+(pass) Responses IR result and stream codec > serves a Codex custom-tool request through a Chat-only upstream [0.09ms]
+(pass) Responses IR result and stream codec > Responses translation uses structured Chat deltas after the first frame [0.70ms]
+(pass) Responses IR result and stream codec > answers a Chat call to a custom tool as a custom_tool_call [0.02ms]
+(pass) Responses IR result and stream codec > streams a Chat call to a custom tool as custom_tool_call events [0.15ms]
+(pass) Responses IR result and stream codec > custom tool streams isolate interleaved calls with initial argument prefixes [0.15ms]
+(pass) Responses IR result and stream codec > custom tool streaming keeps JSON parse work proportional to input size [0.99ms]
+1988 |       "response.completed",
+1989 |     ])
+1990 |     // Strict Responses parsers (Zed) require item_id and the part index on
+1991 |     // delta events, matching the id announced by output_item.added.
+1992 |     expect((wireEvents[1]?.item as { id?: string }).id).toBe("think")
+1993 |     expect(wireEvents[2]).toMatchObject({
+                                 ^
+error: expect(received).toMatchObject(expected)
+
+  {
+    "delta": "why",
+-   "item_id": "think",
+    "output_index": 0,
+-   "summary_index": 0,
++   "response_id": "r2",
++   "type": "response.reasoning_summary_text.delta",
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/ir-responses.test.ts:1993:27)
+(fail) Responses IR result and stream codec > streams reasoning, text, usage and completion incrementally [0.27ms]
+(pass) Responses IR result and stream codec > turns image_generation_call into an image the client can render [0.12ms]
+(pass) Responses IR result and stream codec > recovers an image that arrives only on output_item.done [0.24ms]
+(pass) Responses IR result and stream codec > emits final image bytes once across added, repeated done and completed events [0.08ms]
+(pass) Responses IR result and stream codec > recovers tool arguments from arguments.done without duplicating streamed prefixes [0.29ms]
+(pass) Responses IR result and stream codec > recovers tool arguments from output_item.done without duplicating streamed prefixes [0.07ms]
+(pass) Responses IR result and stream codec > recovers tool arguments from response.completed without duplicating streamed prefixes [0.06ms]
+(pass) Responses IR result and stream codec > recovers tool arguments from empty_output_item.done without duplicating streamed prefixes [0.05ms]
+(pass) Responses IR result and stream codec > rejects a final tool snapshot that contradicts emitted arguments [0.07ms]
+(pass) Responses IR result and stream codec > uses a terminal-only response without losing content [0.07ms]
+(pass) Responses IR result and stream codec > terminal response only fills items absent from earlier deltas [0.06ms]
+(pass) Responses IR result and stream codec > DONE without completion marks the response incomplete [0.03ms]
+(pass) Responses IR result and stream codec > emits content before the upstream stream finishes [0.06ms]
+(pass) a translated continuation is expanded from the caller's history, and a miss still asks for replay (stream=%s) [0.32ms]
+(pass) a translated continuation is expanded from the caller's history, and a miss still asks for replay (stream=%s) [0.28ms]
+(pass) a translated turn whose upstream names no response still gets its own id and continues [0.11ms]
+(pass) a native Responses turn continues a turn a translated upstream answered [0.14ms]
+(pass) a streamed translation mints its id when the upstream names none [0.20ms]
+(pass) a socket keeps its turns despite store false, scoped to that socket [0.21ms]
+
+tests/responses-ws-route.test.ts:
+<-- GET /responses
+--> GET /responses 200 0ms
+(pass) WS /responses supports sequential response.create requests (redaction=%s) [13.69ms]
+<-- GET /responses
+--> GET /responses 200 0ms
+(pass) WS /responses supports sequential response.create requests (redaction=%s) [4.87ms]
+<-- GET /v1/responses
+--> GET /v1/responses 401 0ms
+(pass) WS /v1/responses handshake requires API key middleware [0.94ms]
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+(pass) WS /v1/responses queues concurrent response.create requests in order [169.96ms]
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+(pass) WS /v1/responses forwards upstream errors as error events (status=422) [9.39ms]
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+[warn] Windsurf upstream rate-limited account "test-account-id": {"retryAfterMs":17000,"appliedCooldownMs":17000,"state":{"hasState":true,"limiterQueueSize":0,"cooldownRemainingSeconds":17,"consecutive429Count":1,"theoreticalArrivalDelayMs":17000}}
+[warn] Connection "test" marked unavailable due to rate limit (upstream_ws_server)
+(pass) WS /v1/responses forwards upstream errors as error events (status=500) [8.24ms]
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+[warn] Windsurf upstream rate-limited account "test-account-id": {"retryAfterMs":17000,"appliedCooldownMs":17000,"state":{"hasState":true,"limiterQueueSize":0,"cooldownRemainingSeconds":17,"consecutive429Count":1,"theoreticalArrivalDelayMs":17000}}
+[warn] Connection "test" marked unavailable due to rate limit (upstream_ws_server)
+(pass) WS /v1/responses forwards upstream errors as error events (status=503) [4.80ms]
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+(pass) WS /v1/responses logs an active turn as cancelled on client close [67.86ms]
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+[warn] [stream-diagnostics] anomaly captured { requestId: '7484e41a-96a2-4dca-8fdf-fa1a151d078d', reasons: [ 'stream_failed' ] }
+(pass) WS /v1/responses retries a truncated pre-output stream over HTTP [12.41ms]
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+712 |       )
+713 |       const delta = frames.find(
+714 |         (frame) => frame.type === "response.output_text.delta",
+715 |       )
+716 |       expect((added?.item as { id?: string } | undefined)?.id).toBeDefined()
+717 |       expect(delta?.item_id).toBe(
+                                   ^
+error: expect(received).toBe(expected)
+
+Expected: "text_0"
+Received: undefined
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/responses-ws-route.test.ts:717:30)
+(fail) WS /v1/responses serves a model routed to an endpoint connection [7.49ms]
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+825 |         if (message.type === "response.completed") break
+826 |       }
+827 |       const delta = frames.find(
+828 |         (frame) => frame.type === "response.output_text.delta",
+829 |       )
+830 |       expect(delta).toMatchObject({
+                          ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "content_index": 0,
+    "delta": "hi",
+-   "item_id": "msg_1",
+    "output_index": 0,
++   "type": "response.output_text.delta",
+  }
+
+- Expected  - 2
++ Received  + 1
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/responses-ws-route.test.ts:830:21)
+(fail) WS /v1/responses fills missing item_id on a Responses-compatible stream [5.56ms]
+(pass) Responses WS send detects a message dropped by Bun [1.39ms]
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+[warn] [openai-responses-compatible] upstream 520 for model "relay-model" on connection "relay-ws" (passthrough): inputItems=1[stringx1] tools=0 instructions=none stream=true previous_response_id=absent
+[warn] [provider-connections] credential relay-ws-key cooldown for 30000ms reason=upstream ws server
+(pass) WS /v1/responses fails over a relay 5xx to a openai-compatible connection [6.07ms]
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+[warn] [openai-responses-compatible] upstream 520 for model "relay-model" on connection "relay-ws" (passthrough): inputItems=1[stringx1] tools=0 instructions=none stream=true previous_response_id=absent
+[warn] [provider-connections] credential relay-ws-key cooldown for 30000ms reason=upstream ws server
+(pass) WS /v1/responses fails over a relay 5xx to a anthropic-compatible connection [4.96ms]
+(pass) Responses WS send waits for buffered output to drain [19.08ms]
+
+tests/responses-route.test.ts:
+<-- POST /v1/responses
+--> POST /v1/responses 200 3ms
+(pass) POST /v1/responses routes responses-capable models to upstream /responses [5.00ms]
+<-- POST /v1/responses
+--> POST /v1/responses 200 1ms
+(pass) POST /v1/responses preserves X-Initiator when forwarding to Copilot [2.48ms]
+<-- POST /v1/responses
+--> POST /v1/responses 200 1ms
+(pass) POST /v1/responses falls back to chat completions when model lacks /responses [2.60ms]
+<-- POST /v1/responses
+[warn] Model "codebuff/gpt-chat" routes via the legacy "codebuff/" provider prefix. Prefer a connection-id prefix or the bare model id; provider-prefix routing is deprecated and will be removed in a future major version.
+--> POST /v1/responses 200 1ms
+(pass) POST /v1/responses keeps provider-qualified model bound during chat fallback [2.64ms]
+<-- POST /v1/responses
+--> POST /v1/responses 200 1ms
+(pass) POST /v1/responses streaming ignores terminal [DONE] frame [3.26ms]
+<-- POST /v1/responses
+--> POST /v1/responses 200 1ms
+610 |           JSON.parse(line.slice("data: ".length)) as Record<string, unknown>,
+611 |       )
+612 |     const delta = events.find(
+613 |       (event) => event.type === "response.output_text.delta",
+614 |     )
+615 |     expect(delta).toMatchObject({
+                        ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "content_index": 0,
+    "delta": "hi",
+-   "item_id": "msg_1",
+    "output_index": 0,
++   "type": "response.output_text.delta",
+  }
+
+- Expected  - 2
++ Received  + 1
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/responses-route.test.ts:615:19)
+(fail) POST /v1/responses fills missing item_id on a Responses-compatible stream [2.37ms]
+<-- POST /v1/responses
+--> POST /v1/responses 200 1ms
+(pass) POST /v1/responses streaming sends ping while the stream is stalled mid-response [5206.52ms]
+<-- POST /v1/responses
+--> POST /v1/responses 200 2ms
+(pass) POST /v1/responses clamps reasoning.effort to the model's advertised levels [6.67ms]
+
+5 tests failed:
+(fail) normalizeResponsesStreamIds > fills missing item ids and part indexes on indexed events [1.62ms]
+(fail) Responses IR result and stream codec > streams reasoning, text, usage and completion incrementally [0.27ms]
+(fail) WS /v1/responses serves a model routed to an endpoint connection [7.49ms]
+(fail) WS /v1/responses fills missing item_id on a Responses-compatible stream [5.56ms]
+(fail) POST /v1/responses fills missing item_id on a Responses-compatible stream [2.37ms]
+
+ 110 pass
+ 5 fail
+ 1532 expect() calls
+Ran 115 tests across 4 files. [5.70s]

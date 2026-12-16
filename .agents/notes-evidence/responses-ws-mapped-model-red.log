@@ -1,0 +1,25 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/responses-ws-route.test.ts:
+<-- GET /v1/responses
+--> GET /v1/responses 200 1ms
+917 |         error?: { message?: string }
+918 |       }
+919 |       if (message.type === "error") throw new Error(message.error?.message)
+920 |       if (message.type === "response.completed") break
+921 |     }
+922 |     expect(sentModel).toBe("deepseek-v4.1-flash-1214")
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: "deepseek-v4.1-flash-1214"
+Received: "deepseek-v4.1-flash"
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/responses-ws-route.test.ts:922:23)
+(fail) WS /v1/responses sends the mapped upstream model id for account connections [15.88ms]
+
+ 0 pass
+ 15 filtered out
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [128.00ms]

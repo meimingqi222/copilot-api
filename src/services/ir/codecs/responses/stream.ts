@@ -843,13 +843,17 @@ export async function* encodeResponsesStream(
         if (current.delta.type === "text")
           yield event("response.output_text.delta", {
             response_id: responseId,
+            item_id: current.partId,
             output_index: current.index,
+            content_index: 0,
             delta: current.delta.text,
           })
         else if (current.delta.type === "thinking")
           yield event("response.reasoning_summary_text.delta", {
             response_id: responseId,
+            item_id: current.partId,
             output_index: current.index,
+            summary_index: 0,
             delta: current.delta.text,
           })
         else if (

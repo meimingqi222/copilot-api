@@ -1976,7 +1976,10 @@ describe("Responses IR result and stream codec", () => {
     }
     const wire: Array<CopilotStreamEventLike> = []
     for await (const item of encodeResponsesStream(events())) wire.push(item)
-    expect(wire.map((item) => JSON.parse(item.data ?? "{}").type)).toEqual([
+    const wireEvents = wire.map(
+      (item) => JSON.parse(item.data ?? "{}") as Record<string, unknown>,
+    )
+    expect(wireEvents.map((item) => item.type)).toEqual([
       "response.created",
       "response.output_item.added",
       "response.reasoning_summary_text.delta",
@@ -1984,6 +1987,22 @@ describe("Responses IR result and stream codec", () => {
       "response.output_text.delta",
       "response.completed",
     ])
+    // Strict Responses parsers (Zed) require item_id and the part index on
+    // delta events, matching the id announced by output_item.added.
+    expect((wireEvents[1]?.item as { id?: string }).id).toBe("think")
+    expect(wireEvents[2]).toMatchObject({
+      item_id: "think",
+      output_index: 0,
+      summary_index: 0,
+      delta: "why",
+    })
+    expect((wireEvents[3]?.item as { id?: string }).id).toBe("msg")
+    expect(wireEvents[4]).toMatchObject({
+      item_id: "msg",
+      output_index: 1,
+      content_index: 0,
+      delta: "yes",
+    })
     const decoded = []
     async function* wireStream() {
       for (const item of wire) yield item

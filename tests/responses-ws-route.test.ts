@@ -694,16 +694,30 @@ loopbackTest(
         }),
       )
       const types: Array<string> = []
+      const frames: Array<Record<string, unknown>> = []
       for (;;) {
         const message = JSON.parse(await queue.next()) as {
           type: string
           error?: { message?: string }
-        }
+        } & Record<string, unknown>
         types.push(message.type)
+        frames.push(message)
         if (message.type === "error") throw new Error(message.error?.message)
         if (message.type === "response.completed") break
       }
       expect(types).toContain("response.output_text.delta")
+      // The translated Chat stream still names the item its deltas belong to.
+      const added = frames.find(
+        (frame) => frame.type === "response.output_item.added",
+      )
+      const delta = frames.find(
+        (frame) => frame.type === "response.output_text.delta",
+      )
+      expect((added?.item as { id?: string } | undefined)?.id).toBeDefined()
+      expect(delta?.item_id).toBe(
+        (added?.item as { id?: string } | undefined)?.id,
+      )
+      expect(delta?.content_index).toBe(0)
       expect(fetchMock).toHaveBeenCalledTimes(1)
       // The connection's own mapping names the upstream model.
       const sent = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as {
@@ -725,6 +739,197 @@ loopbackTest(
     } finally {
       removeProviderConnection("endpoint-ws")
     }
+  },
+)
+
+loopbackTest(
+  "WS /v1/responses fills missing item_id on a Responses-compatible stream",
+  async () => {
+    setTestAccounts([])
+    upsertProviderConnection({
+      id: "endpoint-ws-responses",
+      name: "endpoint-ws-responses",
+      baseUrl: "https://endpoint-ws-responses.invalid/v1",
+      protocol: "openai-responses-compatible",
+      enabled: true,
+      priority: 10,
+      weight: 1,
+      createdAt: 1,
+      credentials: [
+        {
+          id: "endpoint-ws-responses-key",
+          authMode: "bearer",
+          value: "fake",
+          enabled: true,
+          status: "ready",
+          createdAt: 1,
+        },
+      ],
+      models: [
+        {
+          publicId: "relay-model",
+          upstreamId: "relay-model",
+          enabled: true,
+          endpoints: ["responses"],
+        },
+      ],
+    })
+    const fetchMock = mock(
+      () =>
+        new Response(
+          [
+            'data: {"type":"response.created","response":{"id":"resp_1","model":"relay-model","status":"in_progress"}}',
+            "",
+            'data: {"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}',
+            "",
+            'data: {"type":"response.output_text.delta","output_index":0,"delta":"hi"}',
+            "",
+            'data: {"type":"response.completed","response":{"id":"resp_1","object":"response","model":"relay-model","status":"completed","output":[]}}',
+            "",
+            "data: [DONE]",
+            "",
+          ].join("\n"),
+          {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          },
+        ),
+    )
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    try {
+      using appServer = Bun.serve({
+        port: 0,
+        fetch: server.fetch,
+        websocket: bunWebsocket,
+      })
+      const { ws, queue } = await openSocket(
+        `ws://localhost:${appServer.port}/v1/responses`,
+      )
+      ws.send(
+        JSON.stringify({
+          type: "response.create",
+          response: { model: "relay-model", input: "hi" },
+        }),
+      )
+      const frames: Array<Record<string, unknown>> = []
+      for (;;) {
+        const message = JSON.parse(await queue.next()) as Record<
+          string,
+          unknown
+        >
+        frames.push(message)
+        if (message.type === "error")
+          throw new Error(
+            String((message.error as { message?: string })?.message),
+          )
+        if (message.type === "response.completed") break
+      }
+      const delta = frames.find(
+        (frame) => frame.type === "response.output_text.delta",
+      )
+      expect(delta).toMatchObject({
+        item_id: "msg_1",
+        output_index: 0,
+        content_index: 0,
+        delta: "hi",
+      })
+      ws.close()
+    } finally {
+      removeProviderConnection("endpoint-ws-responses")
+    }
+  },
+)
+
+loopbackTest(
+  "WS /v1/responses sends the mapped upstream model id for account connections",
+  async () => {
+    setTestAccounts([
+      {
+        id: "mapped-account",
+        label: "mapped",
+        provider: "openkodo",
+        credentials: { apiKey: "ok_live_test" },
+        enabled: true,
+        priority: 0,
+        isExhausted: false,
+        createdAt: Date.now(),
+        availableModels: [
+          {
+            id: "deepseek-v4.1-flash",
+            upstreamId: "deepseek-v4.1-flash-1214",
+            name: "DeepSeek V4.1 Flash",
+            vendor: "openkodo",
+            pickerEnabled: true,
+            supportedEndpoints: ["/responses"],
+          },
+        ],
+      },
+    ])
+    let sentModel: string | undefined
+    const fetchMock = mock(async (_url: string, opts: { body?: string }) => {
+      const body = JSON.parse(opts.body ?? "{}") as { model?: string }
+      sentModel = body.model
+      const response = {
+        id: "resp_mapped",
+        object: "response",
+        model: body.model,
+        status: "completed",
+        output: [
+          {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: "ok" }],
+          },
+        ],
+        output_text: "ok",
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      }
+      return new Response(
+        [
+          `data: ${JSON.stringify({ type: "response.created", response: { id: "resp_mapped", model: body.model, status: "in_progress" } })}`,
+          "",
+          `data: ${JSON.stringify({ type: "response.completed", response })}`,
+          "",
+          "data: [DONE]",
+          "",
+        ].join("\n"),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      )
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    using appServer = Bun.serve({
+      port: 0,
+      fetch: server.fetch,
+      websocket: bunWebsocket,
+    })
+    const { ws, queue } = await openSocket(
+      `ws://localhost:${appServer.port}/v1/responses`,
+    )
+    ws.send(
+      JSON.stringify({
+        type: "response.create",
+        response: { model: "deepseek-v4.1-flash", input: "hi" },
+      }),
+    )
+    for (;;) {
+      const message = JSON.parse(await queue.next(4_000)) as {
+        type?: string
+        error?: { message?: string }
+      }
+      if (message.type === "error") throw new Error(message.error?.message)
+      if (message.type === "response.completed") break
+    }
+    expect(sentModel).toBe("deepseek-v4.1-flash-1214")
+    await waitFor(() =>
+      recentTraces().some(
+        (entry) => entry.method === "WS" && entry.inFlight === false,
+      ),
+    )
+    const trace = recentTraces().find((entry) => entry.method === "WS")
+    expect(trace?.modelUpstream).toBe("deepseek-v4.1-flash-1214")
+    expect(trace?.modelResponse).toBe("deepseek-v4.1-flash-1214")
+    expect(trace?.modelMismatch).toBeFalsy()
+    ws.close()
   },
 )
 

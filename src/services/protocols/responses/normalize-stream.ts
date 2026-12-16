@@ -2,6 +2,33 @@ import type { CopilotStreamEventLike } from "~/services/protocols/responses/type
 import { outputItemKey } from "~/services/responses/output-item"
 import { isNonEmptyString } from "~/lib/json-shape"
 
+// Per-item events whose schema carries a part index. Upstreams that omit it
+// still leave only one plausible part, so strict parsers accept 0.
+const CONTENT_INDEX_EVENTS = new Set([
+  "response.content_part.added",
+  "response.content_part.done",
+  "response.output_text.delta",
+  "response.output_text.done",
+  "response.output_text.annotation.added",
+  "response.refusal.delta",
+  "response.refusal.done",
+  "response.reasoning_text.delta",
+  "response.reasoning_text.done",
+  "response.audio.delta",
+  "response.audio.done",
+  "response.audio.transcript.delta",
+  "response.audio.transcript.done",
+  "response.code_interpreter_call_code.delta",
+  "response.code_interpreter_call_code.done",
+])
+
+const SUMMARY_INDEX_EVENTS = new Set([
+  "response.reasoning_summary_part.added",
+  "response.reasoning_summary_part.done",
+  "response.reasoning_summary_text.delta",
+  "response.reasoning_summary_text.done",
+])
+
 interface NormalizedOutputState {
   callId?: string
   itemId?: string
@@ -248,11 +275,7 @@ function normalizeIndexedEvent(
     getString(parsed.call_id),
   )
 
-  if (
-    outputState.itemId
-    && Object.hasOwn(parsed, "item_id")
-    && parsed.item_id !== outputState.itemId
-  ) {
+  if (outputState.itemId && parsed.item_id !== outputState.itemId) {
     parsed.item_id = outputState.itemId
     state.changed = true
   }
@@ -263,6 +286,24 @@ function normalizeIndexedEvent(
     && parsed.call_id !== outputState.callId
   ) {
     parsed.call_id = outputState.callId
+    state.changed = true
+  }
+
+  const type = getString(parsed.type)
+  if (
+    type
+    && CONTENT_INDEX_EVENTS.has(type)
+    && parsed.content_index === undefined
+  ) {
+    parsed.content_index = 0
+    state.changed = true
+  }
+  if (
+    type
+    && SUMMARY_INDEX_EVENTS.has(type)
+    && parsed.summary_index === undefined
+  ) {
+    parsed.summary_index = 0
     state.changed = true
   }
 }

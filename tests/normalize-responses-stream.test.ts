@@ -20,6 +20,59 @@ async function collect(events: Array<Record<string, unknown>>) {
 }
 
 describe("normalizeResponsesStreamIds", () => {
+  test("fills missing item ids and part indexes on indexed events", async () => {
+    const events = await collect([
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { id: "msg_1", type: "message", role: "assistant", content: [] },
+      },
+      {
+        type: "response.content_part.added",
+        output_index: 0,
+        part: { type: "output_text", text: "" },
+      },
+      {
+        type: "response.output_text.delta",
+        output_index: 0,
+        delta: "Hi",
+      },
+      {
+        type: "response.output_item.added",
+        output_index: 1,
+        item: { id: "rs_1", type: "reasoning", summary: [] },
+      },
+      {
+        type: "response.reasoning_summary_text.delta",
+        output_index: 1,
+        delta: "think",
+      },
+      {
+        type: "response.output_text.delta",
+        output_index: 2,
+        delta: "orphan",
+      },
+    ])
+
+    expect(events[1]).toMatchObject({
+      item_id: "msg_1",
+      content_index: 0,
+    })
+    expect(events[2]).toMatchObject({
+      item_id: "msg_1",
+      content_index: 0,
+      delta: "Hi",
+    })
+    expect(events[4]).toMatchObject({
+      item_id: "rs_1",
+      summary_index: 0,
+      delta: "think",
+    })
+    expect(typeof events[5]?.item_id).toBe("string")
+    expect((events[5]?.item_id as string).length).toBeGreaterThan(0)
+    expect(events[5]?.content_index).toBe(0)
+  })
+
   test("hydrates empty completed output from output_item.done events", async () => {
     const events = await collect([
       {
