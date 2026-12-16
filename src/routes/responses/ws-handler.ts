@@ -355,6 +355,10 @@ function parseResponsePayload(
 
   const payloadCandidate = { ...(rawPayload as Record<string, unknown>) }
   delete payloadCandidate.type
+  // The socket is always event-streamed, so clients omit `stream`. Endpoint
+  // and translated adapters choose SSE by this field; without it they answer
+  // with one whole response at the end. Upstream WS bodies drop it again.
+  payloadCandidate.stream ??= true
 
   if (
     typeof payloadCandidate.model !== "string"

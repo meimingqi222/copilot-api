@@ -166,6 +166,8 @@ loopbackTest.each([false, true])(
         response: {
           model: "gpt-responses",
           input: firstInput,
+          // The mock answers with a whole JSON response.
+          stream: false,
         },
       }),
     )
@@ -189,6 +191,8 @@ loopbackTest.each([false, true])(
         response: {
           model: "gpt-responses",
           input: secondInput,
+          // The mock answers with a whole JSON response.
+          stream: false,
         },
       }),
     )
@@ -487,7 +491,11 @@ loopbackTest(
     ws.send(
       JSON.stringify({
         type: "response.create",
-        response: { model: "gpt-responses", input: "cancel me" },
+        response: {
+          model: "gpt-responses",
+          input: "cancel me",
+          stream: false,
+        },
       }),
     )
     await waitFor(() => fetchMock.mock.calls.length > 0)
@@ -639,7 +647,8 @@ loopbackTest(
       ws.send(
         JSON.stringify({
           type: "response.create",
-          response: { model: "endpoint-model", input: "hi", stream: true },
+          // Like Codex, no `stream`: the socket implies it.
+          response: { model: "endpoint-model", input: "hi" },
         }),
       )
       const types: Array<string> = []
@@ -657,8 +666,10 @@ loopbackTest(
       // The connection's own mapping names the upstream model.
       const sent = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as {
         model: string
+        stream?: boolean
       }
       expect(sent.model).toBe("vendor/endpoint-model-v2")
+      expect(sent.stream).toBe(true)
       ws.close()
     } finally {
       removeProviderConnection("endpoint-ws")

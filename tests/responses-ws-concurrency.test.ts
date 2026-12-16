@@ -290,7 +290,7 @@ loopbackTest(
     ws.send(
       JSON.stringify({
         type: "response.create",
-        response: { model: MODEL, input: "rotate-me" },
+        response: { model: MODEL, input: "rotate-me", stream: false },
       }),
     )
 
@@ -581,7 +581,7 @@ loopbackTest(
     ws.send(
       JSON.stringify({
         type: "response.create",
-        response: { model: MODEL, input: "queue-me" },
+        response: { model: MODEL, input: "queue-me", stream: false },
       }),
     )
     await Bun.sleep(20)
