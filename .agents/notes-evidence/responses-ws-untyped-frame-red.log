@@ -1,0 +1,84 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/responses-ws-pump.test.ts:
+359 |         },
+360 |       })
+361 |     } catch (error) {
+362 |       caught = error
+363 |     }
+364 |     expect(caught).toBeInstanceOf(HTTPError)
+                         ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class HTTPError extends Error]
+Received value: 167 | 
+168 |   // A clean EOF/[DONE] without a Responses terminal event is a truncated turn.
+169 |   // Do not flush leading control frames: while uncommitted the caller can still
+170 |   // retry the same account over HTTP or rotate credentials safely.
+171 |   if (!sawTerminal) {
+172 |     throw new Error("Upstream stream ended without a terminal response event")
+                    ^
+error: Upstream stream ended without a terminal response event
+      at pumpWithLeadingBuffer (src/routes/responses/ws-pump.ts:172:15)
+      at async <anonymous> (tests/responses-ws-pump.test.ts:356:13)
+
+
+      at <anonymous> (tests/responses-ws-pump.test.ts:364:20)
+(fail) Responses WebSocket pump > throws on untyped frames instead of forwarding them [0.83ms]
+411 |           }),
+412 |         },
+413 |       ]),
+414 |       { onCommit() {} },
+415 |     )
+416 |     expect(sent).toHaveLength(1)
+                       ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 2
+
+      at <anonymous> (tests/responses-ws-pump.test.ts:416:18)
+(fail) Responses WebSocket pump > ignores empty untyped keepalive frames [0.12ms]
+
+tests/responses-ws-route.test.ts:
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+[warn] [stream-diagnostics] anomaly captured { requestId: '6e1b1227-1712-4105-bf30-0e21d3001e97', reasons: [ 'error_event' ] }
+[warn] [stream-diagnostics] anomaly captured { requestId: '6e1b1227-1712-4105-bf30-0e21d3001e97',
+  reasons: [ 'error_event', 'missing_terminal', 'stream_failed' ] }
+807 |       const message = JSON.parse(await queue.next()) as {
+808 |         type?: string
+809 |         status?: number
+810 |         error?: { message?: string; code?: string | number }
+811 |       }
+812 |       expect(message.type).toBe("error")
+                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "error"
+Received: undefined
+
+      at <anonymous> (tests/responses-ws-route.test.ts:812:28)
+(fail) WS /v1/responses turns an untyped bare error frame into a typed error event [12.76ms]
+
+tests/stream-error-frame.test.ts:
+205 |           type: "server_error",
+206 |           code: 503,
+207 |         },
+208 |       }),
+209 |     })
+210 |     expect(bare).toBeInstanceOf(HTTPError)
+                       ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class HTTPError extends Error]
+Received value: null
+
+      at <anonymous> (tests/stream-error-frame.test.ts:210:18)
+(fail) detectResponsesStreamError > recognizes a bare error object without a Responses type [0.07ms]
+
+ 0 pass
+ 46 filtered out
+ 4 fail
+ 4 expect() calls
+Ran 4 tests across 3 files. [125.00ms]

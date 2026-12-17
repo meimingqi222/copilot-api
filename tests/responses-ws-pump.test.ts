@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import type { CopilotStreamEventLike } from "~/services/protocols/responses/types"
 
+import { HTTPError } from "~/lib/error"
 import { pumpWithLeadingBuffer, sendText } from "~/routes/responses/ws-pump"
 import { collectResponsesFromEventStream } from "~/services/responses/sse-collector"
 
@@ -331,6 +332,89 @@ describe("Responses WebSocket pump", () => {
     expect(response.id).toBe("resp_incomplete")
     expect(response.status).toBe("incomplete")
     expect(response.model).toBe("gpt-5")
+  })
+
+  test("throws on untyped frames instead of forwarding them", async () => {
+    const sent: Array<string> = []
+    let commits = 0
+    const send = {
+      readyState: 1,
+      send(data: string | ArrayBuffer | Uint8Array) {
+        sent.push(String(data))
+      },
+    }
+
+    const bare = JSON.stringify({
+      error: {
+        message: "provider overloaded",
+        type: "server_error",
+        code: 503,
+      },
+    })
+    let caught: unknown
+    try {
+      await pumpWithLeadingBuffer(send, eventStream([{ data: bare }]), {
+        onCommit() {
+          commits += 1
+        },
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(HTTPError)
+    expect((caught as HTTPError).response.status).toBe(503)
+    expect((caught as Error).message).toBe("provider overloaded")
+    expect(sent).toEqual([])
+    expect(commits).toBe(0)
+
+    caught = undefined
+    try {
+      await pumpWithLeadingBuffer(
+        send,
+        eventStream([{ data: JSON.stringify({ hello: "world" }) }]),
+        {
+          onCommit() {
+            commits += 1
+          },
+        },
+      )
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(HTTPError)
+    expect((caught as HTTPError).response.status).toBe(502)
+    expect(sent).toEqual([])
+    expect(commits).toBe(0)
+  })
+
+  test("ignores empty untyped keepalive frames", async () => {
+    const sent: Array<string> = []
+    await pumpWithLeadingBuffer(
+      {
+        readyState: 1,
+        send(data: string | ArrayBuffer | Uint8Array) {
+          sent.push(String(data))
+        },
+      },
+      eventStream([
+        { data: "{}" },
+        {
+          data: JSON.stringify({
+            type: "response.completed",
+            response: {
+              id: "resp_keepalive",
+              object: "response",
+              model: "gpt-5",
+              status: "completed",
+              output: [],
+            },
+          }),
+        },
+      ]),
+      { onCommit() {} },
+    )
+    expect(sent).toHaveLength(1)
+    expect(JSON.parse(sent[0]!).type).toBe("response.completed")
   })
 
   test("does not send after the request signal is aborted", async () => {

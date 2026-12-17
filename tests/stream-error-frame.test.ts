@@ -32,6 +32,7 @@ import { statsStore } from "~/lib/stats-store"
 import { createResponsesErrorPayload } from "~/routes/responses/handler"
 import { server } from "~/server"
 import { translateErrorToAnthropicErrorEvent } from "~/services/protocols/anthropic"
+import { detectResponsesStreamError } from "~/services/protocols/shared"
 
 const jsonError = (status: number, body: unknown) =>
   new HTTPError(
@@ -182,7 +183,6 @@ describe("createResponsesErrorPayload", () => {
     )
     expect(payload.error).not.toHaveProperty("retryable")
   })
-
   test("preserves an upstream structured code and explicit retryable", () => {
     const payload = createResponsesErrorPayload(
       jsonError(400, {
@@ -193,6 +193,35 @@ describe("createResponsesErrorPayload", () => {
       code: "provider_busy",
       retryable: true,
     })
+  })
+})
+
+describe("detectResponsesStreamError", () => {
+  test("recognizes a bare error object without a Responses type", () => {
+    const bare = detectResponsesStreamError({
+      data: JSON.stringify({
+        error: {
+          message: "provider overloaded",
+          type: "server_error",
+          code: 503,
+        },
+      }),
+    })
+    expect(bare).toBeInstanceOf(HTTPError)
+    expect(bare?.response.status).toBe(503)
+    expect(bare?.message).toBe("provider overloaded")
+
+    const quota = detectResponsesStreamError({
+      data: JSON.stringify({
+        error: {
+          message: "usage limit reached",
+          type: "usage_limit_reached",
+          resets_in_seconds: 60,
+        },
+      }),
+    })
+    expect(quota?.response.status).toBe(429)
+    expect(quota?.response.headers.get("Retry-After")).toBe("60")
   })
 })
 

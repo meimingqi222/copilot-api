@@ -743,6 +743,84 @@ loopbackTest(
 )
 
 loopbackTest(
+  "WS /v1/responses turns an untyped bare error frame into a typed error event",
+  async () => {
+    setTestAccounts([])
+    upsertProviderConnection({
+      id: "openkodo-bare-error",
+      name: "openkodo-bare-error",
+      baseUrl: "https://openkodo.invalid/v1",
+      protocol: "openai-responses-compatible",
+      enabled: true,
+      priority: 0,
+      weight: 1,
+      createdAt: 1,
+      credentials: [
+        {
+          id: "openkodo-bare-error-key",
+          authMode: "bearer",
+          value: "fake",
+          enabled: true,
+          status: "ready",
+          createdAt: 1,
+        },
+      ],
+      models: [
+        {
+          publicId: "bare-error-model",
+          upstreamId: "bare-error-model-1214",
+          enabled: true,
+          endpoints: ["responses"],
+        },
+      ],
+    })
+    const bareFrame = `data: ${JSON.stringify({
+      error: {
+        message: "provider overloaded",
+        type: "server_error",
+        code: 503,
+      },
+    })}\n\n`
+    const fetchMock = mock(
+      () =>
+        new Response(bareFrame, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        }),
+    )
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    try {
+      using appServer = Bun.serve({
+        port: 0,
+        fetch: server.fetch,
+        websocket: bunWebsocket,
+      })
+      const { ws, queue } = await openSocket(
+        `ws://localhost:${appServer.port}/v1/responses`,
+      )
+      ws.send(
+        JSON.stringify({
+          type: "response.create",
+          response: { model: "bare-error-model", input: "hi" },
+        }),
+      )
+      const message = JSON.parse(await queue.next()) as {
+        type?: string
+        status?: number
+        error?: { message?: string; code?: string | number }
+      }
+      expect(message.type).toBe("error")
+      expect(message.status).toBe(503)
+      expect(message.error?.message).toBe("provider overloaded")
+      expect(message.error?.code).toBe("503")
+      ws.close()
+    } finally {
+      removeProviderConnection("openkodo-bare-error")
+    }
+  },
+)
+
+loopbackTest(
   "WS /v1/responses fills missing item_id on a Responses-compatible stream",
   async () => {
     setTestAccounts([])

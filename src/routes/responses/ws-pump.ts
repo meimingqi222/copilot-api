@@ -4,7 +4,9 @@ import type {
 } from "~/services/protocols/responses/types"
 
 import { ClientAbortError } from "~/lib/request-lifecycle"
+import { HTTPError } from "~/lib/error"
 import { publicUsageData } from "~/lib/public-usage"
+import { detectResponsesStreamError } from "~/services/protocols/shared"
 
 import {
   TERMINAL_RESPONSE_TYPES,
@@ -22,7 +24,6 @@ type ResponsesWsCommitReason =
   | "terminal"
   | "buffer_message_limit"
   | "buffer_byte_limit"
-  | "untyped_frame"
 
 interface ResponsesWsCommitDetails {
   reason: ResponsesWsCommitReason
@@ -102,26 +103,54 @@ export async function pumpWithLeadingBuffer(
       continue
     }
 
-    let parsed: Record<string, unknown> | undefined
+    let value: unknown
     try {
-      parsed = JSON.parse(event.data) as Record<string, unknown>
+      value = JSON.parse(event.data)
     } catch {
-      // Ignore parse errors - malformed JSON will be sent as-is (as content).
+      // A Responses stream frame must be a JSON event. Forwarding raw text
+      // would reach strict clients as an event without a type.
+      throw new HTTPError(
+        "Upstream Responses stream sent a non-JSON event",
+        new Response(null, { status: 502 }),
+        event.data,
+      )
     }
-
-    const type = typeof parsed?.type === "string" ? parsed.type : undefined
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      throw new HTTPError(
+        "Upstream Responses stream sent an event without type",
+        new Response(null, { status: 502 }),
+        event.data,
+      )
+    }
+    const parsed = value as Record<string, unknown>
+    const type =
+      typeof parsed.type === "string" && parsed.type.trim() ?
+        parsed.type
+      : undefined
+    if (type === undefined) {
+      // Empty JSON objects are harmless keepalives; anything else is invalid
+      // for Responses and must not reach the client as an untyped event.
+      if (Object.keys(parsed).length === 0) continue
+      const error = detectResponsesStreamError({ data: event.data })
+      if (error) throw error
+      throw new HTTPError(
+        "Upstream Responses stream sent an event without type",
+        new Response(null, { status: 502 }),
+        event.data,
+      )
+    }
     hooks.onFrame?.(parsed)
-    const meaningfulOutput = parsed ? isResponsesOutputEvent(parsed) : false
-    if (type && TERMINAL_RESPONSE_TYPES.has(type)) {
+    const meaningfulOutput = isResponsesOutputEvent(parsed)
+    if (TERMINAL_RESPONSE_TYPES.has(type)) {
       sawTerminal = true
       terminal = type
-      if (parsed?.response && typeof parsed.response === "object") {
+      if (parsed.response && typeof parsed.response === "object") {
         const terminalResponse = parsed.response as ResponsesResponse
         completedResponse = terminalResponse
         if (hasResponsesOutput(terminalResponse)) markOutputObserved()
       }
     }
-    if (type && !TERMINAL_RESPONSE_TYPES.has(type) && meaningfulOutput)
+    if (!TERMINAL_RESPONSE_TYPES.has(type) && meaningfulOutput)
       markOutputObserved()
 
     // Keep every non-output lifecycle frame buffered until the first
@@ -131,7 +160,6 @@ export async function pumpWithLeadingBuffer(
     // from recovering a subsequent upstream socket drop over HTTP.
     if (
       !state.committed
-      && type !== undefined
       && !TERMINAL_RESPONSE_TYPES.has(type)
       && !meaningfulOutput
     ) {
@@ -151,13 +179,11 @@ export async function pumpWithLeadingBuffer(
     }
 
     // First meaningful output / terminal → include it in the flush and
-    // commit. A malformed or untyped frame is conservatively committed because
-    // it may already be user-visible content.
+    // commit.
     if (!state.committed) {
       buffer.push(event.data)
-      let reason: ResponsesWsCommitReason = "meaningful_output"
-      if (type === undefined) reason = "untyped_frame"
-      else if (TERMINAL_RESPONSE_TYPES.has(type)) reason = "terminal"
+      const reason: ResponsesWsCommitReason =
+        TERMINAL_RESPONSE_TYPES.has(type) ? "terminal" : "meaningful_output"
       await commit(reason)
       continue
     }

@@ -551,14 +551,19 @@ export function detectResponsesStreamError(
   if (!e.data) return null
   try {
     const parsed = JSON.parse(e.data) as JsonStreamEvent
-    if (parsed.type !== "response.failed" && parsed.type !== "error") {
+    const type = typeof parsed.type === "string" ? parsed.type : ""
+    // Some OpenAI-compatible relays put a bare {"error":{...}} frame on an
+    // SSE stream without the Responses `type` wrapper. Treat it as an error
+    // instead of forwarding an untyped event to a strict Responses client.
+    const bareError = !type && parsed.error != null
+    if (type !== "response.failed" && type !== "error" && !bareError) {
       return null
     }
 
     // Extract the error payload — response.failed uses response.error,
     // error uses top-level error.
     const errorPayload =
-      parsed.type === "response.failed" ?
+      type === "response.failed" ?
         (parsed.response?.error ?? parsed.error)
       : parsed.error
 
@@ -568,7 +573,11 @@ export function detectResponsesStreamError(
     // provider in the same request. The body keeps the refusal's own fields
     // (the wire rewrite in forwardError turns it into a retryable
     // rate-limit answer when it dates its reset).
-    if (errorPayload?.type === "usage_limit_reached") {
+    if (
+      errorPayload
+      && typeof errorPayload === "object"
+      && errorPayload.type === "usage_limit_reached"
+    ) {
       const headers = new Headers()
       if (typeof errorPayload.resets_in_seconds === "number") {
         headers.set("Retry-After", String(errorPayload.resets_in_seconds))
@@ -580,8 +589,17 @@ export function detectResponsesStreamError(
       )
     }
 
+    if (bareError) {
+      const bare = detectOpenAIStreamError(e)
+      if (bare) return bare
+    }
+
+    const message =
+      errorPayload && typeof errorPayload === "object" ? errorPayload.message
+      : typeof errorPayload === "string" ? errorPayload
+      : undefined
     return new HTTPError(
-      errorPayload?.message ?? parsed.type,
+      message ?? (type || "upstream streaming error"),
       new Response(null, { status: 500 }),
       e.data,
     )
