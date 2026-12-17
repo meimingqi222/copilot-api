@@ -11,7 +11,7 @@
  * 签到（每日签到）刻意不在此实现。
  */
 
-import { randomBytes, randomInt } from "node:crypto"
+import { createHash, randomBytes, randomInt } from "node:crypto"
 
 import type { ProviderConnection } from "~/lib/provider-connections/types"
 
@@ -78,6 +78,8 @@ export interface TraeSite {
   /** 模型网关自称的客户端版本（TRAE SOLO）。 */
   clientVersion: string
   clientVersionCode: string
+  /** 模型列表第二次询问所用的 Trae IDE 客户端（只列出给 3.4.x IDE 的模型）。 */
+  ideClient?: { version: string; code: string }
   pluginVersion: string
   brand: string
   functions: ReadonlyArray<string>
@@ -192,6 +194,9 @@ export const TRAE_SITES: Record<TraeSiteId, TraeSite> = {
     ideVersionCode: "20260401",
     clientVersion: "0.1.69",
     clientVersionCode: "20260917",
+    // Trae CN 只向 3.4.x IDE 列出部分模型（magpie 0.2.67）：同一批
+    // batch_get_detail_param 再以 IDE 3.4.30 问一次，只多出的模型用 IDE 身份请求。
+    ideClient: { version: "3.4.30", code: "20261201" },
     pluginVersion: "2.3.24254",
     brand: "ASUS TUF Gaming A15 FA507RM_FA507RM",
     functions: [
@@ -221,7 +226,7 @@ export const TRAE_SITES: Record<TraeSiteId, TraeSite> = {
     ],
     hidesInvisible: false,
     lapsed: [1001, "1001", 401, "401"],
-    quota: [4008, "4008", 1005, "1005"],
+    quota: [4008, "4008", 1005, "1005", 4011, "4011"],
     usage: {
       kind: "credits",
       path: "/trae/api/v2/pay/ide_user_ent_usage",
@@ -387,10 +392,55 @@ const digits = (n: number): string =>
     i === 0 ? randomInt(1, 10) : randomInt(0, 10),
   ).join("")
 
-/** 新设备指纹：CN 16 位、Global 19 位（Trae 设备服务给客户端的形状）。 */
+/**
+ * 新设备指纹（magpie 0.2.71）：CN 15 位数字 + 64 hex machine，Global 19 位
+ * + 32 hex。Trae CN 模型网关会把 16/32（以及更早的 19/32）设备回 4011（显示
+ * 成 429），而 15/64 能通过；Global 保持 19/32 不变。
+ */
 export function newTraeDevice(site: TraeSite): TraeDevice {
+  const cn = site.id === "trae-cn"
   return {
-    deviceId: digits(site.id === "trae-cn" ? 16 : 19),
-    machineId: randomBytes(16).toString("hex"),
+    deviceId: digits(cn ? 15 : 19),
+    machineId: randomBytes(cn ? 32 : 16).toString("hex"),
   }
+}
+
+/** Trae CN 签到/派生设备用的 15 位 id（已 15 位则原样返回）。 */
+function traeCnFifteenDigitDevice(a: {
+  deviceId?: string
+  uid?: string
+}): string {
+  const id = String(a.deviceId ?? "")
+  if (/^\d{15}$/.test(id)) return id
+  if (!id && !a.uid) return id
+  const n = BigInt(
+    "0x"
+      + createHash("sha256")
+        .update(`trae-cn-device\0${id}\0${a.uid ?? ""}`)
+        .digest("hex")
+        .slice(0, 30),
+  )
+  return String(100_000_000_000_000n + (n % 900_000_000_000_000n))
+}
+
+/**
+ * Trae CN 聊天用的派生设备（magpie 0.2.73）：存储设备不是 15 位数字 + 64 hex
+ * 时，从账号自己的设备与 uid 确定性地派生一个，首次 4011 后用它重试一次。
+ * 已符合 15/64 的设备与 Global 站点原样返回。
+ */
+export function traeCnChatDevice<
+  T extends { deviceId: string; machineId: string; uid?: string },
+>(a: T, site: TraeSite): T {
+  if (site.id !== "trae-cn") return a
+  const deviceId = traeCnFifteenDigitDevice(a)
+  if (!/^\d{15}$/.test(deviceId)) return a
+  const mid = String(a.machineId ?? "")
+  const machineId =
+    /^[0-9a-f]{64}$/i.test(mid) ? mid : (
+      createHash("sha256")
+        .update(`trae-cn-machine\0${mid}\0${a.uid ?? ""}`)
+        .digest("hex")
+    )
+  if (deviceId === a.deviceId && machineId === a.machineId) return a
+  return { ...a, deviceId, machineId }
 }

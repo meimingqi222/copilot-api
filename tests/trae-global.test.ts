@@ -4,12 +4,13 @@ import {
   beforeAll,
   describe,
   expect,
+  spyOn,
   test,
 } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 
-import { UpstreamModelUnavailableError } from "~/lib/error"
+import { HTTPError, UpstreamModelUnavailableError } from "~/lib/error"
 import {
   getModelCooldownRemainingMs,
   resetModelCooldownsForTest,
@@ -32,7 +33,10 @@ import {
   traeCnQuotaError,
   traeCnSignInUrl,
 } from "~/services/oauth/trae-cn"
-import { traeCnNativeAdapter } from "~/services/protocols/trae-cn-native"
+import {
+  traeCnNativeAdapter,
+  __resetTraeCnNativeStateForTest,
+} from "~/services/protocols/trae-cn-native"
 import {
   __resetTraeCnFunctionStateForTest,
   traeCnChatBody,
@@ -50,7 +54,11 @@ import {
   __resetTraeSessionSaltForTest,
   traeConversationId,
 } from "~/services/trae-cn/session"
-import { TRAE_SITES, traeSiteForConnection } from "~/services/trae-cn/sites"
+import {
+  TRAE_SITES,
+  traeCnChatDevice,
+  traeSiteForConnection,
+} from "~/services/trae-cn/sites"
 import { TraeCnTextTools } from "~/services/trae-cn/text-tools"
 import { traeToolNamed, traeUnwrapped } from "~/services/trae-cn/tool-normalize"
 import type { ChatCompletionsPayload } from "~/services/protocols/chat/types"
@@ -78,6 +86,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch
   __resetProviderConnectionsForTest()
   __resetTraeCnFunctionStateForTest()
+  __resetTraeCnNativeStateForTest()
   __resetTraeCnReadCacheForTest()
   __resetTraeSessionSaltForTest()
   resetModelCooldownsForTest()
@@ -155,13 +164,13 @@ describe("Trae Global realm", () => {
     expect(getConnectionProvider(connection("trae-global"))).toBe("trae-global")
   })
 
-  test("device ids are 19 digits for Global and 16 for CN", () => {
-    expect(newTraeDeviceFor(TRAE_SITES["trae-global"]).deviceId).toMatch(
-      /^[1-9]\d{18}$/,
-    )
-    expect(newTraeDeviceFor(TRAE_SITES["trae-cn"]).deviceId).toMatch(
-      /^[1-9]\d{15}$/,
-    )
+  test("device ids are 19/32 for Global and 15/64 for CN", () => {
+    const global = newTraeDeviceFor(TRAE_SITES["trae-global"])
+    expect(global.deviceId).toMatch(/^[1-9]\d{18}$/)
+    expect(global.machineId).toMatch(/^[0-9a-f]{32}$/)
+    const cn = newTraeDeviceFor(TRAE_SITES["trae-cn"])
+    expect(cn.deviceId).toMatch(/^[1-9]\d{14}$/)
+    expect(cn.machineId).toMatch(/^[0-9a-f]{64}$/)
   })
 
   test("auth URL opens trae.ai and offers enterprise SaaS sign-in", () => {
@@ -1103,5 +1112,292 @@ describe("Trae parity with Magpie 0.2.48–0.2.64", () => {
     expect(await finishOf(u(70, 52), 16)).toBe("length")
     expect(await finishOf(u(16, 10), 16)).toBe("length")
     expect(await finishOf(u(16, 10), 0)).toBe("stop")
+  })
+})
+
+describe("Trae CN derived chat device and 4011 handling", () => {
+  const ask = (conn: ProviderConnection, model = "glm-5.2"): Promise<unknown> =>
+    traeCnNativeAdapter.createChatCompletions!({
+      target: { upstreamModelId: model } as never,
+      connection: conn,
+      credential: conn.credentials.at(0)!,
+      payload: {
+        model,
+        stream: false,
+        messages: [{ role: "user", content: "hi" }],
+      },
+    })
+
+  test("derives a stable 15/64 device from an old stored device", () => {
+    const site = TRAE_SITES["trae-cn"]
+    const stored = {
+      deviceId: "8551042415982727981",
+      machineId: "802b2341a0d69129128a445f1cd32069",
+      uid: "4413905343363648",
+    }
+    const derived = traeCnChatDevice(stored, site)
+    expect(traeCnChatDevice(stored, site)).toEqual(derived)
+    expect(derived.deviceId).toMatch(/^[1-9]\d{14}$/)
+    expect(derived.machineId).toMatch(/^[0-9a-f]{64}$/)
+    expect(derived.deviceId).not.toBe(stored.deviceId)
+    expect(traeCnChatDevice(derived, site)).toBe(derived)
+    const global = {
+      ...stored,
+      deviceId: "1234567890123456789",
+      machineId: "a".repeat(32),
+    }
+    expect(traeCnChatDevice(global, TRAE_SITES["trae-global"])).toBe(global)
+  })
+
+  test("retries 4011 once with the derived device and reuses it afterwards", async () => {
+    const conn = connection("trae-cn")
+    const seen: Array<{ device: string | null; machine: string | null }> = []
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const headers = new Headers(init?.headers)
+      const device = headers.get("x-device-id")
+      const machine = headers.get("x-machine-id")
+      seen.push({ device, machine })
+      if (device === "1234567890123456") {
+        return jsonResponse(
+          {
+            code: 4011,
+            message:
+              "We're sorry, your requests have exceeded the rate limit. Please wait and try again later.",
+          },
+          429,
+        )
+      }
+      return sseResponse(['{"response":"ok"}', "[DONE]"])
+    }) as unknown as typeof fetch
+
+    await ask(conn)
+    const derived = traeCnChatDevice(traeCnAccount(conn), TRAE_SITES["trae-cn"])
+    expect(seen).toHaveLength(2)
+    expect(seen[0]?.device).toBe("1234567890123456")
+    expect(seen[1]?.device).toBe(derived.deviceId)
+    expect(seen[1]?.machine).toBe(derived.machineId)
+    expect(seen[1]?.device).toMatch(/^[1-9]\d{14}$/)
+    expect(seen[1]?.machine).toMatch(/^[0-9a-f]{64}$/)
+
+    await ask(conn)
+    expect(seen).toHaveLength(3)
+    expect(seen[2]?.device).toBe(derived.deviceId)
+  })
+
+  test("a 1001 on the derived device surfaces the stored 4011 and stops retrying it", async () => {
+    const conn = connection("trae-cn")
+    const devices: Array<string | null> = []
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const device = new Headers(init?.headers).get("x-device-id")
+      devices.push(device)
+      if (device === "1234567890123456") {
+        return jsonResponse({ code: 4011, message: "rate limited" }, 429)
+      }
+      return jsonResponse({ code: 1001, message: "not signed in" }, 401)
+    }) as unknown as typeof fetch
+
+    const first = await ask(conn).catch((error: unknown) => error)
+    expect((first as { response: Response }).response.status).toBe(429)
+    expect((first as Error).message).toMatch(/\(code 4011\)/)
+    expect(devices).toHaveLength(2)
+
+    const second = await ask(conn).catch((error: unknown) => error)
+    expect((second as { response: Response }).response.status).toBe(429)
+    expect(devices).toHaveLength(3)
+    expect(devices[2]).toBe("1234567890123456")
+  })
+
+  test("an IDE-only model is requested as the Trae IDE client", async () => {
+    const conn = connection("trae-cn")
+    conn.models = [
+      {
+        publicId: "Kuka-T",
+        upstreamId: "Kuka-T",
+        enabled: true,
+        endpoints: ["chat"],
+        metadata: {
+          traeFunction: "solo_agent",
+          devModelName: "Kuka-T__dev",
+          askAs: { version: "3.4.30", code: "20261201" },
+        },
+      },
+    ]
+    const seen: { version?: string | null; code?: string | null } = {}
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const headers = new Headers(init?.headers)
+      seen.version = headers.get("x-ide-version")
+      seen.code = headers.get("x-ide-version-code")
+      return sseResponse(['{"response":"ok"}', "[DONE]"])
+    }) as unknown as typeof fetch
+    await ask(conn, "Kuka-T")
+    expect(seen.version).toBe("3.4.30")
+    expect(seen.code).toBe("20261201")
+  })
+
+  test("a 4011 run of 30 minutes says it is not a short rate limit", async () => {
+    const t0 = Date.now()
+    const conn = connection("trae-cn", {
+      deviceId: "123456789012345",
+      machineId: "a".repeat(64),
+      expiresAt: t0 + 10 * 3600_000,
+    })
+    globalThis.fetch = (async () =>
+      jsonResponse(
+        {
+          code: 4011,
+          message:
+            "We're sorry, your requests have exceeded the rate limit. Please wait and try again later.",
+        },
+        429,
+      )) as unknown as typeof fetch
+    const spy = spyOn(Date, "now")
+    try {
+      spy.mockReturnValue(t0)
+      const first = await ask(conn).catch((error: unknown) => error)
+      const firstResponse = (first as { response: Response }).response
+      expect(firstResponse.status).toBe(429)
+      expect(firstResponse.headers.get("Retry-After")).toBeNull()
+      expect((first as Error).message).toMatch(/\(code 4011\)/)
+
+      spy.mockReturnValue(t0 + 31 * 60_000)
+      const second = await ask(conn).catch((error: unknown) => error)
+      const secondResponse = (second as { response: Response }).response
+      expect(secondResponse.status).toBe(429)
+      expect(secondResponse.headers.get("Retry-After")).toBe("1800")
+      expect((second as Error).message).toMatch(/isn't a short rate limit/)
+      expect((second as Error).message).toMatch(
+        /every request from this account for 31 minutes/,
+      )
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})
+
+describe("Trae CN request retries and stream silence deadlines", () => {
+  async function withEnv(
+    values: Record<string, string>,
+    run: () => Promise<void>,
+  ): Promise<void> {
+    const previous = new Map<string, string | undefined>()
+    for (const [key, value] of Object.entries(values)) {
+      previous.set(key, process.env[key])
+      process.env[key] = value
+    }
+    try {
+      await run()
+    } finally {
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  }
+
+  const chat = (
+    conn: ProviderConnection,
+    stream: boolean,
+  ): Promise<{ response: unknown }> =>
+    traeCnNativeAdapter.createChatCompletions!({
+      target: { upstreamModelId: "glm-5.2" } as never,
+      connection: conn,
+      credential: conn.credentials.at(0)!,
+      payload: {
+        model: "glm-5.2",
+        stream,
+        messages: [{ role: "user", content: "hi" }],
+      },
+    })
+
+  test("retries a gateway 502 and succeeds", async () => {
+    await withEnv({ TRAE_ASK_TRIES: "2" }, async () => {
+      const conn = connection("trae-cn")
+      let calls = 0
+      globalThis.fetch = (async () => {
+        calls++
+        if (calls === 1) return jsonResponse({ error: "bad gateway" }, 502)
+        return sseResponse(['{"response":"ok"}', "[DONE]"])
+      }) as unknown as typeof fetch
+
+      const result = await chat(conn, false)
+      expect(calls).toBe(2)
+      const body = result.response as {
+        choices: Array<{ message?: { content?: string } }>
+      }
+      expect(body.choices[0]?.message?.content).toBe("ok")
+    })
+  })
+
+  test("retries a silent first event and succeeds", async () => {
+    await withEnv(
+      { TRAE_ASK_TRIES: "2", TRAE_STREAM_HEAD_MS: "30" },
+      async () => {
+        const conn = connection("trae-cn")
+        let calls = 0
+        globalThis.fetch = (async () => {
+          calls++
+          if (calls === 1) {
+            return new Response(new ReadableStream({ start() {} }), {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" },
+            })
+          }
+          return sseResponse(['{"response":"ok"}', "[DONE]"])
+        }) as unknown as typeof fetch
+
+        const result = await chat(conn, false)
+        expect(calls).toBe(2)
+        const body = result.response as {
+          choices: Array<{ message?: { content?: string } }>
+        }
+        expect(body.choices[0]?.message?.content).toBe("ok")
+      },
+    )
+  })
+
+  test("stops an idle stream with 504 without replaying it", async () => {
+    await withEnv(
+      {
+        TRAE_ASK_TRIES: "3",
+        TRAE_STREAM_HEAD_MS: "1000",
+        TRAE_STREAM_IDLE_MS: "30",
+      },
+      async () => {
+        const conn = connection("trae-cn")
+        let calls = 0
+        globalThis.fetch = (async () => {
+          calls++
+          const encoder = new TextEncoder()
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encoder.encode('data: {"response":"hi"}\n\n'))
+            },
+          })
+          return new Response(stream, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          })
+        }) as unknown as typeof fetch
+
+        const result = await chat(conn, true)
+        const events: Array<string> = []
+        let error: unknown
+        try {
+          for await (const event of result.response as AsyncIterable<{
+            data: string
+          }>)
+            events.push(event.data)
+        } catch (caught) {
+          error = caught
+        }
+        expect(calls).toBe(1)
+        expect(error).toBeInstanceOf(HTTPError)
+        expect((error as HTTPError).response.status).toBe(504)
+        expect((error as Error).message).toMatch(/the answer stopped/)
+        expect(events.some((event) => event.includes('"content":"hi"'))).toBe(
+          true,
+        )
+      },
+    )
   })
 })

@@ -24,6 +24,7 @@ import { iterateLines } from "~/lib/stream-lines"
 import { getTokenCount } from "~/lib/tokenizer"
 import { TraeCnTextTools } from "~/services/trae-cn/text-tools"
 import { normalizeTraeToolSchema } from "~/services/trae-cn/tool-schema"
+import { traeTimedStream } from "~/services/trae-cn/transport"
 
 import { TraeCnNativeTools } from "~/services/trae-cn/native-tools"
 import { traeToolNamed, traeUnwrapped } from "~/services/trae-cn/tool-normalize"
@@ -54,8 +55,11 @@ const CN = TRAE_SITES["trae-cn"]
 export function traeCnIdeHeaders(
   a: TraeCnAccount,
   extra: Record<string, string> = {},
+  client?: { version: string; code: string } | null,
 ): Record<string, string> {
   const site = a.site
+  const version = client?.version ?? site.clientVersion
+  const code = client?.code ?? site.clientVersionCode
   return {
     "Content-Type": "application/json",
     Authorization: `Cloud-IDE-JWT ${a.token}`,
@@ -66,10 +70,10 @@ export function traeCnIdeHeaders(
     "x-device-id": a.deviceId,
     "x-machine-id": a.machineId,
     "x-request-id": randomUUID(),
-    "x-app-version": site.clientVersion,
-    "x-app-version-code": site.clientVersionCode,
-    "x-ide-version": site.clientVersion,
-    "x-ide-version-code": site.clientVersionCode,
+    "x-app-version": version,
+    "x-app-version-code": code,
+    "x-ide-version": version,
+    "x-ide-version-code": code,
     "x-ide-version-type": "stable",
     "x-device-cpu": "AMD",
     "x-device-brand": site.brand,
@@ -103,6 +107,8 @@ const FUNCTION_STATE_MAX = 2048
 interface TraeCnModelCapabilities {
   multimodal?: boolean
   reasoningLevels?: Array<string>
+  /** 仅 Trae CN：只在 3.4.x IDE 列表里的模型，请求时用 IDE 客户端身份。 */
+  askAs?: { version: string; code: string }
 }
 
 /**
@@ -125,6 +131,17 @@ export function traeCnModelCapabilities(
     : undefined
   const multimodal = live?.multimodal ?? metadata.multimodal
   const levels = live?.reasoningLevels ?? metadata.reasoningLevels
+  const rawAskAs = (live?.askAs ?? metadata.askAs) as
+    | Record<string, unknown>
+    | undefined
+  const askAs =
+    (
+      rawAskAs
+      && typeof rawAskAs.version === "string"
+      && typeof rawAskAs.code === "string"
+    ) ?
+      { version: rawAskAs.version, code: rawAskAs.code }
+    : undefined
   return {
     ...(typeof multimodal === "boolean" ? { multimodal } : {}),
     ...(Array.isArray(levels) ?
@@ -134,6 +151,7 @@ export function traeCnModelCapabilities(
         ),
       }
     : {}),
+    ...(askAs ? { askAs } : {}),
   }
 }
 
@@ -610,7 +628,7 @@ export async function* traeCnSse(
     }
     event = ""
   }
-  for await (const line of iterateLines(stream)) {
+  for await (const line of iterateLines(traeTimedStream(stream))) {
     if (!line) {
       yield* flush()
       continue
@@ -654,7 +672,7 @@ export interface TraeChatCall {
   arguments: string
 }
 
-type TraeChatPart =
+export type TraeChatPart =
   | { text: string }
   | { reasoning: string }
   | { call: TraeChatCall }
@@ -1382,6 +1400,7 @@ export interface TraeCnPostResult {
 type TraeCnPost = (
   url: string,
   body: Record<string, unknown>,
+  client?: { version: string; code: string } | null,
 ) => Promise<TraeCnPostResult>
 
 function checkModelResponse(r: TraeCnPostResult, site: TraeSite): void {
@@ -1408,17 +1427,22 @@ async function batchLists(
   post: TraeCnPost,
   apiHost: string,
   site: TraeSite,
+  client?: { version: string; code: string } | null,
 ): Promise<Record<string, Array<TraeCnModelEntry>> | null> {
-  const r = await post(`${apiHost}/api/ide/v1/batch_get_detail_param`, {
-    functions: [...site.functions],
-    agent_type: "",
-    current_config_info: { config_name: "", is_custom_model: false },
-    mode_type: 0,
-    access_type: 0,
-    ab_force_vids: "",
-    ab_autotest_advanced_mode: 0,
-    show_custom_model: true,
-  })
+  const r = await post(
+    `${apiHost}/api/ide/v1/batch_get_detail_param`,
+    {
+      functions: [...site.functions],
+      agent_type: "",
+      current_config_info: { config_name: "", is_custom_model: false },
+      mode_type: 0,
+      access_type: 0,
+      ab_force_vids: "",
+      ab_autotest_advanced_mode: 0,
+      show_custom_model: true,
+    },
+    client,
+  )
   checkModelResponse(r, site)
   const groups = (r.v.function_configs
     ?? (r.v.data as Record<string, unknown> | undefined)?.function_configs) as
@@ -1497,6 +1521,12 @@ export async function traeCnListModels(
   /** 账号套餐（traeIdentityOf）；null 表示未知，不筛。 */
   identity: number | null = null,
 ): Promise<Array<TraeCnListedModel>> {
+  // 个人 Trae CN 账号：site 带 IDE 客户端时也以它再问一次列表（magpie 0.2.67）。
+  const ideClient = site.ideClient ?? null
+  const idePromise =
+    ideClient ?
+      batchLists(post, apiHost, site, ideClient).catch(() => null)
+    : Promise.resolve(null)
   let lists = await batchLists(post, apiHost, site).catch((error: unknown) => {
     if (traeCnLapsed((error as { traeCode?: unknown })?.traeCode, "", site))
       throw error
@@ -1521,6 +1551,22 @@ export async function traeCnListModels(
     // 哪个列表都没有模型：是读失败而不是账号没模型，别让调用方清空列表。
     if (!Object.values(lists).some((l) => l.length)) {
       throw new Error(`${site.realm} models: no list had a model`)
+    }
+  }
+  // 只有 IDE 列表才有的模型：加到列出它们的 function 下，并标记用 IDE 身份请求。
+  const ideOnly = new Set<string>()
+  const ideLists = await idePromise
+  if (ideLists) {
+    const own = new Set(
+      Object.values(lists).flatMap((l) => l.map((m) => String(m.config_name))),
+    )
+    for (const fn of site.functions) {
+      const extra = (ideLists[fn] ?? []).filter(
+        (m) => !own.has(String(m.config_name)),
+      )
+      if (!extra.length) continue
+      lists[fn] = [...(lists[fn] ?? []), ...extra]
+      for (const m of extra) ideOnly.add(String(m.config_name))
     }
   }
   // 一个 function 可能给模型别的模型的名字（chat_v3 曾把 deepseek-v4.1-flash
@@ -1600,6 +1646,7 @@ export async function traeCnListModels(
       name?: string
       most?: number
       max?: { base: string; window: number }
+      askAs?: { version: string; code: string }
     },
   ): TraeCnListedModel => {
     const levels = traeLevels(m)
@@ -1631,6 +1678,7 @@ export async function traeCnListModels(
       ...(serving.name ? { devName: serving.name } : {}),
       ...(serving.most ? { most: serving.most } : {}),
       ...(serving.max ? { max: serving.max } : {}),
+      ...(serving.askAs ? { askAs: serving.askAs } : {}),
       ...(m.display_contact_config ?
         { rateConfig: m.display_contact_config }
       : {}),
@@ -1642,9 +1690,11 @@ export async function traeCnListModels(
   for (const [id, { m, fn }] of picked) {
     const key = JSON.stringify([connectionId, id])
     cappedSet(listedByModel, key, fn)
+    const askAs = ideOnly.has(id) && ideClient ? ideClient : undefined
     const entryCaps: TraeCnModelCapabilities = {
       ...(seesOf(m) !== null ? { multimodal: seesOf(m)! } : {}),
       reasoningLevels: traeLevels(m),
+      ...(askAs ? { askAs } : {}),
     }
     cappedSet(liveEntryByModel, key, entryCaps)
     const dev = devModel(m)
@@ -1672,7 +1722,11 @@ export async function traeCnListModels(
         - (nameOf(b.m) === agreed.get(id) ? 0 : 1),
     )
     const max = maxModel(...entries.map((e) => e.m))
-    const own = listedOf(id, m, fn, { name: dev?.model_name, most })
+    const own = listedOf(id, m, fn, {
+      name: dev?.model_name,
+      most,
+      ...(askAs ? { askAs } : {}),
+    })
     // 实测过的模型：基础条目（仍走 __dev）就能服务超出 dev 的提示，按 Max
     // 窗口公布，长请求也不必换成 Max 变体。
     if (max && TRAE_WIDENED[site.id]?.has(id.toLowerCase())) {
@@ -1693,7 +1747,7 @@ export async function traeCnListModels(
         most: max.most,
         max: { base: id, window: max.window },
       })
-      const base = listedOf(id, m, fn, {})
+      const base = listedOf(id, m, fn, askAs ? { askAs } : {})
       out.push({
         ...base,
         id: id + MAX_SUFFIX,

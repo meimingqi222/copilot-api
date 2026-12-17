@@ -76,6 +76,19 @@ describe("parseProviderCallbackInput", () => {
     expect(parseProviderCallbackInput(url, traeCnCallback)).toBe(`\u0000${jwt}`)
   })
 
+  test("Trae CN callback keeps refreshExpireAt in the extra segment", () => {
+    const jwt = JSON.stringify({ Token: "tok-1" })
+    const info = JSON.stringify({ UserID: "u-1" })
+    const url =
+      "http://127.0.0.1:57557/authorize"
+      + `?userJwt=${encodeURIComponent(jwt)}`
+      + `&userInfo=${encodeURIComponent(info)}`
+      + "&refreshExpireAt=1900000100"
+    const code = parseProviderCallbackInput(url, traeCnCallback)!
+    const [, , extra] = code.split("\u0000")
+    expect(JSON.parse(extra!)).toEqual({ refreshExpireAt: "1900000100" })
+  })
+
   test("accepts a bare query string and rejects non-matching input", () => {
     expect(
       parseProviderCallbackInput("userJwt=tok&userInfo=info", traeCnCallback),

@@ -1,0 +1,121 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/trae-global.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+SyntaxError: Export named '__resetTraeCnNativeStateForTest' not found in module 'src/services/protocols/trae-cn-native.ts'.
+-------------------------------
+
+
+tests/oauth-trae.test.ts:
+(pass) Trae canonical allowance > credits expire rather than reset; missing usage is unknown and -1 is explicit unlimited [0.76ms]
+(pass) Trae canonical allowance > partial credit packs retain their known total for display without inventing routing capacity [0.06ms]
+(pass) trae-cn registration > module, strategy and callback config exist [0.07ms]
+(pass) trae-cn sign-in > auth URL carries the IDE parameters and loopback callback [0.18ms]
+201 |     expect(q.get("login_trace_id")).toBe("trace-1")
+202 |   })
+203 | 
+204 |   test("device ids have the IDE shapes", () => {
+205 |     const device = newTraeCnDevice()
+206 |     expect(device.deviceId).toMatch(/^[1-9]\d{14}$/)
+                                  ^
+error: expect(received).toMatch(expected)
+
+Expected substring or pattern: /^[1-9]\d{14}$/
+Received: "5786572750695271"
+
+      at <anonymous> (tests/oauth-trae.test.ts:206:29)
+(fail) trae-cn sign-in > device ids have the IDE shapes [0.12ms]
+(pass) trae-cn sign-in > callback code parses userJwt + userInfo [0.46ms]
+(pass) trae-cn sign-in > applyTraeCnOAuthBundle stores tokens and device material [0.12ms]
+(pass) trae-cn token exchange > bound renewal signs the exact request for SOLO then IDE and retains the original refresh identity [0.32ms]
+[warn] [trae] Device-bound renewal unavailable; trying legacy exchange (trae-cn)
+(pass) trae-cn token exchange > old accounts retain their device IDs and persist a reusable key even after legacy fallback [0.85ms]
+[warn] [trae] Device binding unavailable; keeping callback credentials (trae-cn)
+(pass) trae-cn token exchange > binding failure keeps callback credentials, while cancellation never falls back [0.18ms]
+(pass) trae-cn token exchange > ExchangeToken rotates the pair [0.04ms]
+(pass) trae-cn chat translation > messages merge same-role runs and keep tool calls as tagged blocks [0.11ms]
+(pass) trae-cn chat translation > declared tools use native definitions without a competing text prompt [0.07ms]
+(pass) trae-cn SSE parts > text, reasoning, native tool calls and usage map to parts [1.05ms]
+(pass) trae-cn SSE parts > an error event is reported, not streamed as text [0.05ms]
+(pass) trae-cn text tool blocks > whole <tool_call> blocks become calls; split blocks stay back [0.11ms]
+(pass) trae-cn text tool blocks > arguments are normalized to a JSON object string [0.12ms]
+(pass) trae-cn model discovery > publishes per-account vision, native levels and public efforts [0.89ms]
+(pass) trae-cn adapter > posts the chat body with Cloud-IDE-JWT and streams OpenAI chunks [1.25ms]
+(pass) trae-cn adapter > sends the discovered model's reasoning level and hides images it cannot see [0.12ms]
+(pass) trae-cn adapter > a wrong-function error retries the next function [0.13ms]
+(pass) trae-cn adapter > a 401 becomes a sign-in-expired error [0.05ms]
+
+tests/trae-cn-models.test.ts:
+(pass) Trae discovers solo_coder and uses account-specific vision and reasoning levels [0.14ms]
+164 |     "https://models.example",
+165 |     "ide-account",
+166 |     site,
+167 |     null,
+168 |   )
+169 |   expect(clients).toContainEqual({ version: "3.4.30", code: "20261201" })
+                        ^
+error: expect(received).toContainEqual(expected)
+
+Expected to contain: {
+  version: "3.4.30",
+  code: "20261201",
+}
+Received: [ undefined ]
+
+      at <anonymous> (tests/trae-cn-models.test.ts:169:19)
+(fail) Trae CN asks the IDE 3.4.30 list too and marks IDE-only models [0.10ms]
+(pass) majority model names win over an isolated solo_agent label [0.07ms]
+(pass) different upstream IDs remain separate even when their display names match [0.08ms]
+(pass) a usable dev configuration still wins over TRAE agent entries without dev [0.05ms]
+(pass) model discovery on another account cannot overwrite this account's wire configuration [0.10ms]
+(pass) a measured model's base entry advertises its Max window on Trae CN only [0.14ms]
+(pass) Builder lists are asked last, so a model only they offer is listed on its own function [0.07ms]
+(pass) an all-empty batch falls back to per-function reads, and no list with a model is a failure [0.14ms]
+(pass) an account's plan identity hides models its plan lacks, with their Max [0.24ms]
+
+tests/trae-cn-tool-stream.test.ts:
+(pass) Doubao sends the tool name before its arguments in an unnamed continuation [0.09ms]
+(pass) Trae native argument fragments become one complete call in both client modes [0.24ms]
+110 |     { tool_calls: [{ index: 0, function: { arguments: '{"' } }] },
+111 |   ]
+112 |   const calls: Array<TraeChatCall> = []
+113 |   for await (const part of upstream(events))
+114 |     if ("call" in part) calls.push(part.call)
+115 |   expect(calls).toHaveLength(1)
+                      ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 0
+
+      at <anonymous> (tests/trae-cn-tool-stream.test.ts:115:17)
+(fail) a whole argument snapshot followed by a short prefix piece is not corrupted [0.07ms]
+139 |     },
+140 |   ]
+141 |   const calls: Array<TraeChatCall> = []
+142 |   for await (const part of upstream(events))
+143 |     if ("call" in part) calls.push(part.call)
+144 |   expect(calls).toHaveLength(1)
+                      ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 0
+
+      at <anonymous> (tests/trae-cn-tool-stream.test.ts:144:17)
+(fail) a resent whole argument object with different punctuation replaces the partial [0.06ms]
+(pass) parallel tool fragments retain identity and cumulative snapshots replace partial arguments [0.07ms]
+
+5 tests failed:
+(fail) trae-cn sign-in > device ids have the IDE shapes [0.12ms]
+(fail) Trae CN asks the IDE 3.4.30 list too and marks IDE-only models [0.10ms]
+(fail) a whole argument snapshot followed by a short prefix piece is not corrupted [0.07ms]
+(fail) a resent whole argument object with different punctuation replaces the partial [0.06ms]
+
+ 33 pass
+ 5 fail
+ 1 error
+ 198 expect() calls
+Ran 38 tests across 4 files. [121.00ms]

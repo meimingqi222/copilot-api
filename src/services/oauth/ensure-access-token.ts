@@ -10,9 +10,16 @@ import {
 } from "~/lib/provider-connections"
 
 import { extractJwtExpiryMs } from "./jwt"
-import { refreshOAuthConnectionToken } from "./refresh-scheduler"
+import {
+  isOAuthRefreshRefused,
+  isOAuthTerminalError,
+  refreshOAuthConnectionToken,
+  rememberOAuthRefreshRefused,
+} from "./refresh-scheduler"
 
 const EXPIRY_SKEW_MS = 60_000
+/** refresh token 到期前的默认续期提前量（与 magpie 0.2.68 一致）。 */
+const REFRESH_END_LEAD_MS = 24 * 60 * 60 * 1000
 // Claude mirrors the official Claude Code CLI, which refreshes ~5 minutes
 // before expiry to avoid sending a borderline-expired token (a 401 mid-stream
 // is costly). Other OAuth providers keep the tighter 60s skew.
@@ -99,11 +106,26 @@ export async function ensureOAuthConnectionAccessToken(
 
   const refreshToken = connectionRefreshToken(effectiveCredential)
   const expiresAt = connectionTokenExpiry(effectiveCredential)
-  const needsRefresh =
+  const now = Date.now()
+  const dueAccess =
     !currentToken
     || (refreshToken !== undefined
       && expiresAt !== undefined
-      && expiresAt <= Date.now() + connectionExpirySkewMs(effectiveConnection))
+      && expiresAt <= now + connectionExpirySkewMs(effectiveConnection))
+  const refreshExpiresAt = effectiveCredential.context?.refreshExpiresAt
+  const storedRefreshLead = effectiveCredential.context?.refreshLead
+  const refreshLead =
+    typeof storedRefreshLead === "number" && storedRefreshLead > 0 ?
+      storedRefreshLead
+    : REFRESH_END_LEAD_MS
+  const dueRefreshEnd =
+    refreshToken !== undefined
+    && typeof refreshExpiresAt === "number"
+    && refreshExpiresAt > 0
+    && refreshExpiresAt - now <= refreshLead
+    && effectiveCredential.context?.refreshEndSettled !== true
+    && !isOAuthRefreshRefused(effectiveConnection.id, refreshToken)
+  const needsRefresh = dueAccess || dueRefreshEnd
   if (!options.forceRefresh && !needsRefresh) {
     return currentToken
   }
@@ -118,9 +140,29 @@ export async function ensureOAuthConnectionAccessToken(
     return currentToken
   }
 
-  await refreshOAuthConnectionToken(
-    liveConnection,
-    options.forceRefresh ? "unauthorized" : "pre-request",
-  )
+  // 只因 refresh token 自己快到期而续期时，若 access token 仍有生命，
+  // 续期失败（尤其终态拒绝）不应把仍可用的账号标成 auth_error（magpie 0.2.68）。
+  const keepAccessOnRefusal =
+    !options.forceRefresh
+    && !dueAccess
+    && dueRefreshEnd
+    && currentToken !== undefined
+    && expiresAt !== undefined
+    && expiresAt > now
+
+  try {
+    await refreshOAuthConnectionToken(
+      liveConnection,
+      options.forceRefresh ? "unauthorized" : "pre-request",
+      { keepAccessOnRefreshRefusal: keepAccessOnRefusal },
+    )
+  } catch (error) {
+    if (keepAccessOnRefusal) {
+      if (isOAuthTerminalError(error))
+        rememberOAuthRefreshRefused(effectiveConnection.id, refreshToken)
+      return currentToken
+    }
+    throw error
+  }
   return readLiveAccessToken(connection.id) ?? currentToken
 }

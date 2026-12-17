@@ -26,6 +26,7 @@ export const traeCnCallbackConfig: OAuthCallbackConfig = {
         "authHost",
         "auth_host",
         "refreshToken",
+        "refreshExpireAt",
         "clientId",
         "userId",
       ].flatMap((key) => {

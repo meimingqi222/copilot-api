@@ -39,6 +39,7 @@ async function traeCnPostJson(
   connection: ProviderConnection,
   url: string,
   body: Record<string, unknown>,
+  client?: { version: string; code: string } | null,
 ): Promise<TraeCnPostResult> {
   const credential = connection.credentials[0]!
   const token = await ensureOAuthConnectionAccessToken(connection, credential)
@@ -48,7 +49,11 @@ async function traeCnPostJson(
     url,
     {
       method: "POST",
-      headers: traeCnIdeHeaders(account, { Accept: "application/json" }),
+      headers: traeCnIdeHeaders(
+        account,
+        { Accept: "application/json" },
+        client,
+      ),
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(20_000),
     },
@@ -126,10 +131,12 @@ function runRead(
     try {
       const plan = await readPlan(connection, site)
       const models = await traeCnListModels(
-        (url, b) => traeCnPostJson(connection, url, b),
+        (url, b, client) => traeCnPostJson(connection, url, b, client),
         account.apiHost,
         connection.id,
-        site,
+        site.ideClient && !isTraeEnterprise(account, site) ?
+          site
+        : { ...site, ideClient: undefined },
         plan,
       )
       if (models.length) lastGood.set(who, models)

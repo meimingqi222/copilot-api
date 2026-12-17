@@ -138,6 +138,41 @@ function model(id: string, name: string, output = 16000) {
   }
 }
 
+test("Trae CN asks the IDE 3.4.30 list too and marks IDE-only models", async () => {
+  const site = TRAE_SITES["trae-cn"]
+  const clients: Array<{ version: string; code: string } | null | undefined> =
+    []
+  const listed = await traeCnListModels(
+    async (_url, _body, client) => {
+      clients.push(client)
+      return {
+        status: 200,
+        text: "",
+        v: {
+          function_configs: [
+            {
+              function: "solo_agent",
+              config_info_list:
+                client ?
+                  [model("Kuka-T", "Kuka-T")]
+                : [model("common-model", "Common")],
+            },
+          ],
+        },
+      }
+    },
+    "https://models.example",
+    "ide-account",
+    site,
+    null,
+  )
+  expect(clients).toContainEqual({ version: "3.4.30", code: "20261201" })
+  expect(listed.find((m) => m.id === "common-model")?.askAs).toBeUndefined()
+  const ideOnly = listed.find((m) => m.id === "Kuka-T")
+  expect(ideOnly?.askAs).toEqual({ version: "3.4.30", code: "20261201" })
+  expect(ideOnly?.fn).toBe("solo_agent")
+})
+
 test("majority model names win over an isolated solo_agent label", async () => {
   const id = "deepseek-v4.1-flash"
   const models = await traeCnListModels(

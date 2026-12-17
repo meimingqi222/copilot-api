@@ -1,0 +1,143 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/oauth-trae.test.ts:
+(pass) Trae canonical allowance > credits expire rather than reset; missing usage is unknown and -1 is explicit unlimited [0.75ms]
+(pass) Trae canonical allowance > partial credit packs retain their known total for display without inventing routing capacity [0.06ms]
+(pass) trae-cn registration > module, strategy and callback config exist [0.06ms]
+(pass) trae-cn sign-in > auth URL carries the IDE parameters and loopback callback [0.18ms]
+205 |     expect(q.get("login_trace_id")).toBe("trace-1")
+206 |   })
+207 | 
+208 |   test("device ids have the IDE shapes", () => {
+209 |     const device = newTraeCnDevice()
+210 |     expect(device.deviceId).toMatch(/^[1-9]\d{14}$/)
+                                  ^
+error: expect(received).toMatch(expected)
+
+Expected substring or pattern: /^[1-9]\d{14}$/
+Received: "5732096724236003"
+
+      at <anonymous> (tests/oauth-trae.test.ts:210:29)
+(fail) trae-cn sign-in > device ids have the IDE shapes [0.73ms]
+237 |     expect(signIn.refresh).toBe("ref-1")
+238 |     expect(signIn.uid).toBe("u-1")
+239 |     expect(signIn.name).toBe("Dev")
+240 |     expect(signIn.device).toEqual(device)
+241 |     expect(signIn.expires).toBe(1_900_000_000_000)
+242 |     expect(signIn.refreshExpiresAt).toBe(1_900_000_100_000)
+                                          ^
+error: expect(received).toBe(expected)
+
+Expected: 1900000100000
+Received: undefined
+
+      at <anonymous> (tests/oauth-trae.test.ts:242:37)
+(fail) trae-cn sign-in > callback code parses userJwt + userInfo [0.80ms]
+261 |     })
+262 |     const cred = conn.credentials[0]!
+263 |     expect(cred.value).toBe("tok-1")
+264 |     expect(cred.context?.refreshToken).toBe("ref-1")
+265 |     expect(cred.context?.expiresAt).toBe(1_900_000_000_000)
+266 |     expect(cred.context?.refreshExpiresAt).toBe(1_900_000_100_000)
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: 1900000100000
+Received: undefined
+
+      at <anonymous> (tests/oauth-trae.test.ts:266:44)
+(fail) trae-cn sign-in > applyTraeCnOAuthBundle stores tokens and device material [0.14ms]
+(pass) trae-cn token exchange > bound renewal signs the exact request for SOLO then IDE and retains the original refresh identity [0.33ms]
+[warn] [trae] Device-bound renewal unavailable; trying legacy exchange (trae-cn)
+(pass) trae-cn token exchange > old accounts retain their device IDs and persist a reusable key even after legacy fallback [0.88ms]
+[warn] [trae] Device binding unavailable; keeping callback credentials (trae-cn)
+(pass) trae-cn token exchange > binding failure keeps callback credentials, while cancellation never falls back [0.18ms]
+(pass) trae-cn token exchange > ExchangeToken rotates the pair [0.05ms]
+538 | 
+539 |     const token = await ensureOAuthConnectionAccessToken(
+540 |       conn,
+541 |       conn.credentials[0]!,
+542 |     )
+543 |     expect(token).toBe("new-access")
+                        ^
+error: expect(received).toBe(expected)
+
+Expected: "new-access"
+Received: "old-access"
+
+      at <anonymous> (tests/oauth-trae.test.ts:543:19)
+(fail) trae-cn refresh token window > renews before the refresh token end while the access token still lives [0.34ms]
+571 | 
+572 |     const first = await ensureOAuthConnectionAccessToken(
+573 |       conn,
+574 |       conn.credentials[0]!,
+575 |     )
+576 |     expect(first).toBe("bound-access")
+                        ^
+error: expect(received).toBe(expected)
+
+Expected: "bound-access"
+Received: "old-access"
+
+      at <anonymous> (tests/oauth-trae.test.ts:576:19)
+(fail) trae-cn refresh token window > a device-bound renewal that keeps the refresh token settles its end [0.06ms]
+608 |     const first = await ensureOAuthConnectionAccessToken(
+609 |       conn,
+610 |       conn.credentials[0]!,
+611 |     )
+612 |     expect(first).toBe("old-access")
+613 |     expect(calls).toBeGreaterThan(0)
+                        ^
+error: expect(received).toBeGreaterThan(expected)
+
+Expected: > 0
+Received: 0
+
+      at <anonymous> (tests/oauth-trae.test.ts:613:19)
+(fail) trae-cn refresh token window > a refresh refused only for its end keeps the valid access token [0.07ms]
+(pass) trae-cn chat translation > messages merge same-role runs and keep tool calls as tagged blocks [0.11ms]
+(pass) trae-cn chat translation > declared tools use native definitions without a competing text prompt [0.07ms]
+(pass) trae-cn SSE parts > text, reasoning, native tool calls and usage map to parts [1.09ms]
+(pass) trae-cn SSE parts > an error event is reported, not streamed as text [0.05ms]
+(pass) trae-cn text tool blocks > whole <tool_call> blocks become calls; split blocks stay back [0.11ms]
+(pass) trae-cn text tool blocks > arguments are normalized to a JSON object string [0.13ms]
+(pass) trae-cn model discovery > publishes per-account vision, native levels and public efforts [0.89ms]
+(pass) trae-cn adapter > posts the chat body with Cloud-IDE-JWT and streams OpenAI chunks [1.24ms]
+(pass) trae-cn adapter > sends the discovered model's reasoning level and hides images it cannot see [0.12ms]
+(pass) trae-cn adapter > a wrong-function error retries the next function [0.13ms]
+(pass) trae-cn adapter > a 401 becomes a sign-in-expired error [0.05ms]
+
+tests/oauth-callback-input.test.ts:
+(pass) parseOAuthAuthorizationCode > extracts code from callback URL [0.02ms]
+(pass) parseOAuthAuthorizationCode > extracts code from query string [0.03ms]
+(pass) parseOAuthAuthorizationCode > extracts xAI displayed code format [0.01ms]
+(pass) parseOAuthAuthorizationCode > accepts raw authorization code
+(pass) parseOAuthAuthorizationCode > returns undefined for empty input
+(pass) parseProviderCallbackInput > Trae CN callback combines userInfo and userJwt with a NUL separator [0.05ms]
+(pass) parseProviderCallbackInput > a missing state-side param still yields the combined code
+84 |       + `?userJwt=${encodeURIComponent(jwt)}`
+85 |       + `&userInfo=${encodeURIComponent(info)}`
+86 |       + "&refreshExpireAt=1900000100"
+87 |     const code = parseProviderCallbackInput(url, traeCnCallback)!
+88 |     const [, , extra] = code.split("\u0000")
+89 |     expect(JSON.parse(extra!)).toEqual({ refreshExpireAt: "1900000100" })
+                     ^
+SyntaxError: JSON Parse error: Unexpected identifier "undefined"
+      at <anonymous> (tests/oauth-callback-input.test.ts:89:17)
+(fail) parseProviderCallbackInput > Trae CN callback keeps refreshExpireAt in the extra segment [0.04ms]
+(pass) parseProviderCallbackInput > accepts a bare query string and rejects non-matching input [0.01ms]
+(pass) parseProviderCallbackInput > honors custom code param names without combining
+
+7 tests failed:
+(fail) trae-cn sign-in > device ids have the IDE shapes [0.73ms]
+(fail) trae-cn sign-in > callback code parses userJwt + userInfo [0.80ms]
+(fail) trae-cn sign-in > applyTraeCnOAuthBundle stores tokens and device material [0.14ms]
+(fail) trae-cn refresh token window > renews before the refresh token end while the access token still lives [0.34ms]
+(fail) trae-cn refresh token window > a device-bound renewal that keeps the refresh token settles its end [0.06ms]
+(fail) trae-cn refresh token window > a refresh refused only for its end keeps the valid access token [0.07ms]
+(fail) parseProviderCallbackInput > Trae CN callback keeps refreshExpireAt in the extra segment [0.04ms]
+
+ 28 pass
+ 7 fail
+ 161 expect() calls
+Ran 35 tests across 2 files. [100.00ms]

@@ -119,6 +119,8 @@ function traeRefreshAuth(site: TraeSite) {
         device: account,
         token: account.token,
         authHost: account.authHost,
+        previousRefreshExpiresAt: account.refreshExpiresAt,
+        previousRefreshLead: account.refreshLead,
       },
       site,
     )
@@ -166,6 +168,7 @@ async function discoverTraeModels(
       ...(m.max ? { maxBase: m.max.base, maxWindow: m.max.window } : {}),
       ...(m.devName ? { devModelName: m.devName } : {}),
       ...(m.fn ? { traeFunction: m.fn } : {}),
+      ...(m.askAs ? { askAs: m.askAs } : {}),
       ...(m.most ? { outputCap: m.most } : {}),
       ...(m.rate !== undefined ? { rate: m.rate } : {}),
       ...(m.rateWas !== undefined ? { rateWas: m.rateWas } : {}),

@@ -44,6 +44,26 @@ export function timerDelayFor(delayMs: number): number {
 const oauthRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const oauthRetryCounts = new Map<string, number>()
 const oauthRefreshInflight = new Map<string, Promise<void>>()
+// connection id → 因 refresh token 到期续期被拒、但 access token 仍可用的 refresh token。
+const oauthRefreshRefusedTokens = new Map<string, string>()
+
+export function isOAuthRefreshRefused(
+  connectionId: string,
+  refreshToken: string,
+): boolean {
+  return oauthRefreshRefusedTokens.get(connectionId) === refreshToken
+}
+
+export function rememberOAuthRefreshRefused(
+  connectionId: string,
+  refreshToken: string,
+): void {
+  oauthRefreshRefusedTokens.set(connectionId, refreshToken)
+  while (oauthRefreshRefusedTokens.size > 2048)
+    oauthRefreshRefusedTokens.delete(
+      oauthRefreshRefusedTokens.keys().next().value!,
+    )
+}
 
 const TERMINAL_ERROR_PATTERNS = [
   "invalid_grant",
@@ -104,6 +124,7 @@ export function cancelAllOAuthRefreshTimers(): void {
     cancelOAuthRefreshTimer(accountId)
   }
   oauthRetryCounts.clear()
+  oauthRefreshRefusedTokens.clear()
 }
 
 /** 读取 connection 的 OAuth provider(非 OAuth connection 返回 undefined)。 */
@@ -288,6 +309,7 @@ function scheduleOAuthRefreshAttempt(
 export async function refreshOAuthConnectionToken(
   connection: ProviderConnection,
   reason = "scheduled",
+  options: { keepAccessOnRefreshRefusal?: boolean } = {},
 ): Promise<void> {
   const existing = oauthRefreshInflight.get(connection.id)
   if (existing) {
@@ -303,6 +325,7 @@ export async function refreshOAuthConnectionToken(
   const refresh = refreshOAuthConnectionTokenOnce(
     liveConnection,
     reason,
+    options,
   ).finally(() => oauthRefreshInflight.delete(connection.id))
   oauthRefreshInflight.set(connection.id, refresh)
   await refresh
@@ -311,6 +334,7 @@ export async function refreshOAuthConnectionToken(
 async function refreshOAuthConnectionTokenOnce(
   connection: ProviderConnection,
   reason: string,
+  options: { keepAccessOnRefreshRefusal?: boolean },
 ): Promise<void> {
   // Note: intentionally not gated on `connection.enabled` — a disabled account
   // must still be able to refresh its OAuth token so quota/token stays valid.
@@ -343,6 +367,7 @@ async function refreshOAuthConnectionTokenOnce(
     logger.info(
       `OAuth refresh succeeded for "${connection.name}" (${provider}, ${reason})`,
     )
+    oauthRefreshRefusedTokens.delete(connection.id)
     scheduleOAuthRefreshForConnection(connection)
     await persistProviderConnections()
   } catch (error: unknown) {
@@ -350,6 +375,18 @@ async function refreshOAuthConnectionTokenOnce(
     // access token may still be valid, and the scheduler will retry. Only an
     // explicit OAuth terminal response proves that re-authentication is needed.
     if (isOAuthTerminalError(error)) {
+      const accessExpiry = getConnectionTokenExpiryMs(connection)
+      if (
+        options.keepAccessOnRefreshRefusal
+        && accessExpiry !== undefined
+        && accessExpiry > Date.now()
+      ) {
+        rememberOAuthRefreshRefused(connection.id, refreshToken)
+        logger.warn(
+          `OAuth refresh refused for "${connection.name}" (${provider}) while its access token is still valid; keeping it until the access token expires`,
+        )
+        return
+      }
       // 终态：refresh token 已作废，重试永远不会成功。必须停掉退避重试并把
       // auth_error 落到磁盘，WebUI 才会出现"重新认证"（availability 也会因此
       // 把该连接移出路由）。请求期（401 → forceRefresh）与调度期共用这一条。

@@ -93,6 +93,58 @@ test("Trae native argument fragments become one complete call in both client mod
   expect(JSON.parse(deltas[0]!.function.arguments)).toEqual({ path: "a.txt" })
 })
 
+test("a whole argument snapshot followed by a short prefix piece is not corrupted", async () => {
+  const events = [
+    {
+      tool_calls: [
+        {
+          index: 0,
+          id: "patch",
+          function: {
+            name: "apply_patch",
+            arguments: '{"steps": [{"title":"x"}]}',
+          },
+        },
+      ],
+    },
+    { tool_calls: [{ index: 0, function: { arguments: '{"' } }] },
+  ]
+  const calls: Array<TraeChatCall> = []
+  for await (const part of upstream(events))
+    if ("call" in part) calls.push(part.call)
+  expect(calls).toHaveLength(1)
+  expect(JSON.parse(calls[0]!.arguments)).toEqual({
+    steps: [{ title: "x" }],
+  })
+})
+
+test("a resent whole argument object with different punctuation replaces the partial", async () => {
+  const events = [
+    {
+      tool_calls: [
+        {
+          index: 0,
+          id: "patch",
+          function: { name: "apply_patch", arguments: '{"path":"a.txt' },
+        },
+      ],
+    },
+    {
+      tool_calls: [
+        {
+          index: 0,
+          function: { arguments: '{"path": "a.txt"}' },
+        },
+      ],
+    },
+  ]
+  const calls: Array<TraeChatCall> = []
+  for await (const part of upstream(events))
+    if ("call" in part) calls.push(part.call)
+  expect(calls).toHaveLength(1)
+  expect(JSON.parse(calls[0]!.arguments)).toEqual({ path: "a.txt" })
+})
+
 test("parallel tool fragments retain identity and cumulative snapshots replace partial arguments", async () => {
   const events = [
     {

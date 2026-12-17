@@ -69,6 +69,21 @@ export function traeWhenOf(value: unknown): number {
   return n < 1e11 ? n * 1000 : n
 }
 
+/** refresh token 的到期时间：不在未来（缺失、过期、时钟偏差）都算未知 0。 */
+function traeEndOf(value: unknown): number {
+  const t = traeWhenOf(value)
+  return t > Date.now() ? t : 0
+}
+
+const TRAE_REFRESH_END_LEAD_MS = 24 * 60 * 60 * 1000
+
+/** 续期提前量：最多一天，且不超过 refresh token 寿命的一半，避免短命 token 每次请求都续期。 */
+function traeRefreshLeadFromLife(life: number): number {
+  return life > 0 ?
+      Math.min(TRAE_REFRESH_END_LEAD_MS, Math.floor(life / 2))
+    : TRAE_REFRESH_END_LEAD_MS
+}
+
 function traeJwtPayload(token: string): Record<string, unknown> {
   try {
     return asRecordOrEmpty(
@@ -123,7 +138,7 @@ function newTraeCnDeviceKey(): {
   }
 }
 
-/** 新设备（含 P-256 密钥）：CN 16 位、Global 19 位。 */
+/** 新设备（含 P-256 密钥）：CN 15 位/64 hex、Global 19 位/32 hex。 */
 export function newTraeDeviceFor(site: TraeSite): TraeDevice {
   return { ...newTraeDevice(site), ...newTraeCnDeviceKey() }
 }
@@ -176,6 +191,12 @@ interface TraeCnSignIn {
   refresh: string
   /** JWT 到期（毫秒）。 */
   expires: number
+  /** refresh token 自己的到期（毫秒，0 为未知）。 */
+  refreshExpiresAt?: number
+  /** refresh token 到期前的续期提前量（毫秒，0 用默认）。 */
+  refreshLead?: number
+  /** refresh token 的到期已为同一 token 续过一次（设备绑定续期不会移动到期）。 */
+  refreshEndSettled?: boolean
   clientId: string
   uid: string
   name: string
@@ -244,12 +265,18 @@ export async function parseTraeCnCallbackCode(
   const namedHost =
     [extra.host, info.Host, jwt.Host].map((h) => traeNamedHost(h)).find(Boolean)
     ?? ""
+  const namedEnd = traeEndOf(
+    jwt.RefreshExpireAt ?? jwt.refreshExpireAt ?? extra.refreshExpireAt,
+  )
   const signIn: TraeCnSignIn = {
     token: asTrimmedStringOrEmpty(jwt.Token ?? jwt.token),
     refresh: asTrimmedStringOrEmpty(
       jwt.RefreshToken ?? jwt.refreshToken ?? extra.refreshToken,
     ),
     expires: traeWhenOf(jwt.TokenExpireAt ?? jwt.tokenExpireAt),
+    refreshExpiresAt: namedEnd,
+    refreshLead: namedEnd ? traeRefreshLeadFromLife(namedEnd - Date.now()) : 0,
+    refreshEndSettled: false,
     clientId:
       asTrimmedStringOrEmpty(jwt.ClientID ?? jwt.clientId ?? extra.clientId)
       || site.clientId,
@@ -271,12 +298,19 @@ export async function parseTraeCnCallbackCode(
     const x = await exchangeTraeCnToken(
       signIn.refresh,
       signIn.clientId,
-      { ...options, authHost },
+      {
+        ...options,
+        authHost,
+        previousRefreshExpiresAt: signIn.refreshExpiresAt,
+        previousRefreshLead: signIn.refreshLead,
+      },
       site,
     )
     signIn.token = x.token
     signIn.refresh = x.refresh
     signIn.expires = x.expires
+    signIn.refreshExpiresAt = x.refreshExpiresAt
+    signIn.refreshLead = x.refreshLead
     signIn.clientId = x.clientId || signIn.clientId
     signIn.uid ||= x.uid
     signIn.name ||= x.name
@@ -307,13 +341,21 @@ export async function parseTraeCnCallbackCode(
         signIn.refresh,
         signIn.clientId,
         device,
-        { ...options, token: signIn.token, authHost },
+        {
+          ...options,
+          token: signIn.token,
+          authHost,
+          previousRefreshExpiresAt: signIn.refreshExpiresAt,
+          previousRefreshLead: signIn.refreshLead,
+        },
         site,
       )
       Object.assign(signIn, {
         token: bound.token,
         refresh: bound.refresh,
         expires: bound.expires || signIn.expires,
+        refreshExpiresAt: bound.refreshExpiresAt,
+        refreshLead: bound.refreshLead,
         device: bound.device ?? device,
       })
     } catch {
@@ -332,6 +374,8 @@ interface TraeCnTokenExchange {
   token: string
   refresh: string
   expires: number
+  refreshExpiresAt: number
+  refreshLead: number
   clientId: string
   uid: string
   name: string
@@ -349,6 +393,8 @@ export async function exchangeTraeCnToken(
     device?: TraeDevice
     token?: string
     authHost?: string
+    previousRefreshExpiresAt?: number
+    previousRefreshLead?: number
   },
   site: TraeSite = CN,
 ): Promise<TraeCnTokenExchange> {
@@ -395,7 +441,12 @@ async function exchangeTraeCnDeviceToken(
   refresh: string,
   clientId: string | undefined,
   device: TraeDevice,
-  options?: OAuthFetchOptions & { token?: string; authHost?: string },
+  options?: OAuthFetchOptions & {
+    token?: string
+    authHost?: string
+    previousRefreshExpiresAt?: number
+    previousRefreshLead?: number
+  },
   site: TraeSite = CN,
 ): Promise<TraeCnTokenExchange> {
   const dx = site.deviceExchange
@@ -472,8 +523,18 @@ async function exchangeTraeCnDeviceToken(
         clientId,
         site,
       )
+      const sameRefresh = exchanged.refresh === refresh
+      const refreshExpiresAt =
+        exchanged.refreshExpiresAt
+        || (sameRefresh ? options?.previousRefreshExpiresAt || 0 : 0)
+      const refreshLead =
+        exchanged.refreshExpiresAt ? exchanged.refreshLead
+        : sameRefresh ? options?.previousRefreshLead || 0
+        : 0
       return {
         ...exchanged,
+        refreshExpiresAt,
+        refreshLead,
         clientId: clientId || site.clientId,
         device: boundDevice,
       }
@@ -536,12 +597,18 @@ async function readTraeCnTokenExchange(
     const info = asRecordOrEmpty(
       typeof userInfo === "string" ? JSON.parse(userInfo || "{}") : userInfo,
     )
+    const refreshExpiresAt = traeEndOf(r.RefreshExpireAt ?? r.refreshExpireAt)
     return {
       token,
       refresh:
         asTrimmedStringOrEmpty(r.RefreshToken ?? r.refreshToken) || refresh,
       expires:
         traeWhenOf(r.TokenExpireAt ?? r.tokenExpireAt) || traeJwtExp(token),
+      refreshExpiresAt,
+      refreshLead:
+        refreshExpiresAt ?
+          traeRefreshLeadFromLife(refreshExpiresAt - Date.now())
+        : 0,
       clientId:
         asTrimmedStringOrEmpty(r.ClientID ?? r.clientId)
         || clientId
@@ -582,6 +649,12 @@ export interface TraeAccount extends TraeDevice {
   site: TraeSite
   token: string
   refresh: string
+  /** refresh token 自己的到期（毫秒，0 未知）。 */
+  refreshExpiresAt: number
+  /** refresh token 到期前的续期提前量（毫秒，0 默认一天）。 */
+  refreshLead: number
+  /** 同一 refresh token 的到期已经续过一次。 */
+  refreshEndSettled: boolean
   clientId: string
   uid: string
   name: string
@@ -637,6 +710,10 @@ export function traeCnAccount(
     site,
     token: token ?? cred?.value ?? "",
     refresh: getCredentialContextString(connection, "refreshToken") ?? "",
+    refreshExpiresAt:
+      typeof ctx.refreshExpiresAt === "number" ? ctx.refreshExpiresAt : 0,
+    refreshLead: typeof ctx.refreshLead === "number" ? ctx.refreshLead : 0,
+    refreshEndSettled: ctx.refreshEndSettled === true,
     clientId:
       getCredentialContextString(connection, "clientId") || site.clientId,
     uid: getCredentialContextString(connection, "oauthAccountId") ?? "",
@@ -740,7 +817,7 @@ export function traeCnLapsed(
   )
 }
 
-/** 配额/积分耗尽：按站点的 quota 码（Global 加 4011），或消息里的额度字样。 */
+/** 配额/积分耗尽：按站点的 quota 码（两站都含 4011），或消息里的额度字样。 */
 export function traeCnQuotaError(
   code: unknown,
   message: string,
@@ -801,6 +878,21 @@ export function applyTraeCnOAuthBundle(
     },
   )
   setCredentialContextField(connection, "clientId", signIn.clientId)
+  setCredentialContextField(
+    connection,
+    "refreshExpiresAt",
+    signIn.refreshExpiresAt || undefined,
+  )
+  setCredentialContextField(
+    connection,
+    "refreshLead",
+    signIn.refreshLead || undefined,
+  )
+  setCredentialContextField(
+    connection,
+    "refreshEndSettled",
+    signIn.refreshEndSettled === true ? true : undefined,
+  )
   if (signIn.device?.machineId) {
     setCredentialContextField(connection, "machineId", signIn.device.machineId)
   }
@@ -844,10 +936,18 @@ export function applyTraeCnTokenBundle(
   const site = traeSiteForConnection(connection)
   // 刷新可能带回新的 region/account/host；保留已落库的企业 consoleChat 标记。
   const existing = traeCnAccount(connection)
+  const sameToken = exchange.refresh === existing.refresh
+  const movedLater =
+    (exchange.refreshExpiresAt || 0) > (existing.refreshExpiresAt || 0)
+  const refreshEndSettled =
+    sameToken && Boolean(exchange.refreshExpiresAt) && !movedLater
   applyTraeCnOAuthBundle(connection, {
     token: exchange.token,
     refresh: exchange.refresh,
     expires: exchange.expires,
+    refreshExpiresAt: exchange.refreshExpiresAt,
+    refreshLead: exchange.refreshLead,
+    refreshEndSettled,
     clientId: exchange.clientId,
     uid: exchange.uid,
     name: exchange.name,

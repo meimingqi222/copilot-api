@@ -1,0 +1,41 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/trae-global.test.ts:
+172 |       `${site.realm}: ${message || "quota exhausted"}`,
+173 |       new Response(body || null, { status: 429 }),
+174 |       body,
+175 |     )
+176 |   }
+177 |   return new HTTPError(
+               ^
+error: Trae CN: bad gateway
+   response: Response (23 bytes) {
+  ok: false,
+  url: "",
+  status: 502,
+  statusText: "",
+  headers: Headers {},
+  redirected: false,
+  bodyUsed: false,
+  Blob (23 bytes)
+},
+ responseBody: "{\"error\":\"bad gateway\"}",
+ reportedUsage: undefined,
+ serviceTier: undefined,
+
+      at traeCnFailure (src/services/protocols/trae-cn-native.ts:177:10)
+      at fail (src/services/protocols/trae-cn-native.ts:400:14)
+      at createChatCompletions (src/services/protocols/trae-cn-native.ts:486:20)
+      at async <anonymous> (tests/trae-global.test.ts:1322:28)
+      at async withEnv (tests/trae-global.test.ts:1288:13)
+      at async <anonymous> (tests/trae-global.test.ts:1313:11)
+(fail) Trae CN request retries and stream silence deadlines > retries a gateway 502 and succeeds [3.40ms]
+(fail) Trae CN request retries and stream silence deadlines > retries a silent first event and succeeds [1000.02ms]
+  ^ this test timed out after 1000ms.
+(fail) Trae CN request retries and stream silence deadlines > stops an idle stream with 504 without replaying it [1000.01ms]
+  ^ this test timed out after 1000ms.
+
+ 0 pass
+ 37 filtered out
+ 3 fail
+Ran 3 tests across 1 file. [2.12s]

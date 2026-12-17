@@ -11,11 +11,51 @@ interface PendingCall {
   arguments?: unknown
 }
 
+function done(a: unknown): boolean {
+  if (typeof a !== "string" || !a) return false
+  try {
+    JSON.parse(a)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function firstKey(s: string): string | undefined {
+  return /^\s*\{\s*"((?:[^"\\]|\\.)*)"/.exec(s)?.[1]
+}
+
+function sameFirstKey(prev: string, next: string): boolean {
+  const key = firstKey(prev)
+  return key !== undefined && key === firstKey(next)
+}
+
+/** 与 magpie 0.2.69 一致：next 是重发的整段（同首 key 的完整对象），不是片段。 */
+function resent(prev: string, next: string): boolean {
+  if (!next.trimStart().startsWith("{") || !done(next) || done(prev + next))
+    return false
+  return sameFirstKey(prev, next)
+}
+
 function mergeArguments(previous: unknown, next: unknown): unknown {
   if (next === undefined) return previous
   if (typeof next !== "string" || typeof previous !== "string") return next
-  // Cumulative snapshots (including a replay) replace the previous buffer.
-  if (!previous || next.startsWith(previous)) return next
+  if (!next) return previous
+  if (!previous) return next
+  // A piece can be a start of what came before ({" opening an array's first
+  // object after {"steps": [). Only an earlier snapshot of the call is nothing
+  // new: one that opens with its first key whole, comes after the arguments
+  // are whole, or is all of them again and longer than a piece (magpie 0.2.69).
+  if (
+    previous.startsWith(next)
+    && (done(previous)
+      || sameFirstKey(previous, next)
+      || (next === previous && next.length >= 8))
+  )
+    return previous
+  if ((next !== previous && next.startsWith(previous)) || done(previous))
+    return next
+  if (resent(previous, next)) return next
   return previous + next
 }
 
