@@ -170,7 +170,7 @@ afterEach(() => {
   initializeSystemConfig({ save: () => {}, onChange: () => {} })
 })
 
-test("off by default; each native account sends once at its configured local time, including concurrent ticks", async () => {
+test("off by default; each native account warms its window once, including concurrent ticks", async () => {
   await runAccountWarmups()
   expect(requests).toEqual([])
   enable()
@@ -179,30 +179,134 @@ test("off by default; each native account sends once at its configured local tim
   expect(requests).toEqual(["claude/claude-haiku-4-5", "codex/gpt-6-luna"])
   expect(connection("claude").metadata?.accountWarmup).toMatchObject({
     status: "succeeded",
-    slot: "Asia/Shanghai/2026-10-16/07:00",
+    attemptedAt: now,
   })
   // Simulate a reload with the durable attempt metadata, not an in-memory latch.
   for (const id of ["claude", "codex"])
     upsertProviderConnection(structuredClone(connection(id)))
+  resetWarmupReportingForTest()
   await runAccountWarmups()
   expect(requests).toHaveLength(2)
 })
 
-test("before the slot and beyond its catch-up window sends nothing; next day's slot runs", async () => {
-  enable()
-  now -= 60_000
-  await runAccountWarmups()
-  now += 6 * 60_000
+function advance(minutes: number) {
+  now += minutes * 60_000
+  for (const snapshot of Object.values(snapshots)) snapshot.fetchedAt = now
+}
+
+test("a daily start interrupts the five-minute check and catches up before another close start", async () => {
+  enable(["07:02", "11:00"])
   await runAccountWarmups()
   expect(requests).toEqual([])
-  now += 24 * 3600_000 - 5 * 60_000
-  snapshots.claude.fetchedAt = snapshots.codex.fetchedAt = now
+  advance(3)
+  await runAccountWarmups()
+  expect(requests).toHaveLength(2)
+})
+
+test("moving resets and UTC midnight cannot replay a warmup; null can warm again after five hours", async () => {
+  enable()
+  await runAccountWarmups()
+  const primary = (
+    snapshots.codex.details!.rate_limit as {
+      primary_window: { reset_at: number }
+    }
+  ).primary_window
+  for (const minutes of [5, 60]) {
+    advance(minutes)
+    primary.reset_at = now / 1000 + 18000
+    snapshots.claude.details!.five_hour =
+      minutes === 5 ?
+        { utilization: 0, resets_at: new Date(now + 18000_000).toISOString() }
+      : null
+    await runAccountWarmups()
+  }
+  expect(requests).toHaveLength(2)
+  advance(235)
+  await runAccountWarmups()
+  expect(messages).toHaveBeenCalledTimes(2)
+})
+
+test("fresh external use and malformed resets block warming; checks are five minutes apart", async () => {
+  enable()
+  snapshots.claude.details!.five_hour = { utilization: 0, resets_at: "bad" }
+  snapshots.codex.details!.rate_limit = {
+    primary_window: {
+      used_percent: 1,
+      limit_window_seconds: 18000,
+      reset_at: now / 1000 + 18000,
+    },
+  }
+  await runAccountWarmups()
+  advance(0.5)
+  await runAccountWarmups()
+  expect(refresh).toHaveBeenCalledTimes(2)
+  advance(4.5)
+  await runAccountWarmups()
+  expect(refresh).toHaveBeenCalledTimes(4)
+  expect(requests).toEqual([])
+})
+
+test("each Antigravity pool uses its own reset", async () => {
+  const groups = setupAntigravity()
+  groups[0].buckets[0].resetTime = new Date(now + 3600000).toISOString()
+  enable()
+  await runAccountWarmups()
+  expect(requests).toEqual(["ag/claude-haiku-4-5"])
+})
+
+test("disabled before or during a quota check cannot send", async () => {
+  enable()
+  connection("codex").enabled = false
+  refresh.mockImplementation(async (conn) => {
+    conn.enabled = false
+    return snapshots[conn.id]
+  })
+  await runAccountWarmups()
+  expect(refresh).toHaveBeenCalledTimes(1)
+  expect(requests).toEqual([])
+})
+
+test("a running window is left alone; an ended window is warmed once", async () => {
+  enable()
+  // The window is running, with three hours left: a request now would land in
+  // it and start nothing, so it is left alone.
+  const codex = snapshots.codex.details!.rate_limit as {
+    primary_window: { reset_at: number }
+  }
+  codex.primary_window.reset_at = Math.floor(now / 1000) + 3 * 3600
+  await runAccountWarmups()
+  expect(requests).not.toContain("codex/gpt-6-luna")
+  // The window ended and the account has not been used since, so no window is
+  // running: warming it starts the next one, and does so once.
+  advance(180)
+  codex.primary_window.reset_at = Math.floor(now / 1000) - 1
+  await runAccountWarmups()
+  expect(requests).toContain("codex/gpt-6-luna")
+  const warmed = requests.length
+  await runAccountWarmups()
+  expect(requests).toHaveLength(warmed)
+})
+
+test("a window that has ended is warmed again once the next one starts", async () => {
+  enable()
+  // The window ended an hour ago and nothing has used the account since, so
+  // the account has no window running: warming it starts one.
+  const codex = snapshots.codex.details!.rate_limit as {
+    primary_window: { reset_at: number }
+  }
+  codex.primary_window.reset_at = Math.floor(now / 1000) - 3600
+  await runAccountWarmups()
+  expect(requests).toEqual(["claude/claude-haiku-4-5", "codex/gpt-6-luna"])
+  // The warm-up's own request started the next window, so it is not warmed
+  // again for the same window.
   await runAccountWarmups()
   expect(requests).toHaveLength(2)
 })
 
 test("active windows, exhausted weekly quotas, disabled accounts and missing native models are skipped", async () => {
   enable()
+  // A window with time left on it is not warmable yet: the warm-up starts the
+  // next window, so it waits until this one is nearly over.
   snapshots.claude.details!.five_hour = {
     utilization: 0.2,
     resets_at: new Date(now + 3600_000).toISOString(),
@@ -217,7 +321,7 @@ test("active windows, exhausted weekly quotas, disabled accounts and missing nat
     primary_window: {
       used_percent: 10,
       limit_window_seconds: 18000,
-      reset_at: Math.floor(now / 1000) + 1000,
+      reset_at: Math.floor(now / 1000) + 3600,
     },
   }
   await runAccountWarmups()
@@ -226,7 +330,7 @@ test("active windows, exhausted weekly quotas, disabled accounts and missing nat
     primary_window: {
       used_percent: 0,
       limit_window_seconds: 18000,
-      reset_at: Math.floor(now / 1000) - 1,
+      reset_at: Math.floor(now / 1000) + 3600,
     },
   }
   const release = acquireRouteTargetSlot(
@@ -255,6 +359,7 @@ test("failed or stale quota reads cannot trigger inference; upstream failures ar
   refresh.mockImplementation(async (conn) => snapshots[conn.id])
   snapshots.claude.fetchedAt = now
   fail = true
+  advance(5)
   await runAccountWarmups()
   await runAccountWarmups()
   expect(requests).toHaveLength(2)
@@ -264,15 +369,15 @@ test("failed or stale quota reads cannot trigger inference; upstream failures ar
   })
 })
 
-test("catch-up across midnight uses the previous local date and does not replay that slot", async () => {
+test("a window is warmed once, and the same window is not replayed on a later tick", async () => {
   enable(["23:59"])
-  now = Date.parse("2026-10-16T16:01:00Z") // 00:01 Shanghai, previous slot belongs to Oct 16.
+  now = Date.parse("2026-10-16T16:01:00Z") // 00:01 Shanghai, the next day.
   snapshots.claude.fetchedAt = snapshots.codex.fetchedAt = now
   await runAccountWarmups()
   await runAccountWarmups()
   expect(requests).toHaveLength(2)
   expect(connection("codex").metadata?.accountWarmup).toMatchObject({
-    slot: "Asia/Shanghai/2026-10-16/23:59",
+    slot: "window:2026-10-15T23:00:29.000Z",
   })
 })
 
@@ -288,6 +393,7 @@ test("unknown or malformed window resets are not treated as idle windows", async
   expect(requests).toEqual([])
   snapshots.claude.details = {}
   snapshots.codex.details = {}
+  advance(5)
   await runAccountWarmups()
   expect(requests).toEqual([])
 })
@@ -317,14 +423,14 @@ test("auto selection skips expensive, disabled and wrong-endpoint models; Luna w
   await runAccountWarmups()
   expect(requests).toEqual(["claude/claude-haiku-4-5", "codex/gpt-6-luna"])
   expect(messages.mock.calls[0][1]).toMatchObject({
-    messages: [{ role: "user", content: "Reply only OK." }],
+    messages: [{ role: "user", content: "hi" }],
     max_tokens: 1,
   })
   expect(responses.mock.calls[0][1]).toMatchObject({
     input: [
       {
         role: "user",
-        content: [{ type: "input_text", text: "Reply only OK." }],
+        content: [{ type: "input_text", text: "hi" }],
       },
     ],
     tools: [],
@@ -334,6 +440,11 @@ test("auto selection skips expensive, disabled and wrong-endpoint models; Luna w
   snapshots.claude.fetchedAt = snapshots.codex.fetchedAt = now
   connection("claude").models![1].enabled = false
   connection("codex").models!.at(-1)!.endpoints = ["chat"]
+  // A day later the window is a different one, so it is warmed again.
+  const codex = snapshots.codex.details!.rate_limit as {
+    primary_window: { reset_at: number }
+  }
+  codex.primary_window.reset_at = Math.floor(now / 1000) - 1
   await runAccountWarmups()
   expect(requests).toEqual([
     "claude/claude-haiku-4-5",
@@ -381,6 +492,7 @@ test("exact upstream overrides are respected without fallback; discovered effort
       models: { claude: "claude-opus-4-6", codex: "missing-model" },
     },
   })
+  advance(5)
   await runAccountWarmups()
   expect(requests).toEqual(["codex/gpt-6-luna", "claude/claude-opus-4-6"])
 })
@@ -450,6 +562,7 @@ test("Antigravity pools warm independently, do not cross pools and persist per-p
   })
   groups[1].buckets[1].remainingFraction = 0.8
   upsertProviderConnection(structuredClone(connection("ag")))
+  advance(5)
   await runAccountWarmups()
   await runAccountWarmups()
   expect(requests).toEqual(["ag/gemini-3.8-flash", "ag/claude-haiku-4-5"])
@@ -464,14 +577,15 @@ test("Antigravity pools warm independently, do not cross pools and persist per-p
 test("Antigravity busy, unknown and weekly-only windows skip; explicit models cannot cross pools", async () => {
   const groups = setupAntigravity()
   enable()
-  // A busy five hour window skips even while more than 99% is not required:
-  // the gate is usage based now, not "is the window still open".
-  groups[0].buckets[0].remainingFraction = 0.5
+  // A five hour window with time left on it is not warmable yet: the warm-up
+  // starts the next window, so it waits until this one is nearly over.
+  groups[0].buckets[0].resetTime = new Date(now + 3600_000).toISOString()
   groups[1].buckets.shift()
   await runAccountWarmups()
   expect(requests).toEqual([])
   groups[0].buckets[0].remainingFraction = 1
   groups[0].buckets[0].resetTime = ""
+  advance(5)
   await runAccountWarmups()
   expect(requests).toEqual([])
   groups[0].buckets[0].resetTime = new Date(now - 1).toISOString()
@@ -484,6 +598,7 @@ test("Antigravity busy, unknown and weekly-only windows skip; explicit models ca
       models: { antigravityGemini: "claude-opus-4-6" },
     },
   })
+  advance(5)
   await runAccountWarmups()
   expect(requests).toEqual([])
 })
@@ -634,7 +749,7 @@ test("warmup catalog lists enabled native upstream IDs once, recommends low-cost
   expect(requests).toEqual([])
 })
 
-test("a slot that sends nothing still explains itself: one reason per connection, durable and write-once", async () => {
+test("a tick that sends nothing still explains itself: one reason per connection, durable and write-once", async () => {
   enable()
   // The real production shape: the five hour window is full and has not reset,
   // and the weekly allowance is still healthy.
@@ -659,12 +774,6 @@ test("a slot that sends nothing still explains itself: one reason per connection
     const lines = info.mock.calls.map((call) => String(call[0]))
     // Claude was idle and warmed; Codex was busy and said so.
     expect(requests).toEqual(["claude/claude-haiku-4-5"])
-    expect(
-      lines.filter((line) => line.startsWith("Account warmup slot ")),
-    ).toHaveLength(1)
-    expect(lines).toContain(
-      "Account warmup slot Asia/Shanghai/2026-10-16/07:00: evaluating 2 warmable account connection(s)",
-    )
     const skips = lines.filter((line) =>
       line.startsWith("Account warmup skipped for"),
     )
@@ -674,19 +783,18 @@ test("a slot that sends nothing still explains itself: one reason per connection
     // Reasons are durable so a restart does not erase the explanation.
     expect(connection("codex").metadata?.accountWarmup).toMatchObject({
       lastSkip: {
-        slot: "Asia/Shanghai/2026-10-16/07:00",
         pool: "codex",
         reason: expect.stringMatching(/window is at 100% until/),
       },
     })
-    // Repeated ticks inside the catch-up window must not re-report or re-write.
+    // Repeated ticks must not re-report or re-write.
     expect(save.mock.calls.length).toBe(writes)
   } finally {
     info.mockRestore()
   }
 })
 
-test("a skipped connection does not block the others, and the next day's slot reports again", async () => {
+test("a skipped connection does not block the others, and a later window reports again", async () => {
   enable()
   snapshots.codex.premiumInteractionsRemaining = 0
   const info = spyOn(logger, "info")
@@ -699,13 +807,15 @@ test("a skipped connection does not block the others, and the next day's slot re
     now += 86400_000
     snapshots.claude.fetchedAt = snapshots.codex.fetchedAt = now
     await runAccountWarmups()
-    const slots = info.mock.calls
+    const skips = info.mock.calls
       .map((call) => String(call[0]))
-      .filter((line) => line.startsWith("Account warmup slot "))
-    expect(slots).toEqual([
-      "Account warmup slot Asia/Shanghai/2026-10-16/07:00: evaluating 2 warmable account connection(s)",
-      "Account warmup slot Asia/Shanghai/2026-10-17/07:00: evaluating 2 warmable account connection(s)",
-    ])
+      .filter((line) => line.startsWith("Account warmup skipped for"))
+    // The skip is reported again in a later half hour, so the standing
+    // problem stays visible without filling the log.
+    expect(skips).toHaveLength(2)
+    expect(
+      skips.every((line) => /weekly allowance is exhausted/.test(line)),
+    ).toBe(true)
   } finally {
     info.mockRestore()
   }
@@ -736,15 +846,16 @@ test("a resting credential, a disabled account and a missing model each name the
   }
 })
 
-test("a five hour window with more than 99% left warms even while it is still open", async () => {
+test("a window that is nearly over is left alone; only an ended one is warmed", async () => {
   enable()
-  // Open window (reset in the future) but almost untouched: the old gate treated
-  // any open window as busy and never warmed this account.
+  // A window with a minute left is still running: a request now would land in
+  // it, so the warm-up waits for it to end. How much of the window was spent
+  // never mattered, and does not now.
   snapshots.codex.details!.rate_limit = {
     primary_window: {
-      used_percent: 0.5,
+      used_percent: 90,
       limit_window_seconds: 18000,
-      reset_at: Math.floor(now / 1000) + 3600,
+      reset_at: Math.floor(now / 1000) + 60,
     },
     secondary_window: {
       used_percent: 30,
@@ -755,34 +866,30 @@ test("a five hour window with more than 99% left warms even while it is still op
   const info = spyOn(logger, "info")
   try {
     await runAccountWarmups()
-    expect(requests).toEqual(["claude/claude-haiku-4-5", "codex/gpt-6-luna"])
+    expect(requests).not.toContain("codex/gpt-6-luna")
     const lines = info.mock.calls.map((call) => String(call[0]))
     expect(
       lines.filter((line) => line.startsWith("Account warmup skipped for")),
-    ).toEqual([])
-    expect(connection("codex").metadata?.accountWarmup).toMatchObject({
-      status: "succeeded",
-      slot: "Asia/Shanghai/2026-10-16/07:00",
-    })
-    // With 10% used the window is busy again and the warmup stands down.
-    now += 86400_000
-    snapshots.claude.fetchedAt = snapshots.codex.fetchedAt = now
-    const rateLimit = snapshots.codex.details!.rate_limit as {
-      primary_window: { used_percent: number }
-    }
-    rateLimit.primary_window.used_percent = 10
-    await runAccountWarmups()
-    const next = info.mock.calls.map((call) => String(call[0]))
-    expect(
-      next.filter((line) => line.includes("Account warmup skipped for")),
     ).toHaveLength(1)
-    expect(next.find((line) => line.includes("five hour window has"))).toMatch(
-      /five hour window has 90% left \(needs more than 99%\)/,
+    expect(lines.find((line) => line.includes("the window runs"))).toMatch(
+      /the window runs until 2026-10-15T23:01:30/,
     )
     expect(connection("codex").metadata?.accountWarmup).toMatchObject({
       lastSkip: {
-        reason: expect.stringMatching(/five hour window has 90% left/),
+        reason: expect.stringMatching(/the window runs until/),
       },
+    })
+    // Once the window has ended, the warm-up starts the next one.
+    now += 300_000
+    snapshots.claude.fetchedAt = snapshots.codex.fetchedAt = now
+    const rateLimit = snapshots.codex.details!.rate_limit as {
+      primary_window: { reset_at: number }
+    }
+    rateLimit.primary_window.reset_at = Math.floor(now / 1000) - 1
+    await runAccountWarmups()
+    expect(requests).toContain("codex/gpt-6-luna")
+    expect(connection("codex").metadata?.accountWarmup).toMatchObject({
+      status: "succeeded",
     })
   } finally {
     info.mockRestore()
@@ -820,9 +927,6 @@ test("connections whose protocol is never warmed are excluded from the slot line
   try {
     await runAccountWarmups()
     const lines = info.mock.calls.map((call) => String(call[0]))
-    expect(lines).toContain(
-      "Account warmup slot Asia/Shanghai/2026-10-16/07:00: evaluating 2 warmable account connection(s) of 3 account connection(s)",
-    )
     expect(
       lines.filter((line) => line.startsWith("Account warmup skipped for")),
     ).toEqual([])
@@ -913,6 +1017,11 @@ test("auto mode warms the newest model of the cheapest family, and names a missi
   requests = []
   now += 86_400_000
   snapshots.claude.fetchedAt = snapshots.codex.fetchedAt = now
+  // A day later the window is a different one, so it is warmed again.
+  const codex = snapshots.codex.details!.rate_limit as {
+    primary_window: { reset_at: number }
+  }
+  codex.primary_window.reset_at = Math.floor(now / 1000) - 1
   updateSystemConfig({
     ...normal,
     accountWarmup: {
@@ -930,4 +1039,47 @@ test("auto mode warms the newest model of the cheapest family, and names a missi
         "configured warmup model claude-sonnet-4-6 is not an enabled messages model on this account",
     },
   })
+})
+
+test("a window the upstream reports as not started is warmable", async () => {
+  enable()
+  const primary = () =>
+    snapshots.codex.details!.rate_limit as {
+      primary_window: { used_percent: number; reset_at: number }
+    }
+  const setResetIn = (seconds: number) => {
+    primary().primary_window.reset_at = Math.floor(now / 1000) + seconds
+  }
+  // A window with an hour left is running: it is left alone.
+  setResetIn(3600)
+  await runAccountWarmups()
+  expect(requests).not.toContain("codex/gpt-6-luna")
+  // The upstream reports a window that has not started as one resetting a
+  // whole window away, so that reading is the warmable one.
+  advance(5)
+  setResetIn(5 * 3600)
+  await runAccountWarmups()
+  expect(requests).toContain("codex/gpt-6-luna")
+})
+
+test("a window that would run past the next configured time is held back", async () => {
+  // The window has ended, but the next configured time is one hour away: a
+  // window started now would still be running then, so it would take the
+  // allowance away from that time.
+  enable(["09:00"])
+  now = Date.parse("2026-10-15T23:20:00Z") // 07:20 Shanghai
+  snapshots.claude.fetchedAt = snapshots.codex.fetchedAt = now
+  const codex = snapshots.codex.details!.rate_limit as {
+    primary_window: { reset_at: number }
+  }
+  codex.primary_window.reset_at = Math.floor(now / 1000) - 1
+  await runAccountWarmups()
+  expect(requests).not.toContain("codex/gpt-6-luna")
+  // With the next configured time more than five hours away, the window is
+  // warmed: it will have ended before that time.
+  advance(5)
+  enable(["17:00"])
+  codex.primary_window.reset_at = Math.floor(now / 1000) - 1
+  await runAccountWarmups()
+  expect(requests).toContain("codex/gpt-6-luna")
 })

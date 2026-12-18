@@ -1,5 +1,4 @@
 import type { ProviderConnection } from "~/lib/provider-connections"
-import type { QuotaSnapshot } from "~/lib/quota/types"
 import type { WarmupPool, WarmupTarget } from "~/lib/quota/warmup-targets"
 
 import { HTTPError } from "~/lib/error"
@@ -12,6 +11,7 @@ import {
 } from "~/lib/provider-connections"
 import { refreshManagedQuota } from "~/lib/quota/refresh"
 import {
+  FIVE_HOUR_WINDOW_MS,
   isWarmableProtocol,
   WARMUP_TARGETS,
   warmupTargetsForProtocol,
@@ -27,12 +27,11 @@ import { IR_WIRES } from "~/services/ir/types"
 const logger = createLogger("quota")
 
 let running = false
-const GRACE_MINUTES = 5
+let lastCheck = 0
 // Skips used to return silently, which made "warmed nothing" indistinguishable
-// from "never ran". Report every reason once per slot: the ticker fires every
-// 30s inside the five minute catch-up window, so repeating a reason would bury
-// the single line that explains why nothing was sent.
-let reportedSlot: string | undefined
+// from "never ran". Report every reason once per window: the ticker fires
+// every 30 seconds, so repeating a reason would bury the single line that
+// explains why nothing was sent.
 const reportedSkips = new Map<string, string>()
 
 function warmupCandidates(
@@ -129,25 +128,10 @@ function noModelReason(target: WarmupTarget) {
     : `no enabled low-cost ${target.endpoint} model matched the ${target.pool} pool`
 }
 
-function idleWindowReason(
-  snapshot: QuotaSnapshot,
-  now: number,
-  target: WarmupTarget,
-): string | undefined {
-  const details = snapshot.details
-  if (!details) return "quota read returned no window details"
-  if (now - snapshot.fetchedAt > 60_000) return "quota read is stale"
-  return target.idleReason({ snapshot, details, now })
-}
-
-function dueSlot(now: number): string | undefined {
+function scheduleAt(now: number) {
   const config = getSystemSettings().accountWarmup
-  if (!config.enabled) return undefined
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: config.timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
@@ -156,20 +140,20 @@ function dueSlot(now: number): string | undefined {
     parts.map((part) => [part.type, part.value]),
   )
   const minute = Number(fields.hour) * 60 + Number(fields.minute)
-  const due = config.times
-    .map((value) => {
-      const [hour, minutes] = value.split(":").map(Number)
-      const scheduled = hour * 60 + minutes
-      return { value, scheduled, elapsed: (minute - scheduled + 1440) % 1440 }
-    })
-    .filter((entry) => entry.elapsed < GRACE_MINUTES)
-    .sort((a, b) => a.elapsed - b.elapsed)[0]
-  if (!due) return undefined
-  const date = new Date(
-    `${fields.year}-${fields.month}-${fields.day}T00:00:00Z`,
-  )
-  if (due.scheduled > minute) date.setUTCDate(date.getUTCDate() - 1)
-  return `${config.timeZone}/${date.toISOString().slice(0, 10)}/${due.value}`
+  let since = Infinity
+  let until = Infinity
+  for (const time of config.times) {
+    const [hour, minutes] = time.split(":").map(Number)
+    const delta = minute - (hour * 60 + minutes)
+    since = Math.min(since, (delta + 1440) % 1440)
+    until = Math.min(until, (1440 - delta) % 1440)
+  }
+  // A missed daily start takes priority over reserving the next one.
+  const elapsed = since * 60_000 + (now % 60_000)
+  return {
+    start: now - elapsed,
+    hold: elapsed > 3600_000 && until * 60_000 < FIVE_HOUR_WINDOW_MS,
+  }
 }
 
 function ineligibleReason(connection: ProviderConnection): string | undefined {
@@ -192,26 +176,28 @@ function ineligibleReason(connection: ProviderConnection): string | undefined {
   return undefined
 }
 
-/** Test-only: the per-slot report dedupe is process state, so tests must clear it. */
+/** Test-only: the per-window report dedupe is process state, so tests must clear it. */
 export function resetWarmupReportingForTest(): void {
-  reportedSlot = undefined
   reportedSkips.clear()
+  lastCheck = 0
 }
 
 /**
- * Report a skipped warmup once per slot and remember why. `lastSkip` is durable
- * on purpose: the in-memory dedupe map dies with the process and the log rotates
- * away, so a no-op would otherwise be undiagnosable after a restart.
+ * Report a skipped warmup once per window and remember why. `lastSkip` is
+ * durable on purpose: the in-memory dedupe map dies with the process and the
+ * log rotates away, so a no-op would otherwise be undiagnosable after a
+ * restart.
  */
 async function reportSkip(
   connection: ProviderConnection,
-  slot: string,
+  slot: string | number,
   pool: WarmupPool,
   reason: string,
 ): Promise<void> {
-  const key = `${slot}::${connection.id}::${pool}`
-  if (reportedSkips.get(key) === reason) return
-  reportedSkips.set(key, reason)
+  const key = `${connection.id}::${pool}`
+  const report = `${slot}::${reason}`
+  if (reportedSkips.get(key) === report) return
+  reportedSkips.set(key, report)
   logger.info(
     `Account warmup skipped for "${connection.name}" (${pool}): ${reason}`,
   )
@@ -221,9 +207,13 @@ async function reportSkip(
   connection.metadata ??= {}
   connection.metadata.accountWarmup = {
     ...previous,
-    lastSkip: { slot, pool, reason, at: Date.now() },
+    lastSkip: { slot: String(slot), pool, reason, at: Date.now() },
   }
   await persistProviderConnections()
+}
+
+function pendingSkipKey(now: number): string {
+  return `pending:${Math.floor(now / (30 * 60_000))}`
 }
 
 /**
@@ -243,38 +233,68 @@ function warmupFailure(response: unknown): string | undefined {
   return undefined
 }
 
+interface WarmupAttempt {
+  slot: string
+  attemptedAt: number
+  status: string
+}
+
 async function warmConnection(
   connection: ProviderConnection,
-  slot: string,
+  now: number,
   target: WarmupTarget,
 ): Promise<void> {
   const { pool } = target
+  const pending = pendingSkipKey(now)
   const ineligible = ineligibleReason(connection)
-  if (ineligible) return reportSkip(connection, slot, pool, ineligible)
+  if (ineligible) return reportSkip(connection, pending, pool, ineligible)
   const model = selectModel(connection, target)
-  if (!model) return reportSkip(connection, slot, pool, noModelReason(target))
+  if (!model)
+    return reportSkip(connection, pending, pool, noModelReason(target))
+  const previous = connection.metadata?.accountWarmup as
+    | (Partial<WarmupAttempt> & {
+        pools?: Partial<Record<WarmupPool, WarmupAttempt>>
+      })
+    | undefined
+  const last = previous?.pools ? previous.pools[pool] : previous
+  // An idle reset can slide with every poll or appear only after the send.
+  // Even a timeout may have started a billed window.
+  if (
+    last?.attemptedAt
+    && last.status !== "skipped"
+    && now - last.attemptedAt < FIVE_HOUR_WINDOW_MS
+  )
+    return
   // Discovery and models-stale listeners can rebuild equivalent model objects.
   // Capture the wire identity so replacements pass and in-place changes do not.
   const upstreamId = model.upstreamId
-  const previous = connection.metadata?.accountWarmup as
-    | {
-        slot?: string
-        pools?: Partial<Record<WarmupPool, { slot: string }>>
-      }
-    | undefined
-  if (
-    previous?.pools?.[pool]?.slot === slot
-    || (!previous?.pools && previous?.slot === slot)
-  )
-    return
   const snapshot = await refreshManagedQuota(connection, { force: true })
   if (!snapshot)
-    return reportSkip(connection, slot, pool, "quota read returned nothing")
-  const busy = idleWindowReason(snapshot, Date.now(), target)
-  if (busy) return reportSkip(connection, slot, pool, busy)
+    return reportSkip(connection, pending, pool, "quota read returned nothing")
+  const { details } = snapshot
+  if (!details)
+    return reportSkip(
+      connection,
+      pending,
+      pool,
+      "quota read returned no window details",
+    )
+  const checkedAt = Date.now()
+  if (checkedAt - snapshot.fetchedAt > 60_000)
+    return reportSkip(connection, pending, pool, "quota read is stale")
+  const decision = target.checkWindow({ snapshot, details, now: checkedAt })
+  if (typeof decision === "string")
+    return reportSkip(connection, pending, pool, decision)
+  const { slot } = decision
+  if (
+    slot.startsWith("window:")
+    && last?.slot === slot
+    && last.status !== "skipped"
+  )
+    return
+  if (scheduleAt(checkedAt).hold) return
   const changed =
     ineligibleReason(connection)
-    ?? (dueSlot(Date.now()) === slot ? undefined : "the catch-up window closed")
     ?? (selectModel(connection, target)?.upstreamId === upstreamId ?
       undefined
     : "the model selection changed")
@@ -295,7 +315,6 @@ async function warmConnection(
   await persistProviderConnections()
   const late =
     ineligibleReason(connection)
-    ?? (dueSlot(Date.now()) === slot ? undefined : "the catch-up window closed")
     ?? (selectModel(connection, target)?.upstreamId === upstreamId ?
       undefined
     : "the model selection changed")
@@ -345,40 +364,24 @@ async function warmConnection(
   }
 }
 
-/** Minimal real inference, opt-in only. Never edits or invents upstream reset times. */
 export async function runAccountWarmups(now = Date.now()): Promise<void> {
-  const slot = dueSlot(now)
-  if (!slot || running) return
+  if (!getSystemSettings().accountWarmup.enabled) return
+  if (running) return
+  const { start, hold } = scheduleAt(now)
+  if (now - lastCheck < 5 * 60_000 && start <= lastCheck) return
+  lastCheck = now
+  if (hold) return
   running = true
   try {
     const managed = listAccountManagedConnections()
     const connections = managed.filter((connection) =>
       isWarmableProtocol(connection.protocol),
     )
-    if (reportedSlot !== slot) {
-      reportedSlot = slot
-      reportedSkips.clear()
-      // One line per slot: proves the scheduler reached the configured time and
-      // says how many warmable accounts were considered, even when nothing is
-      // sent. Connections whose protocol is never warmed are left out so their
-      // skips cannot bury the reasons that matter.
-      logger.info(
-        `Account warmup slot ${slot}: evaluating ${connections.length} warmable account connection(s)`
-          + (managed.length > connections.length ?
-            ` of ${managed.length} account connection(s)`
-          : ""),
-      )
-      if (managed.length > connections.length)
-        logger.debug(
-          `Account warmup: ${managed.length - connections.length} account connection(s) use a protocol that is never warmed`,
-        )
-    }
     // Sequential sends avoid a burst of synthetic requests across all accounts.
     for (const connection of connections) {
-      if (dueSlot(Date.now()) !== slot) break
       try {
         for (const target of warmupTargetsForProtocol(connection.protocol))
-          await warmConnection(connection, slot, target)
+          await warmConnection(connection, now, target)
       } catch (error) {
         logger.warn(
           `Account warmup skipped for "${connection.name}": ${sanitizeDiagnosticSnippet(error instanceof Error ? error.message : String(error), 300)}`,
