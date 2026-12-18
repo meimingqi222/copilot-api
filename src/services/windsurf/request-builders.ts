@@ -321,7 +321,8 @@ function writeChatMessagePrompt(
             || getWindsurfSignatureType(reasoningSignature)
           )
         prompt.writeString(18, signatureType)
-        if (signatureType === "gemini") prompt.writeString(22, requestModel)
+        if (signatureType === "gemini" || rememberedThinking)
+          prompt.writeString(22, requestModel)
       }
       if (message.cache) prompt.writeMessage(8, buildSystemPromptCacheOptions())
     })

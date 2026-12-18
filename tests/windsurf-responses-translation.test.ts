@@ -368,13 +368,13 @@ test("Responses restores remembered sealed thinking signatures on replay", async
   stop.writeVarint(5, 2)
   const eos = encodeConnectFrame(new TextEncoder().encode("{}"), false)
   eos[0] = 2
-  // Signature/type frames may trail the content frame; remember the block once
-  // both have arrived so the next turn can restore fields 12/18.
+  // Even after content, the signature can span several frames.
   thinkingReply = Buffer.concat([
     frame(9, reasoningText),
     frame(3, "Partial answer"),
-    frame(10, signature),
+    frame(10, signature.slice(0, 9)),
     frame(21, "sealed"),
+    frame(10, signature.slice(9)),
     encodeConnectFrame(stop.toUint8Array(), false),
     eos,
   ])
@@ -430,6 +430,7 @@ test("Responses restores remembered sealed thinking signatures on replay", async
   expect(fieldText(assistant, 3)).toBe("Partial answer")
   expect(fieldText(assistant, 12)).toBe(signature)
   expect(fieldText(assistant, 18)).toBe("sealed")
+  expect(fieldText(assistant, 22)).toBe("swe-2-1-high")
 
   // Remembered signatures are scoped to the conversation and exact model SKU.
   for (const [scope, model] of [
@@ -467,6 +468,7 @@ test("Responses restores remembered sealed thinking signatures on replay", async
       .find((nodes) => fieldText(nodes, 11) === reasoningText)!
     expect(fieldText(fields, 12)).toBeUndefined()
     expect(fieldText(fields, 18)).toBeUndefined()
+    expect(fieldText(fields, 22)).toBeUndefined()
   }
 })
 

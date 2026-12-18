@@ -63,7 +63,7 @@ interface WindsurfRememberedThinking {
 
 // Responses clients replay only the readable summary text, not the opaque
 // signature. Remember signed blocks by exact text so the next request can
-// restore field 12/18 without asking the client to understand signatures.
+// restore fields 12/18/22 without asking the client to understand signatures.
 const replySignatures = new Map<string, WindsurfRememberedThinking>()
 let replySignatureBytes = 0
 const MAX_REPLY_SIGNATURES = 4096
@@ -153,44 +153,36 @@ export class WindsurfThinkingSignatures {
   }> = []
   private geminiSignature = ""
 
+  // Content ends the text, but signature fragments may still follow it.
+  private finishBlock(): void {
+    rememberWindsurfSignature(this.signature, this.type)
+    if (this.currentText && this.signature) {
+      this.blocks.push({
+        text: this.currentText,
+        signature: this.signature,
+        type: this.type,
+      })
+    }
+    this.currentText = ""
+    this.signature = ""
+    this.type = ""
+    this.bytes = 0
+  }
+
   accept(kind: string, text = ""): void {
     if (kind === "reasoning_text") {
-      if (!this.thinking) {
-        this.signature = ""
-        this.type = ""
-        this.bytes = 0
-        this.currentText = ""
-      }
+      if (!this.thinking) this.finishBlock()
       this.thinking = true
       this.currentText += text
     } else if (kind === "reasoning_signature") {
       this.bytes += Buffer.byteLength(text)
       // Never retain or register a truncated signature, but still forward SSE.
       this.signature = this.bytes <= MAX_BYTES ? this.signature + text : ""
-      // Signature frames may arrive after the block's last text/content frame.
-      if (!this.thinking) {
-        const last = this.blocks.at(-1)
-        if (last && !last.signature) last.signature = this.signature
-      }
     } else if (kind === "reasoning_signature_type") {
       this.type = Buffer.byteLength(text) <= 1024 ? text : ""
-      rememberWindsurfSignature(this.signature, this.type)
-      // Type frames may arrive after the block's last text/content frame.
-      const last = this.blocks.at(-1)
-      if (last && last.signature === this.signature) last.type = this.type
     } else {
-      if (this.thinking) {
-        rememberWindsurfSignature(this.signature, this.type)
-        if (this.currentText) {
-          this.blocks.push({
-            text: this.currentText,
-            signature: this.signature,
-            type: this.type,
-          })
-        }
-        this.thinking = false
-        this.currentText = ""
-      }
+      this.thinking = false
+      if (kind === "end") this.finishBlock()
     }
     if (this.type === "gemini") this.geminiSignature = this.signature
   }
@@ -220,8 +212,6 @@ export class WindsurfThinkingSignatures {
       }
     }
     for (const block of this.blocks) {
-      if (!block.signature || !block.text) continue
-      rememberWindsurfSignature(block.signature, block.type)
       rememberReplySignature(
         scope,
         model,

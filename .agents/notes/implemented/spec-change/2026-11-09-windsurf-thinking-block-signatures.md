@@ -36,9 +36,12 @@ The Responses wire only carries readable reasoning summaries; it drops a
 foreign wire's signature, so a Responses client cannot replay the signed block
 it received. The adapter therefore also remembers each signed response block
 by exact text, scoped to the account-derived cascade and exact upstream SKU
-(4096 entries, 8 MiB total), and restores field 12/18 on the next request when
-the client sends the same reasoning text without a signature. Late signature
-and type frames update the block finalized by the preceding content frame.
+(4096 entries, 8 MiB total). A hit proves which model issued the signature,
+so replay restores its UID (22) alongside the signature (12) and type (18).
+Do not infer a sealed signature's issuer from an unverified client alias.
+Content ends the thinking text, but several signature fragments can follow it.
+Finalize the signature at the next thinking block or stream end so the first
+fragment cannot become a cached signature on its own.
 
 ## Alternatives considered
 
