@@ -1,0 +1,28 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/windsurf-responses-translation.test.ts:
+<-- POST /v1/responses
+--> POST /v1/responses 200 10ms
+<-- POST /v1/responses
+--> POST /v1/responses 200 1ms
+426 |   const assistant = prompts.find(
+427 |     (nodes) => fieldText(nodes, 11) === reasoningText,
+428 |   )!
+429 |   expect(assistant).toBeDefined()
+430 |   expect(fieldText(assistant, 3)).toBe("Partial answer")
+431 |   expect(fieldText(assistant, 12)).toBe(signature)
+                                         ^
+error: expect(received).toBe(expected)
+
+Expected: "opaque-v1-test-signature-7c1f"
+Received: undefined
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/windsurf-responses-translation.test.ts:431:36)
+(fail) Responses restores remembered sealed thinking signatures on replay [25.05ms]
+
+ 0 pass
+ 34 filtered out
+ 1 fail
+ 17 expect() calls
+Ran 1 test across 1 file. [145.00ms]
+exit=1

@@ -435,6 +435,8 @@ async function* streamToOpenAI(
     if (classified) throw new WindsurfUpstreamError(classified, frame)
 
     const parsed = parseChatStreamFrame(frame)
+    if (parsed.stopReason !== undefined)
+      streamOpts?.diagnostics?.stop(parsed.stopReason)
     decodedDeltaCount += parsed.deltas.length
     if (
       upstreamFrameCount % 256 === 0

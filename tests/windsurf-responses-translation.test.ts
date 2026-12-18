@@ -355,6 +355,121 @@ test("Responses to native Messages replays unsigned reasoning and preserves xhig
   ).toBe(false)
 })
 
+test("Responses restores remembered sealed thinking signatures on replay", async () => {
+  useNativeMessagesModel()
+  const reasoningText = "Inspect migration state sealed 7c1f"
+  const signature = "opaque-v1-test-signature-7c1f"
+  const frame = (field: number, text: string) => {
+    const encoded = new ProtobufEncoder()
+    encoded.writeString(field, text)
+    return encodeConnectFrame(encoded.toUint8Array(), false)
+  }
+  const stop = new ProtobufEncoder()
+  stop.writeVarint(5, 2)
+  const eos = encodeConnectFrame(new TextEncoder().encode("{}"), false)
+  eos[0] = 2
+  // Signature/type frames may trail the content frame; remember the block once
+  // both have arrived so the next turn can restore fields 12/18.
+  thinkingReply = Buffer.concat([
+    frame(9, reasoningText),
+    frame(3, "Partial answer"),
+    frame(10, signature),
+    frame(21, "sealed"),
+    encodeConnectFrame(stop.toUint8Array(), false),
+    eos,
+  ])
+  const first = await server.request("http://localhost/v1/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "swe-2-1",
+      stream: true,
+      reasoning: { effort: "high" },
+      input: [{ role: "user", content: "Start" }],
+    }),
+  })
+  expect(first.status).toBe(200)
+  const firstBody = await first.text()
+  expect(firstBody).toContain("response.completed")
+  expect(firstBody).toContain(reasoningText)
+  expect(packets).toHaveLength(1)
+  expect(fieldText(packets[0], 21)).toBe("swe-2-1-high")
+  const cascadeId = fieldText(packets[0], 16)!
+
+  // Responses clients replay only the readable reasoning summary, not the
+  // opaque signature; the proxy must restore the issuer's signed block.
+  const second = await server.request("http://localhost/v1/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "swe-2-1",
+      stream: true,
+      reasoning: { effort: "high" },
+      input: [
+        { role: "user", content: "Start" },
+        {
+          type: "reasoning",
+          summary: [{ type: "summary_text", text: reasoningText }],
+        },
+        { role: "assistant", content: "Partial answer" },
+        { role: "user", content: "Continue" },
+      ],
+    }),
+  })
+  expect(second.status).toBe(200)
+  await second.text()
+  expect(packets).toHaveLength(2)
+  expect(fieldText(packets[1], 16)).toBe(cascadeId)
+  const prompts = packets[1]
+    .filter((node) => node.field === 3)
+    .map((node) => node.sub ?? [])
+  const assistant = prompts.find(
+    (nodes) => fieldText(nodes, 11) === reasoningText,
+  )!
+  expect(assistant).toBeDefined()
+  expect(fieldText(assistant, 3)).toBe("Partial answer")
+  expect(fieldText(assistant, 12)).toBe(signature)
+  expect(fieldText(assistant, 18)).toBe("sealed")
+
+  // Remembered signatures are scoped to the conversation and exact model SKU.
+  for (const [scope, model] of [
+    ["other-conversation-scope", "swe-2-1-high"],
+    [cascadeId, "swe-2-1-xhigh"],
+    [cascadeId, "swe-2-1-low"],
+  ]) {
+    const framed = await buildRequest({
+      apiKey: "test-key",
+      requestModel: model,
+      cascadeId: scope,
+      payload: {
+        model,
+        messages: [
+          { role: "user", content: "Start" },
+          {
+            role: "assistant",
+            content: "Partial answer",
+            reasoning_text: reasoningText,
+          },
+          { role: "user", content: "Continue" },
+        ],
+      },
+    })
+    const packet = parseMessage(
+      framed[0] === 1 ?
+        Bun.gunzipSync(Buffer.from(framed.subarray(5)))
+      : framed.subarray(5),
+      0,
+      6,
+    )
+    const fields = packet
+      .filter((node) => node.field === 3)
+      .map((node) => node.sub!)
+      .find((nodes) => fieldText(nodes, 11) === reasoningText)!
+    expect(fieldText(fields, 12)).toBeUndefined()
+    expect(fieldText(fields, 18)).toBeUndefined()
+  }
+})
+
 test("Responses reports an INCOMPLETE stop reason as incomplete instead of completed", async () => {
   useNativeMessagesModel()
   const content = new ProtobufEncoder()

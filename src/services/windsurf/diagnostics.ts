@@ -32,6 +32,7 @@ export class WindsurfAttemptDiagnostics {
   private readonly events = { content: 0, reasoning: 0, tool: 0 }
   private lastOutputAt: number | undefined
   private sawEos = false
+  private stopReason: number | undefined
 
   constructor(context: WindsurfAttemptDiagnostics["context"]) {
     this.context = context
@@ -82,6 +83,10 @@ export class WindsurfAttemptDiagnostics {
     this.log("info", "end stream received")
   }
 
+  stop(reason: number): void {
+    this.stopReason = reason
+  }
+
   log(
     level: "info" | "warn",
     event: string,
@@ -118,6 +123,7 @@ export class WindsurfAttemptDiagnostics {
           undefined
         : Math.round(now - this.lastOutputAt),
       sawEos: this.sawEos,
+      stopReason: this.stopReason,
       ...details,
     })
   }

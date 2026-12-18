@@ -335,6 +335,7 @@ describe("windsurf non-streaming collector", () => {
         expect(getWindsurfSignatureType(firstSignature)).toBe("type-first")
         expect(getWindsurfSignatureType(secondSignature)).toBe("type-second")
         expect(getWindsurfSignatureType("unknown-signature")).toBe("anthropic")
+        expect(getWindsurfSignatureType("sealed.v1-signature")).toBe("sealed")
       } finally {
         globalThis.fetch = originalFetch
         clearDevinUserJwtCacheForTest()

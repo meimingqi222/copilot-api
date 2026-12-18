@@ -25,6 +25,7 @@ import { nextWindsurfSessionTurnIndex } from "./session-turn"
 import {
   getWindsurfSignatureType,
   getWindsurfGeminiThought,
+  getWindsurfRememberedThinking,
 } from "~/services/windsurf/thinking-signatures"
 import type { AnthropicMessagesPayload } from "~/services/protocols/anthropic/types"
 import { normalizeWindsurfToolSchema } from "~/services/windsurf/tool-schema"
@@ -280,8 +281,13 @@ function writeChatMessagePrompt(
       toolCalls.map((call) => call.id),
       content.text,
     )
+    const clientSignature = resolveAssistantSignature(message, reasoningText)
+    const rememberedThinking =
+      requestModel && !geminiSignature && !clientSignature && reasoningText ?
+        getWindsurfRememberedThinking(cascadeId, requestModel, reasoningText)
+      : undefined
     const reasoningSignature =
-      geminiSignature ?? resolveAssistantSignature(message, reasoningText)
+      geminiSignature ?? clientSignature ?? rememberedThinking?.signature
     // `reasoningSignature` is only ever set alongside `reasoningText`, so it
     // cannot on its own keep an otherwise empty turn alive.
     if (!hasText(content.text) && !reasoningText && toolCalls.length === 0) {
@@ -311,7 +317,8 @@ function writeChatMessagePrompt(
         prompt.writeString(12, reasoningSignature)
         const signatureType =
           geminiSignature ? "gemini" : (
-            getWindsurfSignatureType(reasoningSignature)
+            rememberedThinking?.type
+            || getWindsurfSignatureType(reasoningSignature)
           )
         prompt.writeString(18, signatureType)
         if (signatureType === "gemini") prompt.writeString(22, requestModel)
@@ -759,15 +766,22 @@ export async function buildRequest(opts: {
       estimatedTokens += Math.ceil(
         Buffer.byteLength(call.function.name + call.function.arguments) / 4,
       )
+    const reasoning = resolveAssistantReasoning(message)
     signedThinking ||= Boolean(
-      resolveAssistantSignature(message, resolveAssistantReasoning(message))
+      resolveAssistantSignature(message, reasoning)
         || (!opts.unsigned
-          && getWindsurfGeminiThought(
+          && (getWindsurfGeminiThought(
             cascadeId,
             requestModel,
             (message.tool_calls ?? []).map((call) => call.id),
             text,
-          )),
+          )
+            || (reasoning
+              && getWindsurfRememberedThinking(
+                cascadeId,
+                requestModel,
+                reasoning,
+              )))),
     )
     writeChatMessagePrompt(request, {
       message,
