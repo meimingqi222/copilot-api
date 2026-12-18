@@ -88,6 +88,39 @@ describe("parseChatStreamFrame - UsageMetadata field mapping", () => {
     expect(parseChatStreamFrame(frame).finishReason).toBe("length")
   })
 
+  test("maps every StopReason enum value without hiding truncation or errors", () => {
+    const expected: Record<
+      number,
+      {
+        finishReason?: "stop" | "length" | "content_filter"
+        toolCallsDone?: boolean
+      }
+    > = {
+      0: { finishReason: "stop" },
+      1: { finishReason: "length" }, // INCOMPLETE
+      2: { finishReason: "stop" }, // STOP_PATTERN
+      3: { finishReason: "length" }, // MAX_TOKENS
+      4: { finishReason: "stop" }, // MIN_LOG_PROB
+      5: { finishReason: "length" }, // MAX_NEWLINES
+      6: { finishReason: "stop" }, // EXIT_SCOPE
+      7: { finishReason: "stop" }, // NONFINITE_LOGIT_OR_PROB
+      8: { finishReason: "stop" }, // FIRST_NON_WHITESPACE_LINE
+      9: { finishReason: "length" }, // PARTIAL
+      10: { toolCallsDone: true }, // FUNCTION_CALL
+      11: { finishReason: "content_filter" }, // CONTENT_FILTER
+      12: { finishReason: "stop" }, // NON_INSERTION
+      13: {}, // ERROR — surfaced as an upstream error by the stream consumer
+    }
+    for (const [reason, want] of Object.entries(expected)) {
+      const parsed = parseChatStreamFrame(
+        new Uint8Array(encodeVarintField(5, Number(reason))),
+      )
+      expect(parsed.stopReason).toBe(Number(reason))
+      expect(parsed.finishReason).toBe(want.finishReason)
+      expect(parsed.toolCallsDone).toBe(want.toolCallsDone ?? false)
+    }
+  })
+
   test("maps field[2]/[3] to prompt/completion (not field[3] as cache)", () => {
     const parsed = parseChatStreamFrame(buildFramePayload())
     const usage = parsed.usage

@@ -341,6 +341,7 @@ export function encodeMessagesRequest(
     stream?: boolean
     issuer?: string
     replayReasoningText?: boolean
+    preserveReasoningEffort?: boolean
   } = {},
 ): AnthropicMessagesPayload {
   const systemParts = ir.instructions.flatMap(
@@ -449,10 +450,14 @@ export function encodeMessagesRequest(
   const generation = ir.generation
   const searchTool = webSearchToolDeclaration(ir)
   const effort = generation?.reasoning?.effort
-  const claudeEffort =
+  const claudeEffort: "low" | "medium" | "high" | "xhigh" | "max" | undefined =
     effort === "minimal" || effort === "low" ? "low"
     : effort === "medium" ? "medium"
-    : effort === "high" || effort === "xhigh" || effort === "max" ? "high"
+    : effort === "high" ? "high"
+    : effort === "xhigh" || effort === "max" ?
+      options.preserveReasoningEffort ?
+        effort
+      : "high"
     : undefined
   return {
     model: ir.model,
@@ -499,7 +504,7 @@ export function encodeMessagesRequest(
 
 function messagesOutputConfig(
   generation: RequestIR["generation"],
-  effort?: "low" | "medium" | "high",
+  effort?: "low" | "medium" | "high" | "xhigh" | "max",
 ): Pick<AnthropicMessagesPayload, "output_config"> {
   const textFormat = generation?.textFormat
   if (!effort && textFormat?.type !== "json_schema") return {}

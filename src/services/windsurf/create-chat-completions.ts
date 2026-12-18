@@ -276,6 +276,89 @@ export async function fetchWithRetry(opts: FetchOptions): Promise<Response> {
 
 // ── Streaming → OpenAI SSE ─────────────────────────────────────────────────────
 
+type WindsurfFinishReason = "stop" | "length" | "tool_calls" | "content_filter"
+
+function applyWindsurfStopReason(
+  parsed: ChatStreamFrame,
+  frame: Uint8Array,
+  state: {
+    finish?: "stop" | "length" | "content_filter"
+    toolCallsDone: boolean
+  },
+): boolean {
+  if (parsed.stopReason === undefined) return false
+  if (parsed.stopReason === 13) {
+    // STOP_REASON_ERROR: the turn failed even though the Connect stream itself
+    // ended cleanly. Never let it pass as a completed response.
+    throw new WindsurfUpstreamError(
+      {
+        kind: "server_error",
+        message: "upstream stopped with STOP_REASON_ERROR",
+      },
+      frame,
+    )
+  }
+  if (parsed.stopReason > 13) {
+    throw new WindsurfUpstreamError(
+      {
+        kind: "server_error",
+        message: `upstream reported unknown stop reason ${parsed.stopReason}`,
+      },
+      frame,
+    )
+  }
+  if (parsed.toolCallsDone) state.toolCallsDone = true
+  if (parsed.finishReason) state.finish = parsed.finishReason
+  return true
+}
+
+function resolveWindsurfFinishReason(opts: {
+  sawStopReason: boolean
+  stopReasonFinish?: "stop" | "length" | "content_filter"
+  sawToolCallFinish: boolean
+  toolCount: number
+  decodedDeltaCount: number
+  sawEndStream: boolean
+  upstreamFrameCount: number
+  upstreamFrameBytes: number
+  requestId: string
+  model: string
+}): WindsurfFinishReason {
+  // A clean EOS trailer only proves the RPC completed; it says nothing about
+  // whether the turn completed. Every normal upstream turn reports a field-5
+  // StopReason (2/4/6/7/8/12 for text, 10 for tool calls). A stream that
+  // delivered payload without one is truncated — reporting it as "stop" is
+  // what used to turn half answers into response.completed.
+  if (!opts.sawStopReason && opts.decodedDeltaCount > 0) {
+    logger.warn("[windsurf] stream ended without a stop reason", {
+      req: opts.requestId,
+      model: opts.model,
+      upstreamFrameCount: opts.upstreamFrameCount,
+      upstreamFrameBytes: opts.upstreamFrameBytes,
+      decodedDeltaCount: opts.decodedDeltaCount,
+      sawEndStream: opts.sawEndStream,
+    })
+    throw new WindsurfUpstreamError(
+      {
+        kind: "server_error",
+        message:
+          opts.sawEndStream ?
+            "upstream stream ended without a stop reason"
+          : "upstream stream ended without an EOS trailer or stop reason",
+      },
+      new Uint8Array(),
+    )
+  }
+  if (
+    opts.stopReasonFinish === "content_filter"
+    || opts.stopReasonFinish === "length"
+  ) {
+    return opts.stopReasonFinish
+  }
+  if (opts.sawToolCallFinish || opts.toolCount > 0) return "tool_calls"
+  return "stop"
+}
+
 async function* streamToOpenAI(
   response: Response,
   model: string,
@@ -312,7 +395,12 @@ async function* streamToOpenAI(
   }
   let usage: ChatStreamFrame["usage"] | undefined
   let rawUsage: WindsurfRawUsageSignals | undefined
-  let finishReason: "stop" | "length" | "tool_calls" | "content_filter" = "stop"
+  let finishReason: WindsurfFinishReason = "stop"
+  const stopState: {
+    finish?: "stop" | "length" | "content_filter"
+    toolCallsDone: boolean
+  } = { toolCallsDone: false }
+  let sawStopReason = false
   let currentToolCallIndex = -1
   const toolIdToIndex = new Map<string, number>()
   const toolArguments = new Map<number, string>()
@@ -479,8 +567,7 @@ async function* streamToOpenAI(
       }
     }
 
-    if (parsed.toolCallsDone) finishReason = "tool_calls"
-    else if (parsed.finishReason) finishReason = parsed.finishReason
+    if (applyWindsurfStopReason(parsed, frame, stopState)) sawStopReason = true
     if (parsed.usage) {
       if (debugLogging) {
         logger.debug("usage frame incoming", {
@@ -505,6 +592,19 @@ async function* streamToOpenAI(
       }
     }
   }
+
+  finishReason = resolveWindsurfFinishReason({
+    sawStopReason,
+    stopReasonFinish: stopState.finish,
+    sawToolCallFinish: stopState.toolCallsDone,
+    toolCount: toolIdToIndex.size,
+    decodedDeltaCount,
+    sawEndStream,
+    upstreamFrameCount,
+    upstreamFrameBytes,
+    requestId,
+    model,
+  })
 
   thinkingSignatures.accept("end")
   if (cacheDebug && sawEndStream)

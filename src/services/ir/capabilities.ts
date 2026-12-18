@@ -147,6 +147,8 @@ interface TargetCapabilities {
   issuer?: string
   /** Target explicitly accepts readable history without a vendor signature. */
   replayReasoningText?: boolean
+  /** Target selects its own model tier from Messages effort; do not narrow. */
+  preserveReasoningEffort?: boolean
   supports?: Partial<WireCapabilities>
   /** A target may itself place prompt cache breakpoints. */
   cacheControlPolicy?: "caller" | "target"
@@ -743,7 +745,11 @@ function recordEffortLoss(
 ): void {
   const effort = request.generation?.reasoning?.effort
   if (target.wire === "messages") {
-    if (effort === "minimal" || effort === "xhigh" || effort === "max") {
+    if (
+      effort === "minimal"
+      || (!target.preserveReasoningEffort
+        && (effort === "xhigh" || effort === "max"))
+    ) {
       record(
         records,
         target.wire,

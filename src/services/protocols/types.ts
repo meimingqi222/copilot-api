@@ -87,6 +87,8 @@ export interface TranslationTraits {
   rejectsHistoricalReasoning?: boolean
   /** Needs reasoning blocks replayed in their original order. */
   preservesReasoningOrder?: boolean
+  /** Selects its own model tier from the Messages effort, so do not narrow it. */
+  preservesReasoningEffort?: boolean
   /**
    * The Messages wire has no JSON mode: Chat `json_object` requests are
    * prompted for the shape, sent unstreamed and validated before replying.

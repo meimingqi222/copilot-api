@@ -11,6 +11,11 @@ export function replaysReasoningText(
   connection: ProviderConnection,
   upstreamModelId: string,
 ): boolean {
+  // Devin/Windsurf stores historical reasoning in ChatMessagePrompt.thinking
+  // (field 11) without requiring a vendor signature. Replaying the readable
+  // text keeps reasoning models' tool loops coherent; dropping unsigned
+  // history is what leaves them reasoning from a truncated transcript.
+  if (connection.protocol === "windsurf-native") return true
   if (
     connection.protocol !== "openai-responses-compatible"
     && connection.protocol !== "anthropic-compatible"

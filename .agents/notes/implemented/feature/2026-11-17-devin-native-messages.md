@@ -1,6 +1,7 @@
 # Agent Note: Native Devin Messages preserves prompt cache boundaries
 
 Status: implemented
+Partly-superseded-by: 2026-12-19-devin-native-messages-system-prompt.md
 
 ## Problem
 
@@ -13,6 +14,17 @@ Flattening Messages into Chat before encoding Devin protobuf loses block boundar
 `src/services/windsurf/messages-prompts.ts` preserves each native system/text block as a prompt and carries ephemeral cache marks in prompt field 8. Billing lines are stripped without moving later instructions. Results precede held system notices/new user turns; missing results receive explicit interrupted output. Consecutive assistant blocks can make parallel calls without prematurely interrupting them.
 
 `src/services/windsurf/request-builders.ts` puts full sanitized descriptions in a tool-description instruction prefix and short references in native tool definitions. `src/services/windsurf/tool-schema.ts` folds unsupported object-root unions and applies targeted nested Gemini repairs only to Gemini models. The general Gemini cleaner is intentionally not used because its keyword/ref rewrites lose more information. Image MIME comes from bytes, not a potentially wrong data-URL declaration.
+
+## Superseded
+
+System blocks are no longer encoded as `USER` prompts with field-8 cache marks;
+system/developer instructions now merge into field 2 (`prompt`) as the native
+CLI and oh-my-pi do, and the path replays readable reasoning text, preserves
+`xhigh`/`max` effort for model selection, uses bare assistant message ids and
+drops `fim_eot_prob_threshold`; see
+`2026-12-19-devin-native-messages-system-prompt.md`. The native Messages path,
+per-block cache marks on conversation prompts, tool-description prefix, schema
+handling and image rejection still hold.
 
 ## Alternatives considered
 

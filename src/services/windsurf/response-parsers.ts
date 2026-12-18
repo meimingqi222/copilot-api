@@ -14,10 +14,12 @@ type ChatStreamDelta =
 
 export interface ChatStreamFrame {
   deltas: Array<ChatStreamDelta>
-  /** text generation finished (field 5 = varint 2) */
+  /** text generation finished (a terminal field 5 stop reason arrived) */
   textDone: boolean
   /** tool call generation finished (field 5 = varint 10) */
   toolCallsDone: boolean
+  /** raw upstream StopReason enum from field 5, when present */
+  stopReason?: number
   /** upstream stop reason mapped from field 5 */
   finishReason?: "stop" | "length" | "content_filter"
   rawUsage?: WindsurfRawUsageSignals
@@ -272,6 +274,7 @@ export function parseChatStreamFrame(frame: Uint8Array): ChatStreamFrame {
   const deltas: Array<ChatStreamDelta> = []
   let textDone = false
   let toolCallsDone = false
+  let stopReason: number | undefined
   let finishReason: ChatStreamFrame["finishReason"]
   let rawUsage: WindsurfRawUsageSignals | undefined
   let usage: ChatStreamFrame["usage"] | undefined
@@ -310,25 +313,46 @@ export function parseChatStreamFrame(frame: Uint8Array): ChatStreamFrame {
     }
 
     if (node.field === 5 && node.wire === 0) {
-      switch (node.varint) {
-        case 1:
-        case 2: {
+      const reason = node.varint ?? 0
+      stopReason = reason
+      // exa.codeium_common_pb.StopReason (pinned by oh-my-pi's Devin proto):
+      // only 2/4/6/7/8/12 are genuine model stops. 1/3/5/9 truncate the answer
+      // and must not be reported as a normal stop; 10 ends a tool call; 11 is
+      // a content filter; 13 is an upstream error surfaced by the consumer.
+      switch (reason) {
+        case 0: // STOP_REASON_UNSPECIFIED
+        case 2: // STOP_REASON_STOP_PATTERN
+        case 4: // STOP_REASON_MIN_LOG_PROB
+        case 6: // STOP_REASON_EXIT_SCOPE
+        case 7: // STOP_REASON_NONFINITE_LOGIT_OR_PROB
+        case 8: // STOP_REASON_FIRST_NON_WHITESPACE_LINE
+        case 12: {
+          // STOP_REASON_NON_INSERTION
           textDone = true
           finishReason = "stop"
           break
         }
-        case 3: {
+        case 1: // STOP_REASON_INCOMPLETE
+        case 3: // STOP_REASON_MAX_TOKENS
+        case 5: // STOP_REASON_MAX_NEWLINES
+        case 9: {
+          // STOP_REASON_PARTIAL
+          textDone = true
           finishReason = "length"
           break
         }
         case 10: {
+          // STOP_REASON_FUNCTION_CALL
           toolCallsDone = true
           break
         }
         case 11: {
+          // STOP_REASON_CONTENT_FILTER
+          textDone = true
           finishReason = "content_filter"
           break
         }
+        case 13: // STOP_REASON_ERROR
         default: {
           break
         }
@@ -413,7 +437,15 @@ export function parseChatStreamFrame(frame: Uint8Array): ChatStreamFrame {
     }
   }
 
-  return { deltas, textDone, toolCallsDone, finishReason, rawUsage, usage }
+  return {
+    deltas,
+    textDone,
+    toolCallsDone,
+    ...(stopReason !== undefined && { stopReason }),
+    finishReason,
+    rawUsage,
+    usage,
+  }
 }
 
 // ── Raw usage signals (cache debug) ───────────────────────────────────────────

@@ -1,0 +1,466 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/windsurf-proto-compare.test.ts:
+(pass) Devin Messages prompt boundaries > keeps mid-history notices behind pending results and sniffs image bytes [1.42ms]
+188 |     const prompts = fields
+189 |       .filter((node) => node.field === 3)
+190 |       .map((node) => parseMessage(node.raw!, 0, 0))
+191 |     const text = (nodes: typeof fields, field: number) =>
+192 |       new TextDecoder().decode(nodes.find((node) => node.field === field)?.raw)
+193 |     expect(prompts.map((nodes) => text(nodes, 3))).toEqual([
+                                                         ^
+error: expect(received).toEqual(expected)
+
+@@ -1,6 +1,15 @@
+  [
++   
++ "<tool_descriptions>
++ <tool name="read">
++ Long description Long description Long description Long description Long description Long descriptio... (11699 bytes truncated) ...ong description Long description Long description Long description Long description Long description
++ </tool>
++ </tool_descriptions>"
++ ,
++   "Stable",
++   "Second instruction",
+    "First",
+    "Second",
+    "",
+    "Error: denied",
+    "Tool use was interrupted and did not produce a result.",
+
+- Expected  - 0
++ Received  + 9
+
+      at <anonymous> (tests/windsurf-proto-compare.test.ts:193:52)
+(fail) Devin Messages prompt boundaries > retains system and text cache boundaries and repairs interrupted tools in order [0.72ms]
+(pass) Windsurf proto — buildRequest fingerprint > small requests use a plain Connect envelope [0.18ms]
+(pass) Windsurf proto — buildRequest fingerprint > encodes temperature %s and top_p %s without upstream zero rejection [0.14ms]
+(pass) Windsurf proto — buildRequest fingerprint > encodes temperature %s and top_p %s without upstream zero rejection [0.04ms]
+(pass) Windsurf proto — buildRequest fingerprint > encodes temperature %s and top_p %s without upstream zero rejection [0.04ms]
+(pass) Windsurf proto — buildRequest fingerprint > parallel tool calls follow the model's catalog feature [0.12ms]
+(pass) Windsurf proto — buildRequest fingerprint > large requests compress without calling the blocking gzip codec [1.36ms]
+(pass) Windsurf proto — buildRequest fingerprint > request compression honours cancellation before encoding [0.06ms]
+(pass) Windsurf proto — buildRequest fingerprint > request compression honours cancellation during encoding [0.25ms]
+380 |     expect(fp.promptId).toBe("b0f93684-49e4-4b6a-b5ed-02242d37b9ba")
+381 |     expect(fp.executionId).toBeUndefined()
+382 |     expect(fp.toolCount).toBe(1)
+383 |     expect(fp.messageCount).toBe(1)
+384 |     expect(fp.hasSystemPrompt).toBe(true)
+385 |     expect(fp.configurationFields).toEqual([1, 2, 3, 5, 7, 8])
+                                         ^
+error: expect(received).toEqual(expected)
+
+  [
+    1,
+    2,
+    3,
+    5,
+    7,
+    8,
++   11,
+  ]
+
+- Expected  - 0
++ Received  + 1
+
+      at <anonymous> (tests/windsurf-proto-compare.test.ts:385:36)
+(fail) Windsurf proto — buildRequest fingerprint > produces oh-my-pi aligned top-level and metadata fields [0.22ms]
+(pass) Windsurf proto — buildRequest fingerprint > omits prompt_id field when not provided [0.06ms]
+(pass) Windsurf proto — buildRequest fingerprint > never writes field 22 (random session_id would break KV cache) [0.14ms]
+(pass) Windsurf proto — buildRequest fingerprint > omits tools when no tools are provided [0.07ms]
+465 |       requestModel: "MODEL_PRIVATE_11",
+466 |       cascadeId: "cc232f62-2495-407a-bd78-502af5ece433",
+467 |     })
+468 | 
+469 |     expect(assistantMessageFields(decodeFramedPayload(built))).toContain(11)
+470 |     expect(assistantMessageId(decodeFramedPayload(built))).toMatch(
+                                                                 ^
+error: expect(received).toMatch(expected)
+
+Expected substring or pattern: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+Received: "bot-dc30ebbc-03f9-407e-b631-4ebdba7e45f8"
+
+      at <anonymous> (tests/windsurf-proto-compare.test.ts:470:60)
+(fail) Windsurf proto — buildRequest fingerprint > forwards historical reasoning_content as reasoning_text [0.18ms]
+(pass) Windsurf proto — buildRequest fingerprint > keeps reasoning-only assistant history [0.06ms]
+(pass) Windsurf proto — buildRequest fingerprint > forwards historical reasoning signatures in the correct field [0.07ms]
+(pass) Windsurf proto — buildRequest fingerprint > extracts only paired signatures from reasoning content parts (part) [0.11ms]
+(pass) Windsurf proto — buildRequest fingerprint > extracts only paired signatures from reasoning content parts (top-level) [0.05ms]
+(pass) Windsurf proto — buildRequest fingerprint > extracts only paired signatures from reasoning content parts (mismatched) [0.04ms]
+(pass) Windsurf proto — buildRequest fingerprint > round-trips its own reply: reasoning_opaque returns as field 12 [0.06ms]
+(pass) Windsurf proto — buildRequest fingerprint > an empty top-level alias does not shadow reasoning content parts [0.06ms]
+(pass) Windsurf proto — buildRequest fingerprint > forwards top-level `reasoning` (OpenRouter spelling) [0.04ms]
+(pass) Windsurf proto — buildRequest fingerprint > keeps interleaved thinking signatures on separate upstream prompts [0.15ms]
+(pass) Windsurf proto — buildRequest fingerprint > keeps consecutive signed reasoning blocks separate [0.08ms]
+(pass) Windsurf proto — buildRequest fingerprint > splits reasoning_details instead of losing their signatures [0.08ms]
+(pass) Windsurf proto — buildRequest fingerprint > prefers split detail signatures to a top-level aggregate signature [0.07ms]
+(pass) Windsurf proto — buildRequest fingerprint > reasoning_opaque cannot override a block's own signature [0.06ms]
+(pass) Windsurf proto — buildRequest fingerprint > does not attach an aggregate signature to inconsistent detail text [0.06ms]
+(pass) Windsurf proto — buildRequest fingerprint > skips an assistant turn carrying only a signature [0.07ms]
+(pass) Windsurf proto — buildRequest fingerprint > normalizes bare apiKey to devin-session-token$ prefix [0.06ms]
+(pass) Windsurf proto — buildRequest fingerprint > keeps apiKey unchanged when prefix already present [0.04ms]
+(pass) Windsurf proto — buildRequest fingerprint > counts multiple messages and tools [0.07ms]
+(pass) Windsurf proto — buildRequest fingerprint > resolveSystemPrompt falls back to default when no system message [0.01ms]
+(pass) Windsurf proto — buildRequest fingerprint > resolveSystemPrompt joins multiple system messages [0.01ms]
+
+tests/windsurf-usage-parser.test.ts:
+(pass) parseChatStreamFrame - UsageMetadata field mapping > parses reasoning_text field[9] alongside content deltas [0.10ms]
+(pass) parseChatStreamFrame - UsageMetadata field mapping > maps max-token stop reason from field[5] [0.01ms]
+113 |     }
+114 |     for (const [reason, want] of Object.entries(expected)) {
+115 |       const parsed = parseChatStreamFrame(
+116 |         new Uint8Array(encodeVarintField(5, Number(reason))),
+117 |       )
+118 |       expect(parsed.stopReason).toBe(Number(reason))
+                                      ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: undefined
+
+      at <anonymous> (tests/windsurf-usage-parser.test.ts:118:33)
+(fail) parseChatStreamFrame - UsageMetadata field mapping > maps every StopReason enum value without hiding truncation or errors [0.11ms]
+(pass) parseChatStreamFrame - UsageMetadata field mapping > maps field[2]/[3] to prompt/completion (not field[3] as cache) [0.06ms]
+(pass) parseChatStreamFrame - UsageMetadata field mapping > reads cache_write_tokens[4] and cache_read_tokens[5] from field[7] [0.02ms]
+(pass) parseChatStreamFrame - UsageMetadata field mapping > regression: protobuf structure matches live capture [0.02ms]
+(pass) parseChatStreamFrame - field[28] Token Usage > cross-frame merge preserves completion when field[28] omits it [0.02ms]
+(pass) parseChatStreamFrame - field[28] Token Usage > cross-frame merge accepts an explicit zero completion field
+(pass) parseChatStreamFrame - field[28] Token Usage > parses input_tokens / output_tokens / cached_input_tokens from field[28] [0.11ms]
+(pass) parseChatStreamFrame - field[28] Token Usage > field[28] takes precedence over field[7] when both are present [0.04ms]
+(pass) parseChatStreamFrame - field[28] Token Usage > field[28] prompt_tokens includes cached_input_tokens (OpenAI semantic) [0.03ms]
+(pass) parseChatStreamFrame - field[28] Token Usage > field[28] cached=0 does not wipe field[33] cache (Math.max merge) [0.03ms]
+(pass) parseChatStreamFrame - field[28] Token Usage > field[33] provides authoritative cache_read_tokens [0.02ms]
+(pass) parseChatStreamFrame - live capture regression > extractRawUsageSignals reads field[7]/[28]/[33] separately [0.04ms]
+(pass) parseChatStreamFrame - live capture regression > GetChatMessage-res frame 11+12 match field[28] metrics [0.03ms]
+
+tests/windsurf-responses-translation.test.ts:
+(pass) Windsurf shares developer-to-system normalization without mutating caller history [3.42ms]
+<-- POST /v1/messages
+--> POST /v1/messages 422 6ms
+(pass) native Messages rejects URL images before auth (stream=false toolResult=false) [9.19ms]
+<-- POST /v1/messages
+--> POST /v1/messages 422 0ms
+(pass) native Messages rejects URL images before auth (stream=true toolResult=false) [1.72ms]
+<-- POST /v1/messages
+--> POST /v1/messages 422 0ms
+(pass) native Messages rejects URL images before auth (stream=false toolResult=true) [1.81ms]
+<-- POST /v1/messages
+--> POST /v1/messages 422 0ms
+(pass) native Messages rejects URL images before auth (stream=true toolResult=true) [1.51ms]
+<-- POST /v1/responses
+--> POST /v1/responses 200 5ms
+336 |   expect(response.status).toBe(200)
+337 |   const body = await response.text()
+338 |   expect(body).toContain("response.completed")
+339 |   expect(packets).toHaveLength(1)
+340 |   const packet = packets[0]
+341 |   expect(fieldText(packet, 21)).toBe("swe-2-1-xhigh")
+                                      ^
+error: expect(received).toBe(expected)
+
+Expected: "swe-2-1-xhigh"
+Received: "swe-2-1-high"
+
+      at <anonymous> (tests/windsurf-responses-translation.test.ts:341:33)
+(fail) Responses to native Messages replays unsigned reasoning and preserves xhigh effort [9.62ms]
+<-- POST /v1/responses
+--> POST /v1/responses 200 0ms
+378 |     }),
+379 |   })
+380 |   expect(response.status).toBe(200)
+381 |   const body = await response.text()
+382 |   expect(body).toContain("half answer：")
+383 |   expect(body).toContain("response.incomplete")
+                     ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "response.incomplete"
+Received: ": connected\n\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"chatcmpl-1a1bb2914225410db02cd3af63128376\",\"object\":\"response\",\"model\":\"swe-2-1\",\"status\":\"in_progress\",\"output\":[],\"created_at\":1797614778}}\n\ndata: {\"type\":\"response.output_item.added\",\"response_id\":\"chatcmpl-1a1bb2914225410db02cd3af63128376\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"messages_0\",\"role\":\"assistant\",\"content\":[]}}\n\ndata: {\"type\":\"response.output_text.delta\",\"response_id\":\"chatcmpl-1a1bb2914225410db02cd3af63128376\",\"item_id\":\"messages_0\",\"output_index\":0,\"content_index\":0,\"delta\":\"half answer：\"}\n\ndata: {\"type\":\"response.output_item.done\",\"response_id\":\"chatcmpl-1a1bb2914225410db02cd3af63128376\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"messages_0\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"half answer：\"}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"chatcmpl-1a1bb2914225410db02cd3af63128376\",\"object\":\"response\",\"model\":\"swe-2-1\",\"created_at\":1797614778,\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"messages_0\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"half answer：\"}]}],\"output_text\":\"half answer：\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0}}}\n\n"
+
+      at <anonymous> (tests/windsurf-responses-translation.test.ts:383:16)
+(fail) Responses reports an INCOMPLETE stop reason as incomplete instead of completed [2.37ms]
+<-- POST /v1/responses
+--> POST /v1/responses 200 0ms
+404 |     }),
+405 |   })
+406 |   expect(response.status).toBe(200)
+407 |   const body = await response.text()
+408 |   expect(body).toContain("half answer：")
+409 |   expect(body).toContain("without a stop reason")
+                     ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "without a stop reason"
+Received: ": connected\n\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"chatcmpl-a7e5b222f6ba448aaabd676421c05906\",\"object\":\"response\",\"model\":\"swe-2-1\",\"status\":\"in_progress\",\"output\":[],\"created_at\":1797614778}}\n\ndata: {\"type\":\"response.output_item.added\",\"response_id\":\"chatcmpl-a7e5b222f6ba448aaabd676421c05906\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"messages_0\",\"role\":\"assistant\",\"content\":[]}}\n\ndata: {\"type\":\"response.output_text.delta\",\"response_id\":\"chatcmpl-a7e5b222f6ba448aaabd676421c05906\",\"item_id\":\"messages_0\",\"output_index\":0,\"content_index\":0,\"delta\":\"half answer：\"}\n\ndata: {\"type\":\"response.output_item.done\",\"response_id\":\"chatcmpl-a7e5b222f6ba448aaabd676421c05906\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"messages_0\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"half answer：\"}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"chatcmpl-a7e5b222f6ba448aaabd676421c05906\",\"object\":\"response\",\"model\":\"swe-2-1\",\"created_at\":1797614778,\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"messages_0\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"half answer：\"}]}],\"output_text\":\"half answer：\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0}}}\n\n"
+
+      at <anonymous> (tests/windsurf-responses-translation.test.ts:409:16)
+(fail) Responses fails a payload stream that ends without a stop reason [1.95ms]
+<-- POST /v1/messages
+--> POST /v1/messages 200 1ms
+<-- POST /v1/messages
+--> POST /v1/messages 200 0ms
+(pass) Messages preserves Devin thinking blocks and their signature types through tool replay (stream=false native=false) [3.43ms]
+<-- POST /v1/messages
+--> POST /v1/messages 200 1ms
+<-- POST /v1/messages
+--> POST /v1/messages 200 0ms
+(pass) Messages preserves Devin thinking blocks and their signature types through tool replay (stream=true native=false) [3.03ms]
+<-- POST /v1/messages
+--> POST /v1/messages 200 0ms
+482 |       headers: { "content-type": "application/json" },
+483 |       body: JSON.stringify({ ...request, stream }),
+484 |     })
+485 |     expect(response.status).toBe(200)
+486 |     if (native) {
+487 |       expect(fieldText(packets[0], 2)).toContain("Stable instructions")
+                                             ^
+error: Received value must be an array type, or both received and expected values must be strings.
+      at <anonymous> (tests/windsurf-responses-translation.test.ts:487:40)
+(fail) Messages preserves Devin thinking blocks and their signature types through tool replay (stream=false native=true) [1.96ms]
+<-- POST /v1/messages
+--> POST /v1/messages 200 1ms
+482 |       headers: { "content-type": "application/json" },
+483 |       body: JSON.stringify({ ...request, stream }),
+484 |     })
+485 |     expect(response.status).toBe(200)
+486 |     if (native) {
+487 |       expect(fieldText(packets[0], 2)).toContain("Stable instructions")
+                                             ^
+error: Received value must be an array type, or both received and expected values must be strings.
+      at <anonymous> (tests/windsurf-responses-translation.test.ts:487:40)
+(fail) Messages preserves Devin thinking blocks and their signature types through tool replay (stream=true native=true) [1.70ms]
+<-- POST /v1/chat/completions
+--> POST /v1/chat/completions 200 1ms
+(pass) Gemini tool replay restores an omitted thought only for the original conversation and model [2.33ms]
+<-- POST /v1/responses
+[error] Error occurred: previous_response_not_found: full input replay required
+  at translateCall (src/services/protocols/wire-pairs.ts:595:15)
+  at createTranslatedCall (src/services/protocols/wire-pairs.ts:489:24)
+  at execute (src/services/dispatch/shared.ts:414:7)
+  at run (node:async_hooks:144:29)
+  at executeWithFailover (src/services/dispatch/failover.ts:308:30)
+--> POST /v1/responses 400 1ms
+(pass) chained Responses deltas are rejected before a stateless Windsurf request [2.32ms]
+<-- POST /v1/chat/completions
+--> POST /v1/chat/completions 200 0ms
+<-- POST /v1/chat/completions
+--> POST /v1/chat/completions 200 0ms
+(pass) Chat output caps and required tool schemas survive Windsurf encoding [2.36ms]
+<-- POST /v1/chat/completions
+--> POST /v1/chat/completions 200 9ms
+(pass) Windsurf structured output bridge returns validated json_schema content (stream=false) [10.31ms]
+<-- POST /v1/chat/completions
+--> POST /v1/chat/completions 200 5ms
+(pass) Windsurf structured output bridge returns validated json_object content (stream=false) [7.31ms]
+<-- POST /v1/chat/completions
+[warn] [dispatch/chat] Request failed during execution: {"target":"windsurf-responses-test::windsurf-credential::chat","status":502,"retryAfter":null,"message":"Windsurf output does not match response_format JSON Schema"}
+[error] Error occurred: Windsurf output does not match response_format JSON Schema
+  at formatError (src/services/windsurf/structured-output.ts:21:14)
+  at createWindsurfStructuredOutput (src/services/windsurf/structured-output.ts:154:13)
+--> POST /v1/chat/completions 502 4ms
+(pass) Windsurf structured output rejects missing required query before success (stream=false) [5.29ms]
+<-- POST /v1/chat/completions
+[warn] [dispatch/chat] Request failed during execution: {"target":"windsurf-responses-test::windsurf-credential::chat","status":502,"retryAfter":null,"message":"Windsurf returned invalid JSON for response_format"}
+[error] Error occurred: Windsurf returned invalid JSON for response_format
+  at formatError (src/services/windsurf/structured-output.ts:21:14)
+  at createWindsurfStructuredOutput (src/services/windsurf/structured-output.ts:148:13)
+--> POST /v1/chat/completions 502 3ms
+(pass) Windsurf structured output rejects invalid JSON before success (stream=false) [5.28ms]
+<-- POST /v1/chat/completions
+[warn] [dispatch/chat] Request failed during execution: {"target":"windsurf-responses-test::windsurf-credential::chat","status":502,"retryAfter":null,"message":"Windsurf output does not match response_format JSON Schema"}
+[error] Error occurred: Windsurf output does not match response_format JSON Schema
+  at formatError (src/services/windsurf/structured-output.ts:21:14)
+  at createWindsurfStructuredOutput (src/services/windsurf/structured-output.ts:154:13)
+--> POST /v1/chat/completions 502 3ms
+(pass) Windsurf json_object rejects an array inside a valid envelope (stream=false) [4.51ms]
+<-- POST /v1/chat/completions
+--> POST /v1/chat/completions 200 3ms
+(pass) Windsurf structured output preserves real auto tool calls (stream=false) [4.50ms]
+<-- POST /v1/chat/completions
+--> POST /v1/chat/completions 200 3ms
+(pass) Windsurf structured output bridge returns validated json_schema content (stream=true) [4.58ms]
+<-- POST /v1/chat/completions
+--> POST /v1/chat/completions 200 2ms
+(pass) Windsurf structured output bridge returns validated json_object content (stream=true) [3.69ms]
+<-- POST /v1/chat/completions
+[warn] [dispatch/chat] Request failed during execution: {"target":"windsurf-responses-test::windsurf-credential::chat","status":502,"retryAfter":null,"message":"Windsurf output does not match response_format JSON Schema"}
+[error] Error occurred: Windsurf output does not match response_format JSON Schema
+  at formatError (src/services/windsurf/structured-output.ts:21:14)
+  at createWindsurfStructuredOutput (src/services/windsurf/structured-output.ts:154:13)
+--> POST /v1/chat/completions 502 2ms
+(pass) Windsurf structured output rejects missing required query before success (stream=true) [3.68ms]
+<-- POST /v1/chat/completions
+[warn] [dispatch/chat] Request failed during execution: {"target":"windsurf-responses-test::windsurf-credential::chat","status":502,"retryAfter":null,"message":"Windsurf returned invalid JSON for response_format"}
+[error] Error occurred: Windsurf returned invalid JSON for response_format
+  at formatError (src/services/windsurf/structured-output.ts:21:14)
+  at createWindsurfStructuredOutput (src/services/windsurf/structured-output.ts:148:13)
+--> POST /v1/chat/completions 502 3ms
+(pass) Windsurf structured output rejects invalid JSON before success (stream=true) [3.68ms]
+<-- POST /v1/chat/completions
+[warn] [dispatch/chat] Request failed during execution: {"target":"windsurf-responses-test::windsurf-credential::chat","status":502,"retryAfter":null,"message":"Windsurf output does not match response_format JSON Schema"}
+[error] Error occurred: Windsurf output does not match response_format JSON Schema
+  at formatError (src/services/windsurf/structured-output.ts:21:14)
+  at createWindsurfStructuredOutput (src/services/windsurf/structured-output.ts:154:13)
+--> POST /v1/chat/completions 502 3ms
+(pass) Windsurf json_object rejects an array inside a valid envelope (stream=true) [6.38ms]
+<-- POST /v1/chat/completions
+--> POST /v1/chat/completions 200 3ms
+(pass) Windsurf structured output preserves real auto tool calls (stream=true) [4.72ms]
+<-- POST /v1/chat/completions
+[error] Error occurred: Invalid or unsupported response_format JSON Schema
+  at formatError (src/services/windsurf/structured-output.ts:21:14)
+  at createWindsurfStructuredOutput (src/services/windsurf/structured-output.ts:68:11)
+  at createWindsurfChatCompletionsOnce (src/services/windsurf/create-chat-completions.ts:654:12)
+  at <anonymous> (src/services/protocols/once-adapter.ts:80:30)
+  at <anonymous> (src/services/protocols/registry.ts:82:34)
+  at run (node:async_hooks:144:29)
+  at withStreamDiagnosticAttempt (src/lib/stream-diagnostics.ts:517:30)
+  at execute (src/services/dispatch/shared.ts:414:7)
+  at run (node:async_hooks:144:29)
+  at executeWithFailover (src/services/dispatch/failover.ts:308:30)
+--> POST /v1/chat/completions 400 2ms
+(pass) Windsurf malformed structured schema fails before any fetch [3.54ms]
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+(pass) Codex WebSocket chat fallback asks for full replay, then translates a self-contained turn [6.23ms]
+<-- GET /v1/responses
+--> GET /v1/responses 200 0ms
+(pass) a socket continues a store:false turn by previous_response_id [4.50ms]
+<-- POST /v1/chat/completions
+--> POST /v1/chat/completions 200 0ms
+(pass) Windsurf Chat keeps late reasoning out of visible content (stream=false) [1.76ms]
+<-- POST /v1/responses
+--> POST /v1/responses 200 1ms
+(pass) Responses to Windsurf preserves Codex instructions, namespace tools and replay (stream=false) [2.07ms]
+<-- POST /v1/chat/completions
+--> POST /v1/chat/completions 200 1ms
+(pass) Windsurf Chat keeps late reasoning out of visible content (stream=true) [1.75ms]
+<-- POST /v1/responses
+--> POST /v1/responses 200 0ms
+(pass) Responses to Windsurf preserves Codex instructions, namespace tools and replay (stream=true) [1.94ms]
+
+tests/windsurf-collect-parity.test.ts:
+(pass) windsurf non-streaming collector > actual adapter preserves per-block thinking signatures false text [0.32ms]
+(pass) windsurf non-streaming collector > actual adapter preserves per-block thinking signatures false tool [0.10ms]
+(pass) windsurf non-streaming collector > actual adapter preserves per-block thinking signatures true text [0.23ms]
+(pass) windsurf non-streaming collector > actual adapter preserves per-block thinking signatures true tool [0.15ms]
+(pass) windsurf non-streaming collector > actual adapter normalizes interleaved tool snapshots and incremental args (stream=%s) [0.29ms]
+(pass) windsurf non-streaming collector > actual adapter normalizes interleaved tool snapshots and incremental args (stream=%s) [0.14ms]
+(pass) windsurf non-streaming collector > structured `collected` path matches the JSON fallback exactly [0.13ms]
+(pass) windsurf non-streaming collector > signature replay metadata is bounded and refreshes existing keys [0.60ms]
+(pass) windsurf non-streaming collector > enforces one response budget across tools [1.11ms]
+(pass) windsurf non-streaming collector > enforces one response budget across mixed [0.87ms]
+(pass) windsurf non-streaming collector > bounds empty tool calls as well as their byte budget [1.20ms]
+626 |             if (choice?.delta?.content) contents.push(choice.delta.content)
+627 |           }
+628 |           expect(contents.join("")).toBe("half answer：")
+629 |           expect(finishReasons).toEqual(["length"])
+630 |         } else {
+631 |           expect(result.choices[0]?.finish_reason).toBe("length")
+                                                         ^
+error: expect(received).toBe(expected)
+
+Expected: "length"
+Received: "stop"
+
+      at <anonymous> (tests/windsurf-collect-parity.test.ts:631:52)
+(fail) windsurf non-streaming collector > maps INCOMPLETE and PARTIAL stop reasons to length (stream=false) [0.36ms]
+653 |                 model: MODEL,
+654 |                 messages: [{ role: "user", content: "hi" }],
+655 |                 stream: false,
+656 |               },
+657 |             ),
+658 |           ).rejects.toThrow("without a stop reason")
+                          ^
+error: expect(received).rejects.toThrow(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (tests/windsurf-collect-parity.test.ts:658:21)
+(fail) windsurf non-streaming collector > rejects a payload stream without a stop reason (stream=false) [0.21ms]
+728 |               // drain until the error frame surfaces
+729 |             }
+730 |           }
+731 |           return result
+732 |         }
+733 |         await expect(run()).rejects.toThrow("STOP_REASON_ERROR")
+                                          ^
+error: expect(received).rejects.toThrow(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (tests/windsurf-collect-parity.test.ts:733:37)
+(fail) windsurf non-streaming collector > rejects STOP_REASON_ERROR instead of completing (stream=false) [0.16ms]
+(pass) windsurf non-streaming collector > maps FUNCTION_CALL stop reason to tool_calls (stream=false) [0.14ms]
+624 |             const choice = chunk.choices?.[0]
+625 |             if (choice?.finish_reason) finishReasons.push(choice.finish_reason)
+626 |             if (choice?.delta?.content) contents.push(choice.delta.content)
+627 |           }
+628 |           expect(contents.join("")).toBe("half answer：")
+629 |           expect(finishReasons).toEqual(["length"])
+                                      ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "length",
++   "stop",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (tests/windsurf-collect-parity.test.ts:629:33)
+(fail) windsurf non-streaming collector > maps INCOMPLETE and PARTIAL stop reasons to length (stream=true) [0.09ms]
+674 |               if (event.data) seen.push(event.data)
+675 |             }
+676 |           } catch (error) {
+677 |             failure = error
+678 |           }
+679 |           expect(failure).toBeInstanceOf(Error)
+                                ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class Error]
+Received value: undefined
+
+      at <anonymous> (tests/windsurf-collect-parity.test.ts:679:27)
+(fail) windsurf non-streaming collector > rejects a payload stream without a stop reason (stream=true) [2.32ms]
+728 |               // drain until the error frame surfaces
+729 |             }
+730 |           }
+731 |           return result
+732 |         }
+733 |         await expect(run()).rejects.toThrow("STOP_REASON_ERROR")
+                                          ^
+error: expect(received).rejects.toThrow(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (tests/windsurf-collect-parity.test.ts:733:37)
+(fail) windsurf non-streaming collector > rejects STOP_REASON_ERROR instead of completing (stream=true) [0.12ms]
+(pass) windsurf non-streaming collector > maps FUNCTION_CALL stop reason to tool_calls (stream=true) [0.06ms]
+
+15 tests failed:
+(fail) Devin Messages prompt boundaries > retains system and text cache boundaries and repairs interrupted tools in order [0.72ms]
+(fail) Windsurf proto — buildRequest fingerprint > produces oh-my-pi aligned top-level and metadata fields [0.22ms]
+(fail) Windsurf proto — buildRequest fingerprint > forwards historical reasoning_content as reasoning_text [0.18ms]
+(fail) parseChatStreamFrame - UsageMetadata field mapping > maps every StopReason enum value without hiding truncation or errors [0.11ms]
+(fail) Responses to native Messages replays unsigned reasoning and preserves xhigh effort [9.62ms]
+(fail) Responses reports an INCOMPLETE stop reason as incomplete instead of completed [2.37ms]
+(fail) Responses fails a payload stream that ends without a stop reason [1.95ms]
+(fail) Messages preserves Devin thinking blocks and their signature types through tool replay (stream=false native=true) [1.96ms]
+(fail) Messages preserves Devin thinking blocks and their signature types through tool replay (stream=true native=true) [1.70ms]
+(fail) windsurf non-streaming collector > maps INCOMPLETE and PARTIAL stop reasons to length (stream=false) [0.36ms]
+(fail) windsurf non-streaming collector > rejects a payload stream without a stop reason (stream=false) [0.21ms]
+(fail) windsurf non-streaming collector > rejects STOP_REASON_ERROR instead of completing (stream=false) [0.16ms]
+(fail) windsurf non-streaming collector > maps INCOMPLETE and PARTIAL stop reasons to length (stream=true) [0.09ms]
+(fail) windsurf non-streaming collector > rejects a payload stream without a stop reason (stream=true) [2.32ms]
+(fail) windsurf non-streaming collector > rejects STOP_REASON_ERROR instead of completing (stream=true) [0.12ms]
+
+ 88 pass
+ 15 fail
+ 514 expect() calls
+Ran 103 tests across 4 files. [281.00ms]

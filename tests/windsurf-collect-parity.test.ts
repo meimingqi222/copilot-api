@@ -145,6 +145,70 @@ function toStream(
   })() as unknown as AsyncIterable<WindsurfStreamEvent>
 }
 
+function contentFrame(text: string): Uint8Array {
+  const frame = new ProtobufEncoder()
+  frame.writeString(3, text)
+  return encodeConnectFrame(frame.toUint8Array(), false)
+}
+
+function stopFrame(reason: number): Uint8Array {
+  const frame = new ProtobufEncoder()
+  frame.writeVarint(5, reason)
+  return encodeConnectFrame(frame.toUint8Array(), false)
+}
+
+function toolFrame(): Uint8Array {
+  const call = new ProtobufEncoder()
+  call.writeString(1, "call_stop")
+  call.writeString(2, "read_file")
+  call.writeString(3, "{}")
+  const frame = new ProtobufEncoder()
+  frame.writeMessage(6, call)
+  return encodeConnectFrame(frame.toUint8Array(), false)
+}
+
+function eosFrame(): Uint8Array {
+  const eos = encodeConnectFrame(new TextEncoder().encode("{}"), false)
+  eos[0] = 2
+  return eos
+}
+
+function adapterConnection(id: string): ProviderConnection {
+  return {
+    id,
+    name: id,
+    protocol: "windsurf-native",
+    baseUrl: "",
+    enabled: true,
+    priority: 0,
+    createdAt: 0,
+    metadata: {
+      provider: "windsurf",
+      settings: { baseUrl: "https://windsurf.test" },
+    },
+    credentials: [
+      {
+        id,
+        authMode: "bearer",
+        value: "test-key",
+        enabled: true,
+        status: "ready",
+        createdAt: 0,
+      },
+    ],
+  }
+}
+
+function mockWindsurfResponse(body: Uint8Array): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    const url = String(input instanceof Request ? input.url : input)
+    if (!url.includes("GetUserJwt")) return new Response(body)
+    const auth = new ProtobufEncoder()
+    auth.writeString(1, "test-jwt")
+    return new Response(auth.toUint8Array())
+  }) as typeof fetch
+}
+
 describe("windsurf non-streaming collector", () => {
   test.each(
     [false, true].flatMap((stream) =>
@@ -205,6 +269,11 @@ describe("windsurf non-streaming collector", () => {
         frame(10, `second-${stream}-${separator}-longer-`),
         frame(10, "end"),
         frame(3, "answer"),
+        (() => {
+          const stop = new ProtobufEncoder()
+          stop.writeVarint(5, separator === "tool" ? 10 : 2)
+          return encodeConnectFrame(stop.toUint8Array(), false)
+        })(),
         eos,
       ])
       globalThis.fetch = (async (input: string | URL | Request) => {
@@ -520,4 +589,190 @@ describe("windsurf non-streaming collector", () => {
     )
     expect(closed).toBe(true)
   })
+
+  for (const stream of [false, true]) {
+    test(`maps INCOMPLETE and PARTIAL stop reasons to length (stream=${stream})`, async () => {
+      const originalFetch = globalThis.fetch
+      globalThis.fetch = mockWindsurfResponse(
+        Buffer.concat([
+          contentFrame("half answer："),
+          stopFrame(1),
+          eosFrame(),
+        ]),
+      )
+      try {
+        const connection = adapterConnection("stop-length")
+        const result = await createWindsurfChatCompletionsOnce(
+          { connection, credential: connection.credentials[0]! },
+          {
+            model: MODEL,
+            messages: [{ role: "user", content: "hi" }],
+            stream,
+          },
+        )
+        if (Symbol.asyncIterator in result) {
+          const finishReasons: Array<string | null> = []
+          const contents: Array<string> = []
+          for await (const event of result) {
+            if (!event.data || event.data === "[DONE]") continue
+            const chunk = JSON.parse(event.data) as {
+              choices?: Array<{
+                finish_reason?: string | null
+                delta?: { content?: string }
+              }>
+            }
+            const choice = chunk.choices?.[0]
+            if (choice?.finish_reason) finishReasons.push(choice.finish_reason)
+            if (choice?.delta?.content) contents.push(choice.delta.content)
+          }
+          expect(contents.join("")).toBe("half answer：")
+          expect(finishReasons).toEqual(["length"])
+        } else {
+          expect(result.choices[0]?.finish_reason).toBe("length")
+          expect(result.choices[0]?.message.content).toBe("half answer：")
+        }
+      } finally {
+        globalThis.fetch = originalFetch
+        clearDevinUserJwtCacheForTest()
+      }
+    })
+
+    test(`rejects a payload stream without a stop reason (stream=${stream})`, async () => {
+      const originalFetch = globalThis.fetch
+      globalThis.fetch = mockWindsurfResponse(
+        Buffer.concat([contentFrame("half answer："), eosFrame()]),
+      )
+      try {
+        const connection = adapterConnection("stop-missing")
+        const credential = connection.credentials[0]!
+        if (!stream) {
+          await expect(
+            createWindsurfChatCompletionsOnce(
+              { connection, credential },
+              {
+                model: MODEL,
+                messages: [{ role: "user", content: "hi" }],
+                stream: false,
+              },
+            ),
+          ).rejects.toThrow("without a stop reason")
+        } else {
+          const result = await createWindsurfChatCompletionsOnce(
+            { connection, credential },
+            {
+              model: MODEL,
+              messages: [{ role: "user", content: "hi" }],
+              stream: true,
+            },
+          )
+          if (!(Symbol.asyncIterator in result))
+            throw new Error("expected a streaming response")
+          const seen: Array<string> = []
+          let failure: unknown
+          try {
+            for await (const event of result) {
+              if (event.data) seen.push(event.data)
+            }
+          } catch (error) {
+            failure = error
+          }
+          expect(failure).toBeInstanceOf(Error)
+          expect((failure as Error).message).toContain("without a stop reason")
+          expect(seen).not.toContain("[DONE]")
+          const chunks = seen
+            .filter((data) => data !== "[DONE]")
+            .map(
+              (data) =>
+                JSON.parse(data) as {
+                  choices?: Array<{
+                    finish_reason?: string | null
+                    delta?: { content?: string }
+                  }>
+                },
+            )
+          expect(
+            chunks
+              .map((chunk) => chunk.choices?.[0]?.delta?.content ?? "")
+              .join(""),
+          ).toBe("half answer：")
+          expect(
+            chunks.some(
+              (chunk) => chunk.choices?.[0]?.finish_reason === "stop",
+            ),
+          ).toBe(false)
+        }
+      } finally {
+        globalThis.fetch = originalFetch
+        clearDevinUserJwtCacheForTest()
+      }
+    })
+
+    test(`rejects STOP_REASON_ERROR instead of completing (stream=${stream})`, async () => {
+      const originalFetch = globalThis.fetch
+      globalThis.fetch = mockWindsurfResponse(
+        Buffer.concat([contentFrame("partial"), stopFrame(13), eosFrame()]),
+      )
+      try {
+        const connection = adapterConnection("stop-error")
+        const run = async () => {
+          const result = await createWindsurfChatCompletionsOnce(
+            { connection, credential: connection.credentials[0]! },
+            {
+              model: MODEL,
+              messages: [{ role: "user", content: "hi" }],
+              stream,
+            },
+          )
+          if (Symbol.asyncIterator in result) {
+            for await (const _event of result) {
+              // drain until the error frame surfaces
+            }
+          }
+          return result
+        }
+        await expect(run()).rejects.toThrow("STOP_REASON_ERROR")
+      } finally {
+        globalThis.fetch = originalFetch
+        clearDevinUserJwtCacheForTest()
+      }
+    })
+
+    test(`maps FUNCTION_CALL stop reason to tool_calls (stream=${stream})`, async () => {
+      const originalFetch = globalThis.fetch
+      globalThis.fetch = mockWindsurfResponse(
+        Buffer.concat([toolFrame(), stopFrame(10), eosFrame()]),
+      )
+      try {
+        const connection = adapterConnection("stop-tool")
+        const result = await createWindsurfChatCompletionsOnce(
+          { connection, credential: connection.credentials[0]! },
+          {
+            model: MODEL,
+            messages: [{ role: "user", content: "hi" }],
+            stream,
+          },
+        )
+        if (Symbol.asyncIterator in result) {
+          const finishReasons: Array<string | null> = []
+          for await (const event of result) {
+            if (!event.data || event.data === "[DONE]") continue
+            const chunk = JSON.parse(event.data) as {
+              choices?: Array<{ finish_reason?: string | null }>
+            }
+            const finish = chunk.choices?.[0]?.finish_reason
+            if (finish) finishReasons.push(finish)
+          }
+          expect(finishReasons).toEqual(["tool_calls"])
+        } else {
+          expect(result.choices[0]?.finish_reason).toBe("tool_calls")
+          expect(result.choices[0]?.message.tool_calls?.[0]?.id).toBe(
+            "call_stop",
+          )
+        }
+      } finally {
+        globalThis.fetch = originalFetch
+        clearDevinUserJwtCacheForTest()
+      }
+    })
+  }
 })

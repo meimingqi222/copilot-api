@@ -83,6 +83,26 @@ function encodeTextFrame(text: string): Uint8Array {
   return encodeConnectFrame(frame.toUint8Array(), false)
 }
 
+function encodeStopFrame(reason = 2): Uint8Array {
+  const frame = new ProtobufEncoder()
+  frame.writeVarint(5, reason)
+  return encodeConnectFrame(frame.toUint8Array(), false)
+}
+
+function encodeEosFrame(): Uint8Array {
+  const eos = encodeConnectFrame(new TextEncoder().encode("{}"), false)
+  eos[0] = 2
+  return eos
+}
+
+function encodeCompleteText(text: string, reason = 2): Uint8Array {
+  return Buffer.concat([
+    encodeTextFrame(text),
+    encodeStopFrame(reason),
+    encodeEosFrame(),
+  ])
+}
+
 function createSlowBody(
   signal?: AbortSignal,
   firstChunk?: Uint8Array,
@@ -161,7 +181,7 @@ describe("Windsurf first-frame resilience", () => {
       return new Response(
         requestUrl(url).includes("GetUserJwt") ?
           encodeAuthResponse("proxy-jwt")
-        : encodeTextFrame("proxied answer"),
+        : encodeCompleteText("proxied answer"),
       )
     }) as typeof fetch
     const result = await createWindsurfChatCompletionsOnce(
@@ -204,7 +224,7 @@ describe("Windsurf first-frame resilience", () => {
               { code: "invalid_argument", message: "try a different model" },
               { status: 400 },
             )
-          : new Response(encodeTextFrame("recovered"))
+          : new Response(encodeCompleteText("recovered"))
       }) as typeof fetch
       const result = await createWindsurfChatCompletionsOnce(
         { connection, credential },
@@ -317,7 +337,9 @@ describe("Windsurf first-frame resilience", () => {
           if (!auth) chatCalls++
           if (healthy)
             return new Response(
-              auth ? encodeAuthResponse("jwt") : encodeTextFrame("recovered"),
+              auth ?
+                encodeAuthResponse("jwt")
+              : encodeCompleteText("recovered"),
             )
           const signal = init?.signal
           signal?.addEventListener(
@@ -477,6 +499,7 @@ describe("Windsurf first-frame resilience", () => {
                 }
                 if (!finalText) return
                 controller.enqueue(encodeTextFrame(finalText))
+                controller.enqueue(encodeStopFrame())
                 controller.enqueue(eos)
                 controller.close()
               },
@@ -522,6 +545,7 @@ describe("Windsurf first-frame resilience", () => {
       const body = Buffer.concat([
         encodeConnectFrame(details.toUint8Array(), false),
         ...Array.from({ length: 100 }, () => encodeTextFrame("PRIVATE_TEXT")),
+        encodeStopFrame(10),
         eos,
       ])
       globalThis.fetch = (async (url: string | URL | Request) =>
@@ -547,7 +571,7 @@ describe("Windsurf first-frame resilience", () => {
         outcome: "completed",
         phase: "streaming",
         readBytes: body.byteLength,
-        frames: 101,
+        frames: 102,
         contentEvents: 100,
         reasoningEvents: 1,
         toolEvents: 2,
@@ -663,6 +687,7 @@ describe("Windsurf first-frame resilience", () => {
                   encodeTextFrame(phase === 2 ? "partial" : "recovered"),
                 )
                 if (phase !== 2) {
+                  controller.enqueue(encodeStopFrame())
                   const eos = encodeConnectFrame(
                     new TextEncoder().encode("{}"),
                     false,
@@ -735,7 +760,7 @@ describe("Windsurf first-frame resilience", () => {
           new Response(createSlowBody(init?.signal ?? undefined)),
         )
       }
-      return Promise.resolve(new Response(encodeTextFrame("recovered")))
+      return Promise.resolve(new Response(encodeCompleteText("recovered")))
     }) as typeof fetch
 
     const result = await createWindsurfChatCompletionsOnce(

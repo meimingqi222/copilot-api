@@ -51,6 +51,35 @@ function fieldText(
   return raw ? new TextDecoder().decode(raw) : undefined
 }
 
+function useNativeMessagesModel(): void {
+  const native = structuredClone(connection)
+  native.models = [
+    {
+      publicId: "swe-2-1",
+      upstreamId: "swe-2-1-high",
+      name: "SWE 2.1",
+      vendor: "windsurf",
+      endpoints: ["chat", "messages"],
+      enabled: true,
+      pickerEnabled: true,
+      metadata: {
+        windsurfVariants: {
+          defaultEffort: "high",
+          byEffort: {
+            high: "swe-2-1-high",
+            xhigh: "swe-2-1-xhigh",
+            max: "swe-2-1-max",
+          },
+          contextTier: "standard",
+          lane: "standard",
+        },
+      },
+    },
+  ]
+  upsertProviderConnection(native)
+  cacheModels()
+}
+
 test("Windsurf shares developer-to-system normalization without mutating caller history", async () => {
   const payload: ChatCompletionsPayload = {
     model: "deepseek-v4-1-flash",
@@ -228,7 +257,15 @@ beforeEach(async () => {
       })
       const trailer = encodeConnectFrame(new TextEncoder().encode("{}"), false)
       trailer[0] = 2
-      return new Response(Buffer.concat([...frames, trailer]))
+      const stop = new ProtobufEncoder()
+      stop.writeVarint(5, 10)
+      return new Response(
+        Buffer.concat([
+          ...frames,
+          encodeConnectFrame(stop.toUint8Array(), false),
+          trailer,
+        ]),
+      )
     }
     const frame = new ProtobufEncoder()
     frame.writeString(9, "Synthetic reasoning")
@@ -263,6 +300,114 @@ afterEach(async () => {
   statsStore.clearUsageStatsForTest()
   redirectPathsToDir(originalDir)
   await fs.rm(testDir, { recursive: true, force: true })
+})
+
+test("Responses to native Messages replays unsigned reasoning and preserves xhigh effort", async () => {
+  useNativeMessagesModel()
+  const response = await server.request("http://localhost/v1/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "swe-2-1",
+      stream: true,
+      instructions: "Native system instructions",
+      reasoning: { effort: "xhigh" },
+      input: [
+        { role: "user", content: "Read a file" },
+        {
+          type: "reasoning",
+          summary: [{ type: "summary_text", text: "Historical reasoning" }],
+        },
+        {
+          type: "function_call",
+          call_id: "call_prev",
+          name: "read_file",
+          arguments: "{}",
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_prev",
+          output: "result",
+        },
+        { role: "user", content: "Continue" },
+      ],
+    }),
+  })
+  expect(response.status).toBe(200)
+  const body = await response.text()
+  expect(body).toContain("response.completed")
+  expect(packets).toHaveLength(1)
+  const packet = packets[0]
+  expect(fieldText(packet, 21)).toBe("swe-2-1-xhigh")
+  expect(fieldText(packet, 2)).toContain("Native system instructions")
+  const prompts = packet
+    .filter((node) => node.field === 3)
+    .map((node) => node.sub ?? [])
+  const assistant = prompts.find((nodes) =>
+    nodes.some((node) => node.field === 6),
+  )!
+  expect(fieldText(assistant, 11)).toBe("Historical reasoning")
+  expect(assistant.some((node) => node.field === 12)).toBe(false)
+  expect(
+    prompts.some(
+      (nodes) => fieldText(nodes, 3) === "Native system instructions",
+    ),
+  ).toBe(false)
+})
+
+test("Responses reports an INCOMPLETE stop reason as incomplete instead of completed", async () => {
+  useNativeMessagesModel()
+  const content = new ProtobufEncoder()
+  content.writeString(3, "half answer：")
+  const stop = new ProtobufEncoder()
+  stop.writeVarint(5, 1)
+  const eos = encodeConnectFrame(new TextEncoder().encode("{}"), false)
+  eos[0] = 2
+  thinkingReply = Buffer.concat([
+    encodeConnectFrame(content.toUint8Array(), false),
+    encodeConnectFrame(stop.toUint8Array(), false),
+    eos,
+  ])
+  const response = await server.request("http://localhost/v1/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "swe-2-1",
+      stream: true,
+      input: [{ role: "user", content: "hi" }],
+    }),
+  })
+  expect(response.status).toBe(200)
+  const body = await response.text()
+  expect(body).toContain("half answer：")
+  expect(body).toContain("response.incomplete")
+  expect(body).not.toContain("response.completed")
+})
+
+test("Responses fails a payload stream that ends without a stop reason", async () => {
+  useNativeMessagesModel()
+  const content = new ProtobufEncoder()
+  content.writeString(3, "half answer：")
+  const eos = encodeConnectFrame(new TextEncoder().encode("{}"), false)
+  eos[0] = 2
+  thinkingReply = Buffer.concat([
+    encodeConnectFrame(content.toUint8Array(), false),
+    eos,
+  ])
+  const response = await server.request("http://localhost/v1/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "swe-2-1",
+      stream: true,
+      input: [{ role: "user", content: "hi" }],
+    }),
+  })
+  expect(response.status).toBe(200)
+  const body = await response.text()
+  expect(body).toContain("half answer：")
+  expect(body).toContain("without a stop reason")
+  expect(body).not.toContain("response.completed")
 })
 
 test.each([
@@ -339,16 +484,15 @@ test.each([
     })
     expect(response.status).toBe(200)
     if (native) {
+      expect(fieldText(packets[0], 2)).toContain("Stable instructions")
       const upstreamPrompts = packets[0]
         .filter((node) => node.field === 3)
         .map((node) => node.sub!)
       expect(
         upstreamPrompts.some(
-          (fields) =>
-            fieldText(fields, 3) === "Stable instructions"
-            && fields.some((node) => node.field === 8),
+          (fields) => fieldText(fields, 3) === "Stable instructions",
         ),
-      ).toBe(true)
+      ).toBe(false)
     }
     let content: Array<Record<string, unknown>>
     if (!stream)

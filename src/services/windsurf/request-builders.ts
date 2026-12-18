@@ -291,7 +291,7 @@ function writeChatMessagePrompt(
     request.writeNested(3, (prompt) => {
       prompt.writeString(
         1,
-        `bot-${deterministicUuid(`${cascadeId}\0${index}\0assistant`)}`,
+        deterministicUuid(`${cascadeId}\0${index}\0assistant`),
       )
       prompt.writeVarint(2, ChatMessageSource.SYSTEM)
       if (content.text) prompt.writeString(3, content.text)
@@ -533,7 +533,6 @@ function buildConfiguration(payload: ChatCompletionsPayload): ProtobufEncoder {
   for (const pattern of stopPatterns) {
     cfg.writeString(9, pattern)
   }
-  cfg.writeDouble(11, 1) // fim_eot_prob_threshold
   return cfg
 }
 
@@ -716,25 +715,17 @@ export async function buildRequest(opts: {
       `<tool_descriptions>\n${described.join("\n")}\n</tool_descriptions>`
     : ""
   let prompts: Array<WindsurfPrompt>
+  let systemPromptText: string
   if (opts.messagesPayload) {
     const native = windsurfMessagesPrompts(opts.messagesPayload)
     prompts = orderWindsurfPrompts(native.messages)
-    const at = prompts.findIndex((message) => message.role === "user")
-    const instructions =
-      toolInstructions ?
-        [
-          { role: "user" as const, content: toolInstructions },
-          ...native.instructions,
-        ]
-      : native.instructions
-    prompts.splice(at < 0 ? 0 : at, 0, ...instructions)
+    systemPromptText =
+      native.instructions
+        .map((message) => serializeMessageContent(message.content).text)
+        .filter(hasText)
+        .join("\n\n") || DEFAULT_WINDSURF_SYSTEM_PROMPT
   } else {
-    request.writeString(
-      2,
-      [toolInstructions, resolveSystemPrompt(payload)]
-        .filter(Boolean)
-        .join("\n\n"),
-    )
+    systemPromptText = resolveSystemPrompt(payload)
     const firstTurn = payload.messages.findIndex(
       (message) => message.role !== "system",
     )
@@ -744,6 +735,14 @@ export async function buildRequest(opts: {
       : payload.messages.slice(firstTurn).flatMap(splitAssistantThinking),
     )
   }
+  // GetChatMessageRequest.prompt (field 2) is the single system prompt slot;
+  // the native CLI and oh-my-pi put every instruction there. System blocks
+  // must never ride the conversation as USER prompts (that changes the turn
+  // framing the model sees).
+  const promptField = [toolInstructions, systemPromptText]
+    .filter(Boolean)
+    .join("\n\n")
+  request.writeString(2, promptField)
   if (opts.unsigned) prompts = prompts.map(withoutWindsurfSignature)
   let signedThinking = false
   let estimatedTokens = 0
@@ -786,10 +785,7 @@ export async function buildRequest(opts: {
     request.writeMessage(10, definition)
     estimatedTokens += Math.ceil(definition.toUint8Array().byteLength / 4)
   }
-  if (!opts.messagesPayload)
-    estimatedTokens += Math.ceil(
-      Buffer.byteLength(toolInstructions + resolveSystemPrompt(payload)) / 4,
-    )
+  estimatedTokens += Math.ceil(Buffer.byteLength(promptField) / 4)
 
   request.writeBool(11, !opts.parallelToolCalls) // disable_parallel_tool_calls
   request.writeMessage(12, buildToolChoice(payload))

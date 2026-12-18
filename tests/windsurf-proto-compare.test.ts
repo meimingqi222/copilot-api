@@ -191,9 +191,6 @@ describe("Devin Messages prompt boundaries", () => {
     const text = (nodes: typeof fields, field: number) =>
       new TextDecoder().decode(nodes.find((node) => node.field === field)?.raw)
     expect(prompts.map((nodes) => text(nodes, 3))).toEqual([
-      expect.stringContaining("Long description ".repeat(700).trim()),
-      "Stable",
-      "Second instruction",
       "First",
       "Second",
       "",
@@ -201,11 +198,14 @@ describe("Devin Messages prompt boundaries", () => {
       "Tool use was interrupted and did not produce a result.",
       "Continue",
     ])
+    expect(text(fields, 2)).toContain("Long description ".repeat(700).trim())
+    expect(text(fields, 2)).toContain("Stable")
+    expect(text(fields, 2)).toContain("Second instruction")
     expect(
       prompts.map((nodes) => nodes.some((node) => node.field === 8)),
-    ).toEqual([false, true, false, false, true, false, false, false, false])
-    expect(text(prompts[6], 7)).toBe("call-B")
-    expect(text(prompts[7], 7)).toBe("call-A")
+    ).toEqual([false, true, false, false, false, false])
+    expect(text(prompts[3], 7)).toBe("call-B")
+    expect(text(prompts[4], 7)).toBe("call-A")
     const tools = fields.filter((node) => node.field === 10)
     expect(text(parseMessage(tools[0].raw!, 0, 0), 2)).toContain(
       "<tool_descriptions>",
@@ -382,7 +382,7 @@ describe("Windsurf proto — buildRequest fingerprint", () => {
     expect(fp.toolCount).toBe(1)
     expect(fp.messageCount).toBe(1)
     expect(fp.hasSystemPrompt).toBe(true)
-    expect(fp.configurationFields).toEqual([1, 2, 3, 5, 7, 8, 11])
+    expect(fp.configurationFields).toEqual([1, 2, 3, 5, 7, 8])
 
     expect(fp.metadata.f1).toBe("devin-cli")
     expect(fp.metadata.f12).toBe("chisel")
@@ -467,7 +467,9 @@ describe("Windsurf proto — buildRequest fingerprint", () => {
     })
 
     expect(assistantMessageFields(decodeFramedPayload(built))).toContain(11)
-    expect(assistantMessageId(decodeFramedPayload(built))).toMatch(/^bot-/)
+    expect(assistantMessageId(decodeFramedPayload(built))).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    )
   })
 
   test("keeps reasoning-only assistant history", async () => {

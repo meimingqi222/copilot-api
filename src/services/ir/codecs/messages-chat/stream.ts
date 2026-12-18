@@ -35,6 +35,14 @@ function messagesStop(reason: string | null | undefined): IRStop | undefined {
   return { reason: "complete", raw: reason }
 }
 
+function messagesEndStatus(
+  stop: IRStop | undefined,
+  ended: boolean,
+): "completed" | "incomplete" {
+  if (stop?.reason === "max_tokens") return "incomplete"
+  return ended || stop ? "completed" : "incomplete"
+}
+
 function toMessagesStop(
   stop?: IRStop,
 ):
@@ -246,14 +254,14 @@ export async function* decodeMessagesStream(
       if (event.usage) yield { type: "usage", usage: updateUsage(event.usage) }
     } else if (event.type === "message_stop") {
       ended = true
-      yield { type: "message_end", stop, status: "completed" }
+      yield { type: "message_end", stop, status: messagesEndStatus(stop, true) }
     }
   }
   if (started && !ended)
     yield {
       type: "message_end",
       stop: stop ?? { reason: "incomplete" },
-      status: stop ? "completed" : "incomplete",
+      status: messagesEndStatus(stop, false),
     }
 }
 

@@ -125,6 +125,8 @@ interface RequestEncodeContext {
   preserveHistoricalReasoning?: boolean
   /** Native Chat extensions can retain the source's ordered thinking blocks. */
   preserveReasoningOrder?: boolean
+  /** Target selects its model tier from the Messages effort; do not narrow it. */
+  preserveReasoningEffort?: boolean
   replayReasoningText?: boolean
 }
 
@@ -195,6 +197,7 @@ const messagesSpec: WireSpec = {
       stream: ctx.stream,
       issuer: ctx.issuer,
       replayReasoningText: ctx.replayReasoningText,
+      preserveReasoningEffort: ctx.preserveReasoningEffort,
     }),
   decodeResult: (response) =>
     decodeMessagesResponse(
@@ -614,6 +617,7 @@ async function translateCall(
     model: routeTarget.upstreamModelId,
     issuer: connection.id,
     replayReasoningText,
+    ...(traits.preservesReasoningEffort && { preserveReasoningEffort: true }),
     ...(traits.acceptsFiles && { supports: { files: true } }),
     ...(cacheControlPolicy && {
       cacheControlPolicy,
@@ -693,6 +697,7 @@ async function translateCall(
     issuer: connection.id,
     preserveHistoricalReasoning,
     preserveReasoningOrder: traits.preservesReasoningOrder === true,
+    preserveReasoningEffort: traits.preservesReasoningEffort === true,
     replayReasoningText,
   })
   let targetRequest =

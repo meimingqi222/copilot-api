@@ -12,7 +12,10 @@ import { createOnceAdapter } from "./once-adapter"
 
 export const windsurfNativeAdapter = createOnceAdapter({
   protocol: "windsurf-native",
-  translation: { preservesReasoningOrder: true },
+  translation: {
+    preservesReasoningOrder: true,
+    preservesReasoningEffort: true,
+  },
   resolveDispatchModel: (target) => target.publicModelId,
   chat: createWindsurfChatCompletionsOnce,
   messages: createWindsurfMessagesOnce,
