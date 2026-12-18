@@ -372,7 +372,7 @@ const i18n = {
       "system.zcodeBrowserDownload": "已下载 {done} / {total}",
       "system.accountWarmup": "Claude / Codex / Antigravity 定时预热",
       "system.accountWarmupHint":
-        "默认关闭。对没有活动 5 小时窗口的可用账号发送真实请求，提示词为 Reply only OK.，尝试提前启动窗口；会消耗额度，不能增加额度或绕过周限额。Antigravity 分别检查 Gemini 与 Claude/GPT 额度池，窗口信息不明确时跳过；不保证上游从首次请求开始计时。",
+        "默认关闭。开启后通常每 5 分钟检查一次上游额度。仅当 5 小时窗口已重置或尚未启动时，才发送一条真实消息「hi」尝试启动新窗口。预热会消耗额度，实际重置时间以上游为准。",
       "system.warmupModel.claude": "Claude 预热模型",
       "system.warmupModel.codex": "Codex 预热模型",
       "system.warmupModel.antigravityGemini": "Antigravity · Gemini 池预热模型",
@@ -397,7 +397,7 @@ const i18n = {
       "system.warmupTimeZoneHint":
         "每日预热时刻按所选时区执行，保存 IANA 名称并自动遵循夏令时；列表展示当前 UTC 偏移。更换浏览器或访问者不会自动改变配置。",
       "system.warmupScheduleHint":
-        "按所选时区每天执行，最多 24 个时刻。服务需保持运行；仅补偿 5 分钟内错过的时刻，同账号每个时刻最多尝试一次，失败不自动重发。建议按实际工作时间设置，不保证每天获得四轮额度。结果记录在服务日志中。",
+        "每天最多设置 24 个优先时刻。到点会额外检查，错过后 1 小时内仍优先预热。其他时间若距下一时刻不足 5 小时，则等待。每个账号的每个额度池在 5 小时内最多尝试发送一次，发送失败也不重发。",
       "system.performanceDetails": "详细性能指标",
       "system.performanceDetailsHint":
         "记录首输出、首文本、首写入和协议转换耗时。关闭仅影响新请求，基础 TPS、用量与原有 TTFT 仍保留。",
@@ -2688,7 +2688,7 @@ const i18n = {
       "system.zcodeBrowserDownload": "Downloaded {done} / {total}",
       "system.accountWarmup": "Scheduled Claude / Codex / Antigravity warmup",
       "system.accountWarmupHint":
-        "Off by default. Sends a real request with Reply only OK. to an available account without an active 5-hour window to try to start it early. Uses allowance; cannot increase quotas or bypass weekly limits. Antigravity checks Gemini and Claude/GPT pools separately and skips unclear windows. First-use window timing is not guaranteed.",
+        'Off by default. Normally checks upstream usage every 5 minutes. Only when the 5-hour window has reset or has not started does it send a real message ("hi") to try to start a new window. This uses quota. The provider determines when it resets.',
       "system.warmupModel.claude": "Claude warmup model",
       "system.warmupModel.codex": "Codex warmup model",
       "system.warmupModel.antigravityGemini": "Antigravity · Gemini pool model",
@@ -2715,7 +2715,7 @@ const i18n = {
       "system.warmupTimeZoneHint":
         "Daily warmup times use the selected IANA time zone and follow daylight saving changes. Offsets shown are current. A different browser or visitor never changes the saved zone automatically.",
       "system.warmupScheduleHint":
-        "Runs daily in the selected time zone, up to 24 times. Keep the server running; missed times are caught up only within 5 minutes. Each account is attempted once per time, with no automatic resend on failure. Match your working hours; four daily allowances are not guaranteed. Results appear in server logs.",
+        "Set up to 24 daily priority times. Each triggers an extra check and takes priority for an hour. Otherwise, warmup waits if the next time is less than 5 hours away. Each account gets at most one attempt per pool in 5 hours, even if sending fails.",
       "system.performanceDetails": "Detailed performance metrics",
       "system.performanceDetailsHint":
         "Measure first output, text, write and translation timings. Disabling affects new requests only; basic TPS, usage and original TTFT remain.",

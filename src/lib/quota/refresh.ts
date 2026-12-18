@@ -70,6 +70,8 @@ export async function refreshProviderQuota(
 interface QuotaRefreshState {
   attemptedAt: number
   pending?: Promise<QuotaSnapshot | undefined>
+  /** Consecutive failed reads; reset by a successful one. */
+  failures: number
 }
 
 const refreshState = new WeakMap<ProviderConnection, QuotaRefreshState>()
@@ -95,6 +97,12 @@ export function refreshManagedQuota(
   if (previous?.pending) return previous.pending
   let interval = runtime.quota?.refreshIntervalMs ?? 5 * 60_000
   if (options.force) interval = 30_000
+  // A forced read can shorten normal polling, never the backoff after a 429.
+  if (previous?.failures) {
+    const minutes = Math.min(15, 2 ** (previous.failures - 1))
+    if (now - previous.attemptedAt < minutes * 60_000)
+      return Promise.resolve(connection.credentials[0]?.quota)
+  }
   const lastRead = Math.max(
     previous?.attemptedAt ?? 0,
     connection.credentials[0]?.quota?.fetchedAt ?? 0,
@@ -102,13 +110,19 @@ export function refreshManagedQuota(
   if (lastRead && now - lastRead < interval) {
     return Promise.resolve(connection.credentials[0]?.quota)
   }
-  const entry: QuotaRefreshState = { attemptedAt: now }
+  const entry: QuotaRefreshState = {
+    attemptedAt: now,
+    failures: 0,
+  }
   const isCurrent = quotaRefreshIsCurrent(connection)
   refreshState.set(connection, entry)
   entry.pending = Promise.resolve()
     .then(() => refresh(connection, AbortSignal.timeout(20_000)))
     .catch(async (error: unknown) => {
-      if (isCurrent()) await noteReadingFailure(connection, error)
+      if (isCurrent()) {
+        entry.failures = (previous?.failures ?? 0) + 1
+        await noteReadingFailure(connection, error)
+      }
       throw error
     })
     .finally(() => {

@@ -283,6 +283,39 @@ test("failed refresh keeps the last snapshot and does not retry every scheduler 
   expect(reads).toBe(2)
 })
 
+test("a rate-limited read backs off even when the caller forces it", async () => {
+  const connection = await account()
+  fail = true
+  let now = Date.now()
+  for (const minutes of [1, 2, 4, 8, 15, 15]) {
+    await expect(
+      refreshManagedQuota(connection, { now, force: true }),
+    ).rejects.toThrow("quota unavailable")
+    now += minutes * 60_000
+    await refreshManagedQuota(connection, { now: now - 1, force: true })
+  }
+  expect(reads).toBe(6)
+})
+
+test("a successful read clears the failure backoff", async () => {
+  const connection = await account()
+  fail = true
+  const now = Date.now()
+  await expect(refreshManagedQuota(connection, { now })).rejects.toThrow()
+  expect(reads).toBe(1)
+  fail = false
+  await refreshManagedQuota(connection, { now: now + 61_000, force: true })
+  expect(reads).toBe(2)
+  fail = true
+  await expect(
+    refreshManagedQuota(connection, { now: now + 91_000, force: true }),
+  ).rejects.toThrow()
+  await expect(
+    refreshManagedQuota(connection, { now: now + 151_000, force: true }),
+  ).rejects.toThrow()
+  expect(reads).toBe(4)
+})
+
 test("配额恢复立即解除 429 留下的持久冷却和 rest（Codex 5 小时窗口）", async () => {
   const connection = await account()
   const credential = connection.credentials[0]

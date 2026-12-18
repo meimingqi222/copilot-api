@@ -38,22 +38,13 @@ export type WarmupPool = keyof ReturnType<
   typeof getSystemSettings
 >["accountWarmup"]["models"]
 
-/**
- * Warm only when the five hour window is effectively untouched: more than this
- * percentage of it is left. Requiring the window to have expired meant an
- * account with a trickle of traffic could never be warmed, because any usage
- * at all kept a window open.
- */
-const WARMUP_MIN_REMAINING_PERCENT = 99
+const WARMUP_PROMPT = "hi"
 
-function fiveHourRemainingReason(window: {
-  usedPercent?: number | null
-  windowEndMs: number
-}): string | undefined {
-  const remaining = 100 - (window.usedPercent ?? 0)
-  if (remaining > WARMUP_MIN_REMAINING_PERCENT) return undefined
-  return `five hour window has ${Math.round(remaining * 10) / 10}% left (needs more than ${WARMUP_MIN_REMAINING_PERCENT}%), resets ${new Date(window.windowEndMs).toISOString()}`
-}
+export const FIVE_HOUR_WINDOW_MS = 18_000_000
+
+const WARMUP_WINDOW_SLACK_MS = 10 * 60_000
+
+type WindowDecision = { slot: string } | string
 
 interface IdleWindowInput {
   snapshot: QuotaSnapshot
@@ -78,14 +69,34 @@ export interface WarmupTarget {
   lowCostFamilies: ReadonlyArray<RegExp>
   /** Restricts candidates to this pool; undefined accepts every model. */
   acceptsModel?: (upstreamId: string) => boolean
-  idleReason(input: IdleWindowInput): string | undefined
+  checkWindow(input: IdleWindowInput): WindowDecision
   send(input: WarmupSendInput): Promise<unknown>
 }
 
-function antigravityIdleReason(
+type QuotaWindows = ReturnType<typeof resolveClaudeQuotaWindows>
+
+function checkFiveHour(
+  window: QuotaWindows[number],
+  input: IdleWindowInput,
+): WindowDecision {
+  const reset = window.windowEndMs
+  const end = new Date(reset).toISOString()
+  if (window.usedPercent == null) return "five hour usage is unknown"
+  if (reset <= input.snapshot.fetchedAt) return { slot: `window:${end}` }
+  // A full span can be an idle estimate or a window just started elsewhere.
+  const remaining = reset - input.now
+  if (
+    window.usedPercent === 0
+    && Math.abs(remaining - FIVE_HOUR_WINDOW_MS) <= WARMUP_WINDOW_SLACK_MS
+  )
+    return { slot: `idle:${end}` }
+  return `the window runs until ${end}`
+}
+
+function antigravityWindow(
   input: IdleWindowInput,
   pool: "antigravityGemini" | "antigravityClaude",
-): string | undefined {
+): WindowDecision {
   const groups = (input.details as AntigravityQuotaSummaryPayload).groups ?? []
   const matching = groups.filter((group) => {
     const label = group.displayName || group.display_name || ""
@@ -100,56 +111,58 @@ function antigravityIdleReason(
       : `${matching.length} quota groups matched ${pool}`
   const windows = resolveAntigravityQuotaWindows({ groups: matching })
   const fiveHour = windows.find(
-    (window) => window.windowEndMs - window.windowStartMs === 18_000_000,
+    (window) =>
+      window.windowEndMs - window.windowStartMs === FIVE_HOUR_WINDOW_MS,
   )
   const weekly = windows.find(
     (window) => window.windowEndMs - window.windowStartMs === 604_800_000,
   )
   if (!fiveHour) return "five hour window is missing"
   if (!weekly) return "weekly window is missing"
-  if (fiveHour.usedPercent == null) return "five hour usage is unknown"
-  const fiveHourLeft = fiveHourRemainingReason(fiveHour)
-  if (fiveHourLeft) return fiveHourLeft
   if (weekly.usedPercent == null) return "weekly usage is unknown"
   if (weekly.usedPercent >= 100) return "weekly allowance is exhausted"
   if (weekly.windowEndMs <= input.now) return "weekly window has already ended"
-  return undefined
+  return checkFiveHour(fiveHour, input)
 }
 
-type QuotaWindows = ReturnType<typeof resolveClaudeQuotaWindows>
-
-function oauthIdleReason(
-  resolveWindows: (details: Record<string, unknown>) => QuotaWindows,
-  claudeSessionWindow: boolean,
-): (input: IdleWindowInput) => string | undefined {
+function oauthWindow(
+  resolveWindows: (
+    details: Record<string, unknown>,
+    referenceTimeMs: number,
+  ) => QuotaWindows,
+): (input: IdleWindowInput) => WindowDecision {
   return (input) => {
     // A depleted weekly allowance must never turn a warmup into paid extra usage.
     if (input.snapshot.premiumInteractionsRemaining === undefined)
       return "weekly allowance is unknown"
     if (input.snapshot.premiumInteractionsRemaining <= 0)
       return "weekly allowance is exhausted"
-    const windows = resolveWindows(input.details)
+    const windows = resolveWindows(input.details, input.snapshot.fetchedAt)
     const full = windows.find(
       (window) =>
         (window.usedPercent ?? 0) >= 100 && window.windowEndMs > input.now,
     )
     if (full)
       return `${full.id} window is at ${Math.round(full.usedPercent ?? 0)}% until ${new Date(full.windowEndMs).toISOString()}`
+    // Missing or malformed reset data must not be mistaken for an idle
+    // account: without it there is no window to align to.
     const fiveHour = windows.find((window) =>
       ["five_hour", "five-hour"].includes(window.id),
     )
-    if (fiveHour) return fiveHourRemainingReason(fiveHour)
-    // Claude explicitly returns null when the session window has not started.
-    // Missing/malformed reset data must not be mistaken for an idle account.
-    if (!claudeSessionWindow) return "quota read has no five hour window"
+    if (fiveHour) return checkFiveHour(fiveHour, input)
+    if (resolveWindows !== resolveClaudeQuotaWindows)
+      return "quota read has no five hour window"
     const raw = input.details.five_hour
-    if (raw === null) return undefined
-    if (!raw || typeof raw !== "object")
-      return "reset data is missing or malformed"
-    const window = raw as { utilization?: number; resets_at?: unknown }
-    return window.utilization === 0 && window.resets_at === null ?
-        undefined
-      : "session window has already started"
+    if (
+      raw === null
+      || (typeof raw === "object"
+        && "utilization" in raw
+        && raw.utilization === 0
+        && "resets_at" in raw
+        && raw.resets_at === null)
+    )
+      return { slot: "unstarted" }
+    return "reset data is missing or malformed"
   }
 }
 
@@ -159,7 +172,7 @@ function antigravitySender(reasoningEffort: boolean) {
       { connection, credential },
       {
         model,
-        messages: [{ role: "user", content: "Reply only OK." }],
+        messages: [{ role: "user", content: WARMUP_PROMPT }],
         max_tokens: 1,
         stream: false,
         ...(reasoningEffort ?
@@ -181,7 +194,7 @@ async function sendClaudeMessages({
     { connection, credential },
     {
       model,
-      messages: [{ role: "user", content: "Reply only OK." }],
+      messages: [{ role: "user", content: WARMUP_PROMPT }],
       max_tokens: 1,
       stream: false,
     },
@@ -205,7 +218,7 @@ async function sendCodexResponses({
       input: [
         {
           role: "user",
-          content: [{ type: "input_text", text: "Reply only OK." }],
+          content: [{ type: "input_text", text: WARMUP_PROMPT }],
         },
       ],
       tools: [],
@@ -223,7 +236,7 @@ const TARGETS: Record<WarmupPool, WarmupTarget> = {
     protocol: "claude-native",
     endpoint: "messages",
     lowCostFamilies: [/^claude-.*haiku(?:-|$)/i],
-    idleReason: oauthIdleReason(resolveClaudeQuotaWindows, true),
+    checkWindow: oauthWindow(resolveClaudeQuotaWindows),
     send: sendClaudeMessages,
   },
   codex: {
@@ -232,7 +245,7 @@ const TARGETS: Record<WarmupPool, WarmupTarget> = {
     endpoint: "responses",
     // These are low-cost families, not a claim about exact subscription pricing.
     lowCostFamilies: [/-luna(?:-|$)/i, /-mini(?:-|$)/i],
-    idleReason: oauthIdleReason(resolveCodexQuotaWindows, false),
+    checkWindow: oauthWindow(resolveCodexQuotaWindows),
     send: sendCodexResponses,
   },
   antigravityGemini: {
@@ -241,7 +254,7 @@ const TARGETS: Record<WarmupPool, WarmupTarget> = {
     endpoint: "chat",
     lowCostFamilies: [/^gemini-.*-flash(?:-|$)/i],
     acceptsModel: (upstreamId) => /^gemini-/i.test(upstreamId),
-    idleReason: (input) => antigravityIdleReason(input, "antigravityGemini"),
+    checkWindow: (input) => antigravityWindow(input, "antigravityGemini"),
     send: antigravitySender(true),
   },
   antigravityClaude: {
@@ -250,7 +263,7 @@ const TARGETS: Record<WarmupPool, WarmupTarget> = {
     endpoint: "chat",
     lowCostFamilies: [/^claude-.*haiku(?:-|$)/i],
     acceptsModel: (upstreamId) => /^claude-/i.test(upstreamId),
-    idleReason: (input) => antigravityIdleReason(input, "antigravityClaude"),
+    checkWindow: (input) => antigravityWindow(input, "antigravityClaude"),
     send: antigravitySender(false),
   },
 }

@@ -1,0 +1,194 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/account-warmup.test.ts:
+175 |   expect(requests).toEqual([])
+176 |   enable()
+177 |   await Promise.all([runAccountWarmups(), runAccountWarmups()])
+178 |   await runAccountWarmups()
+179 |   expect(requests).toEqual(["claude/claude-haiku-4-5", "codex/gpt-6-luna"])
+180 |   expect(connection("claude").metadata?.accountWarmup).toMatchObject({
+                                                             ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "slot": "unstarted:2026-10-15",
++   "attemptedAt": 1792105230000,
++   "error": undefined,
++   "model": "claude-haiku-4-5",
++   "pools": {
++     "claude": {
++       "attemptedAt": 1792105230000,
++       "error": undefined,
++       "model": "claude-haiku-4-5",
++       "slot": "Asia/Shanghai/2026-10-16/07:00",
++       "status": "succeeded",
++     },
++   },
++   "slot": "Asia/Shanghai/2026-10-16/07:00",
+    "status": "succeeded",
+  }
+
+- Expected  - 1
++ Received  + 13
+
+      at <anonymous> (tests/account-warmup.test.ts:180:56)
+(fail) off by default; each native account warms its window once, including concurrent ticks [4.74ms]
+197 |   const codex = snapshots.codex.details!.rate_limit as {
+198 |     primary_window: { reset_at: number }
+199 |   }
+200 |   codex.primary_window.reset_at = Math.floor(now / 1000) + 3 * 3600
+201 |   await runAccountWarmups()
+202 |   expect(requests).not.toContain("codex/gpt-6-luna")
+                             ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "codex/gpt-6-luna"
+Received: [ "claude/claude-haiku-4-5", "codex/gpt-6-luna" ]
+
+      at <anonymous> (tests/account-warmup.test.ts:202:24)
+(fail) a running window is left alone; an ended window is warmed once [0.75ms]
+(pass) a window that has ended is warmed again once the next one starts [0.67ms]
+(pass) active windows, exhausted weekly quotas, disabled accounts and missing native models are skipped [0.80ms]
+[warn] Account warmup skipped for "codex": quota unavailable
+[warn] Account warmup failed for "claude": temporary upstream error
+[warn] Account warmup failed for "codex": temporary upstream error
+(pass) failed or stale quota reads cannot trigger inference; upstream failures are recorded without resending [1.06ms]
+296 |   now = Date.parse("2026-10-16T16:01:00Z") // 00:01 Shanghai, the next day.
+297 |   snapshots.claude.fetchedAt = snapshots.codex.fetchedAt = now
+298 |   await runAccountWarmups()
+299 |   await runAccountWarmups()
+300 |   expect(requests).toHaveLength(2)
+301 |   expect(connection("codex").metadata?.accountWarmup).toMatchObject({
+                                                            ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "slot": "window:2026-10-15T23:00:29.000Z",
++   "attemptedAt": 1792166460000,
++   "error": undefined,
++   "model": "gpt-6-luna",
++   "pools": {
++     "codex": {
++       "attemptedAt": 1792166460000,
++       "error": undefined,
++       "model": "gpt-6-luna",
++       "slot": "Asia/Shanghai/2026-10-16/23:59",
++       "status": "succeeded",
++     },
++   },
++   "slot": "Asia/Shanghai/2026-10-16/23:59",
++   "status": "succeeded",
+  }
+
+- Expected  - 1
++ Received  + 14
+
+      at <anonymous> (tests/account-warmup.test.ts:301:55)
+(fail) a window is warmed once, and the same window is not replayed on a later tick [0.64ms]
+(pass) unknown or malformed window resets are not treated as idle windows [0.47ms]
+341 |       endpoints: ["responses"],
+342 |     },
+343 |   )
+344 |   await runAccountWarmups()
+345 |   expect(requests).toEqual(["claude/claude-haiku-4-5", "codex/gpt-6-luna"])
+346 |   expect(messages.mock.calls[0][1]).toMatchObject({
+                                          ^
+error: expect(received).toMatchObject(expected)
+
+  {
+    "max_tokens": 1,
+    "messages": [
+      {
+-       "content": "hi",
++       "content": "Reply only OK.",
+        "role": "user",
+      },
+    ],
++   "model": "claude-haiku-4-5",
++   "stream": false,
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (tests/account-warmup.test.ts:346:37)
+(fail) auto selection skips expensive, disabled and wrong-endpoint models; Luna wins over Mini [0.56ms]
+(pass) exact upstream overrides are respected without fallback; discovered effort levels override templates [0.94ms]
+(pass) Antigravity pools warm independently, do not cross pools and persist per-pool dedup [0.80ms]
+499 |   // A five hour window with time left on it is not warmable yet: the warm-up
+500 |   // starts the next window, so it waits until this one is nearly over.
+501 |   groups[0].buckets[0].resetTime = new Date(now + 3600_000).toISOString()
+502 |   groups[1].buckets.shift()
+503 |   await runAccountWarmups()
+504 |   expect(requests).toEqual([])
+                         ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   "ag/gemini-3.8-flash",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (tests/account-warmup.test.ts:504:20)
+(fail) Antigravity busy, unknown and weekly-only windows skip; explicit models cannot cross pools [0.40ms]
+(pass) model changes during quota refresh or persistence prevent sending the old selection [0.40ms]
+(pass) equivalent model objects replaced during quota refresh still warm exactly once [0.57ms]
+(pass) equivalent model objects replaced during persistence still warm exactly once [1.77ms]
+(pass) an in-place upstream model change during quota refresh prevents sending [0.52ms]
+(pass) Gemini warmup uses a supported low thinking level for gemini-3.1-pro on the wire [0.63ms]
+(pass) Gemini warmup uses a supported low thinking level for gemini-3.8-flash on the wire [0.44ms]
+(pass) warmup catalog lists enabled native upstream IDs once, recommends low-cost families first and separates pools [0.73ms]
+(pass) a tick that sends nothing still explains itself: one reason per connection, durable and write-once [0.66ms]
+(pass) a skipped connection does not block the others, and a later window reports again [0.59ms]
+(pass) a resting credential, a disabled account and a missing model each name their own reason [0.56ms]
+786 |     expect(requests).not.toContain("codex/gpt-6-luna")
+787 |     const lines = info.mock.calls.map((call) => String(call[0]))
+788 |     expect(
+789 |       lines.filter((line) => line.startsWith("Account warmup skipped for")),
+790 |     ).toHaveLength(1)
+791 |     expect(lines.find((line) => line.includes("the window runs"))).toMatch(
+                                                                         ^
+error: Received value must be a string: undefined
+      at <anonymous> (tests/account-warmup.test.ts:791:68)
+(fail) a window that is nearly over is left alone; only an ended one is warmed [0.47ms]
+(pass) connections whose protocol is never warmed are excluded from the slot line and never reported [0.52ms]
+[warn] Account warmup failed for "codex": HTTP 429 {"error":{"message":"usage limit reached"}}
+(pass) a failed warmup keeps the upstream body so the reason survives the log [0.51ms]
+(pass) a model list replaced during the quota read does not abort the warmup [0.45ms]
+(pass) auto mode warms the newest model of the cheapest family, and names a missing configured model [0.87ms]
+968 |     primary().primary_window.reset_at = Math.floor(now / 1000) + seconds
+969 |   }
+970 |   // A window with an hour left is running: it is left alone.
+971 |   setResetIn(3600)
+972 |   await runAccountWarmups()
+973 |   expect(requests).not.toContain("codex/gpt-6-luna")
+                             ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "codex/gpt-6-luna"
+Received: [ "claude/claude-haiku-4-5", "codex/gpt-6-luna" ]
+
+      at <anonymous> (tests/account-warmup.test.ts:973:24)
+(fail) a window the upstream reports as not started is warmable [0.50ms]
+ 995 |   // warmed: it will have ended before that time.
+ 996 |   now = Date.parse("2026-10-15T23:20:00Z")
+ 997 |   enable(["17:00"])
+ 998 |   codex.primary_window.reset_at = Math.floor(now / 1000) - 1
+ 999 |   await runAccountWarmups()
+1000 |   expect(requests).toContain("codex/gpt-6-luna")
+                          ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "codex/gpt-6-luna"
+Received: []
+
+      at <anonymous> (tests/account-warmup.test.ts:1000:20)
+(fail) a window that would run past the next configured time is held back [0.56ms]
+
+ 20 pass
+ 8 fail
+ 70 expect() calls
+Ran 28 tests across 1 file. [113.00ms]
