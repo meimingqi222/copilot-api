@@ -10,6 +10,7 @@ import {
   type ClaudeCliRunContext,
 } from "~/services/claude/cli/bridge"
 import { setClaudeCliTestHooks } from "~/services/claude/cli/binary"
+import { setEffortTimeoutForTest } from "~/services/claude/cli/controls"
 import { runRegistry } from "~/services/claude/cli/run-registry"
 import {
   setClaudeCallbackBaseUrl,
@@ -264,15 +265,20 @@ describe("Claude CLI persistent sessions", () => {
     }
   }, 20_000)
   test("restarts with full history after an effort acknowledgment timeout", async () => {
-    process.env.FAKE_CLAUDE_IGNORE_CONTROL = "1"
-    const request = payload()
-    const first = await collectClaudeCliMessages(context, request)
-    const second = await collectClaudeCliMessages(context, {
-      ...nextPayload(request, first),
-      output_config: { effort: "high" },
-    })
-    expect(detail(second).pid).not.toBe(detail(first).pid)
-    expect(JSON.stringify(detail(second).input)).toContain("first question")
+    setEffortTimeoutForTest(40)
+    try {
+      process.env.FAKE_CLAUDE_IGNORE_CONTROL = "1"
+      const request = payload()
+      const first = await collectClaudeCliMessages(context, request)
+      const second = await collectClaudeCliMessages(context, {
+        ...nextPayload(request, first),
+        output_config: { effort: "high" },
+      })
+      expect(detail(second).pid).not.toBe(detail(first).pid)
+      expect(JSON.stringify(detail(second).input)).toContain("first question")
+    } finally {
+      setEffortTimeoutForTest()
+    }
   }, 15000)
   test("cancels a pending effort update and releases the process", async () => {
     process.env.FAKE_CLAUDE_IGNORE_CONTROL = "1"

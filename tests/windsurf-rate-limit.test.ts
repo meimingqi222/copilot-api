@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 
 import { resetAdaptiveRateLimiterForTest } from "~/lib/rate-limit"
+import { setWindsurfRetryDelayForTest } from "~/services/windsurf/create-chat-completions"
 import {
   WindsurfUpstreamError,
   classifyWindsurfErrorText,
@@ -176,9 +177,11 @@ describe("windsurf fetchWithRetry", () => {
 
   beforeEach(() => {
     fetchCalls = []
+    setWindsurfRetryDelayForTest(0)
   })
 
   afterEach(() => {
+    setWindsurfRetryDelayForTest()
     globalThis.fetch = originalFetch
   })
 

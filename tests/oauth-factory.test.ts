@@ -20,6 +20,7 @@ import {
   FACTORY_API_EU_BASE,
   factoryApiBase,
   pollFactoryDeviceAuthorization,
+  setFactoryPollDelayForTest,
   startFactoryDeviceFlow,
 } from "~/services/oauth/factory"
 import {
@@ -138,17 +139,22 @@ describe("factory device flow", () => {
       })
     }) as unknown as typeof fetch
 
-    const bundle = await pollFactoryDeviceAuthorization({
-      device_code: "dc-123",
-      user_code: "USER-1",
-      verification_uri: "https://factory.ai/device",
-      interval: 0,
-    })
-    expect(bundle.accessToken).toBe("at-1")
-    expect(bundle.refreshToken).toBe("rt-1")
-    expect(bundle.organizationId).toBe("org_active")
-    expect(bundle.region).toBe("eu")
-    expect(calls).toBe(2)
+    setFactoryPollDelayForTest(async () => {})
+    try {
+      const bundle = await pollFactoryDeviceAuthorization({
+        device_code: "dc-123",
+        user_code: "USER-1",
+        verification_uri: "https://factory.ai/device",
+        interval: 0,
+      })
+      expect(bundle.accessToken).toBe("at-1")
+      expect(bundle.refreshToken).toBe("rt-1")
+      expect(bundle.organizationId).toBe("org_active")
+      expect(bundle.region).toBe("eu")
+      expect(calls).toBe(2)
+    } finally {
+      setFactoryPollDelayForTest()
+    }
   })
 })
 

@@ -112,6 +112,13 @@ export async function openQoderRequest(
   })()
 }
 
+const DEFAULT_QUEUE_PING_INTERVAL_MS = 10_000
+let queuePingIntervalMs = DEFAULT_QUEUE_PING_INTERVAL_MS
+
+export function setQueuePingIntervalForTest(ms?: number): void {
+  queuePingIntervalMs = ms ?? DEFAULT_QUEUE_PING_INTERVAL_MS
+}
+
 async function* keepQueueAlive(
   ready: Promise<{
     source: AsyncIterable<CopilotStreamEvent> | undefined
@@ -126,7 +133,7 @@ async function* keepQueueAlive(
       const result = await Promise.race([
         ready,
         new Promise<undefined>((resolve) => {
-          timer = setTimeout(() => resolve(undefined), 10_000)
+          timer = setTimeout(() => resolve(undefined), queuePingIntervalMs)
         }),
       ])
       if (result) {

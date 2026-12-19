@@ -4,6 +4,7 @@ import {
   beforeEach,
   describe,
   expect,
+  setSystemTime,
   test,
 } from "bun:test"
 import { createHash } from "node:crypto"
@@ -176,8 +177,6 @@ describe("admin password auto-hash in .env", () => {
   })
 })
 
-const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
-
 describe("api key brute-force shield", () => {
   const ATTACKER = "203.0.113.99"
 
@@ -189,6 +188,7 @@ describe("api key brute-force shield", () => {
   })
 
   afterEach(() => {
+    setSystemTime()
     state.users = originalUsers
     state.legacyApiKey = originalApiKey
     resetLoginProtectionForTest()
@@ -199,7 +199,8 @@ describe("api key brute-force shield", () => {
       authorization: "Bearer sk-invalid-key",
       "x-forwarded-for": ATTACKER,
     }
-    const pauseMs = 1100
+    const baseMs = Date.now()
+    setSystemTime(baseMs)
     // Lockout arms on the 5th failure (same graduated schedule as admin
     // login). Requests are spaced out: after 3 failures a 1s pacing gate
     // applies, so this also exercises that gate implicitly.
@@ -208,7 +209,7 @@ describe("api key brute-force shield", () => {
         new Request("http://localhost/v1/models", { headers }),
       )
       expect(res.status).toBe(401)
-      await pause(pauseMs)
+      setSystemTime(baseMs + (i + 1) * 1100)
     }
     const locked = await server.fetch(
       new Request("http://localhost/v1/models", { headers }),
@@ -225,13 +226,14 @@ describe("api key brute-force shield", () => {
       authorization: "Bearer wrong-key",
       "x-forwarded-for": ATTACKER,
     }
-    const pauseMs = 1100
+    const baseMs = Date.now()
+    setSystemTime(baseMs)
     for (let i = 0; i < 4; i++) {
       const res = await server.fetch(
         new Request("http://localhost/v1/models", { headers }),
       )
       expect(res.status).toBe(401)
-      await pause(pauseMs)
+      setSystemTime(baseMs + (i + 1) * 1100)
     }
     const locked = await server.fetch(
       new Request("http://localhost/v1/models", { headers }),

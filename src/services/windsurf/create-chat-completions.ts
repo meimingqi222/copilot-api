@@ -134,7 +134,14 @@ function isTransientFetchError(error: unknown): boolean {
   return status >= 500
 }
 
+let retryDelayOverrideMs: number | undefined
+
+export function setWindsurfRetryDelayForTest(ms?: number): void {
+  retryDelayOverrideMs = ms
+}
+
 function computeRetryDelayMs(attempt: number): number {
+  if (retryDelayOverrideMs !== undefined) return retryDelayOverrideMs
   const base = FETCH_BASE_DELAY_MS * 2 ** (attempt - 1)
   const capped = Math.min(base, FETCH_MAX_DELAY_MS)
   // ±25% jitter to avoid thundering herd
