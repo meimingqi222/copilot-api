@@ -10,6 +10,8 @@ function adminApp() {
     initialized: false,
     visitedViews: {},
     quotaDisplayMode: "remaining",
+    _quotaDisplayModePromise: null,
+    _quotaDisplayModeFetchedAt: 0,
     toasts: [],
     lang: I18n.currentLang(),
     sidebarOpen: false,
@@ -89,13 +91,29 @@ function adminApp() {
       }
     },
 
-    async loadQuotaDisplayMode() {
-      try {
-        const data = await API.request("/system-config")
-        this.quotaDisplayMode = data.settings.quotaDisplayMode || "remaining"
-      } catch (error) {
-        console.warn("Failed to load quota display preference:", error)
+    async loadQuotaDisplayMode(force = false) {
+      if (
+        !force
+        && this._quotaDisplayModeFetchedAt
+        && Date.now() - this._quotaDisplayModeFetchedAt < 10_000
+      ) {
+        return
       }
+      if (this._quotaDisplayModePromise) {
+        return this._quotaDisplayModePromise
+      }
+      this._quotaDisplayModePromise = (async () => {
+        try {
+          const data = await API.request("/system-config")
+          this.quotaDisplayMode = data.settings.quotaDisplayMode || "remaining"
+          this._quotaDisplayModeFetchedAt = Date.now()
+        } catch (error) {
+          console.warn("Failed to load quota display preference:", error)
+        } finally {
+          this._quotaDisplayModePromise = null
+        }
+      })()
+      return this._quotaDisplayModePromise
     },
 
     async refreshQuotaInBackground() {

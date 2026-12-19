@@ -41,7 +41,7 @@
         }, FAILSAFE_MS)
       })()
     </script>
-    <script src="/admin/static/js/i18n.js?v=0.7.36"></script>
+    <script src="/admin/static/js/i18n.js?v=0.7.37"></script>
     <script src="/admin/static/js/api.js?v=0.7.5"></script>
     <script src="/admin/static/js/admin-icons.js?v=0.7.0"></script>
     <script src="/admin/static/js/view-helpers.js?v=0.7.6"></script>
@@ -1892,6 +1892,9 @@
                               type="text"
                               class="input flex-1 min-w-0 font-mono text-xs py-1 px-2 h-8"
                               placeholder="http://127.0.0.1:18090"
+                              autocomplete="off"
+                              data-bwignore="true"
+                              data-1p-ignore="true"
                               :value="account.proxyUrl ?? ''"
                               @change="saveAccountProxyUrl(account, $event.target.value)"
                               :disabled="!account.enabled"
@@ -1902,190 +1905,215 @@
                             x-text="t('accounts.proxyUrlHint')"
                           ></p>
                         </div>
-                        <div
-                          x-show="account.provider === 'windsurf'"
-                          class="mb-4 p-3 bg-[var(--apple-bg-secondary)] rounded-lg"
-                        >
-                          <label
-                            class="flex items-center justify-between gap-3"
-                          >
-                            <span
-                              class="text-sm text-[var(--apple-text-secondary)]"
-                              x-text="t('accounts.provider.windsurf.cacheKeepalive')"
-                            ></span>
-                            <input
-                              type="checkbox"
-                              class="w-4 h-4"
-                              :checked="account.settings?.cacheKeepalive === true"
-                              @change="setWindsurfCacheKeepalive(account, $event.target.checked).then(() => { $el.checked = account.settings?.cacheKeepalive === true })"
-                            />
-                          </label>
-                          <p
-                            class="text-xs text-[var(--apple-text-tertiary)] mt-1"
-                            x-text="t('accounts.provider.windsurf.cacheKeepaliveHint')"
-                          ></p>
-                        </div>
-                        <!-- xAI Endpoint Toggle (CLI chat-proxy vs official API) -->
-                        <div
-                          x-show="(account.provider || 'copilot') === 'xai'"
-                          class="mb-4 p-3 bg-[var(--apple-bg-secondary)] rounded-lg"
-                        >
-                          <div class="flex items-center justify-between">
-                            <div class="flex items-center gap-2">
-                              <i
-                                data-lucide="route"
-                                class="w-4 h-4 text-[var(--apple-text-secondary)]"
-                              ></i>
-                              <span
-                                class="text-sm text-[var(--apple-text-secondary)]"
-                                x-text="t('accounts.xaiEndpoint')"
-                              ></span>
-                            </div>
-                            <button
-                              @click="toggleXaiUseApi(account)"
-                              type="button"
-                              class="btn btn-sm"
-                              :class="isXaiUsingApi(account) ? 'btn-primary' : 'btn-secondary'"
-                              x-text="isXaiUsingApi(account) ? t('accounts.xaiEndpoint.api') : t('accounts.xaiEndpoint.cli')"
-                            ></button>
-                          </div>
-                          <p
-                            class="text-xs text-[var(--apple-text-tertiary)] mt-1"
-                            x-text="t('accounts.xaiEndpointHint')"
-                          ></p>
-                        </div>
-                        <!-- Antigravity Transport Toggle (ACP vs HTTP legacy) -->
-                        <div
-                          x-show="(account.provider || 'copilot') === 'antigravity'"
-                          class="mb-4 p-3 bg-[var(--apple-bg-secondary)] rounded-lg"
-                        >
-                          <div class="flex items-center justify-between">
-                            <div class="flex items-center gap-2">
-                              <i
-                                data-lucide="route"
-                                class="w-4 h-4 text-[var(--apple-text-secondary)]"
-                              ></i>
-                              <span
-                                class="text-sm text-[var(--apple-text-secondary)]"
-                                x-text="t('accounts.antigravityTransport')"
-                              ></span>
-                            </div>
-                            <button
-                              @click="toggleAntigravityTransport(account)"
-                              type="button"
-                              class="btn btn-sm"
-                              :class="antigravityTransport(account) === 'acp' ? 'btn-primary' : 'btn-secondary'"
-                              x-text="t('accounts.antigravityTransport.' + antigravityTransport(account))"
-                            ></button>
-                          </div>
-                          <p
-                            class="text-xs text-[var(--apple-text-tertiary)] mt-1"
-                            x-text="t('accounts.antigravityTransportHint')"
-                          ></p>
-                        </div>
-                        <!-- Codex Transport Toggle (/responses vs Aeon cloud threads) -->
-                        <div
-                          x-show="account.provider === 'codex'"
-                          class="mb-4 p-3 bg-[var(--apple-bg-secondary)] rounded-lg"
-                        >
-                          <div class="flex items-center justify-between">
-                            <div class="flex items-center gap-2">
-                              <i
-                                data-lucide="route"
-                                class="w-4 h-4 text-[var(--apple-text-secondary)]"
-                              ></i>
-                              <span
-                                class="text-sm text-[var(--apple-text-secondary)]"
-                                x-text="t('accounts.codexTransport')"
-                              ></span>
-                            </div>
-                            <button
-                              @click="toggleCodexTransport(account)"
-                              type="button"
-                              class="btn btn-sm"
-                              :class="codexTransport(account) === 'aeon' ? 'btn-primary' : 'btn-secondary'"
-                              x-text="t('accounts.codexTransport.' + codexTransport(account))"
-                            ></button>
-                          </div>
-                          <p
-                            class="text-xs text-[var(--apple-text-tertiary)] mt-1"
-                            x-text="t('accounts.codexTransportHint')"
-                          ></p>
-                        </div>
-                        <!-- Available Models -->
-                        <div
-                          x-show="account.provider === 'claude'"
-                          class="mb-4 p-3 bg-[var(--apple-bg-secondary)] rounded-lg"
-                        >
-                          <div class="flex items-center justify-between">
-                            <div class="flex items-center gap-2">
-                              <i
-                                data-lucide="route"
-                                class="w-4 h-4 text-[var(--apple-text-secondary)]"
-                              ></i>
-                              <span
-                                class="text-sm text-[var(--apple-text-secondary)]"
-                                x-text="t('accounts.claudeTransport')"
-                              ></span>
-                            </div>
-                            <button
-                              @click="toggleClaudeTransport(account)"
-                              type="button"
-                              class="btn btn-sm"
-                              :class="claudeTransport(account) === 'cli' ? 'btn-primary' : 'btn-secondary'"
-                              x-text="t('accounts.claudeTransport.' + claudeTransport(account))"
-                            ></button>
-                          </div>
-                          <p
-                            class="text-xs text-[var(--apple-text-tertiary)] mt-1"
-                            x-text="t('accounts.claudeTransportHint')"
-                          ></p>
+                        <template x-if="account.provider === 'windsurf'">
                           <div
-                            x-show="claudeTransport(account) === 'cli'"
-                            class="mt-3"
+                            class="mb-4 p-3 bg-[var(--apple-bg-secondary)] rounded-lg"
                           >
                             <label
-                              class="text-sm text-[var(--apple-text-secondary)]"
+                              class="flex items-center justify-between gap-3"
                             >
-                              <span x-text="t('accounts.claudeCliMode')"></span>
-                              <select
-                                class="input mt-1 w-full"
-                                :value="claudeCliMode(account)"
-                                :disabled="claudeCli?.httpForced"
-                                @change="await setClaudeCliMode(account, $event.target.value); $event.target.value = claudeCliMode(account)"
-                              >
-                                <option
-                                  value="print"
-                                  x-text="t('accounts.claudeCliMode.print')"
-                                ></option>
-                                <option
-                                  value="interactive"
-                                  x-text="t('accounts.claudeCliMode.interactive')"
-                                ></option>
-                              </select>
+                              <span
+                                class="text-sm text-[var(--apple-text-secondary)]"
+                                x-text="t('accounts.provider.windsurf.cacheKeepalive')"
+                              ></span>
+                              <input
+                                type="checkbox"
+                                class="w-4 h-4"
+                                :checked="account.settings?.cacheKeepalive === true"
+                                @change="setWindsurfCacheKeepalive(account, $event.target.checked).then(() => { $el.checked = account.settings?.cacheKeepalive === true })"
+                              />
                             </label>
                             <p
                               class="text-xs text-[var(--apple-text-tertiary)] mt-1"
-                              x-text="t('accounts.claudeCliModeHint')"
+                              x-text="t('accounts.provider.windsurf.cacheKeepaliveHint')"
                             ></p>
                           </div>
-                          <p
-                            x-show="claudeCliStatus(account)"
-                            role="status"
-                            class="text-xs mt-2 p-2 rounded-lg"
-                            :class="claudeCliStatus(account) === 'missing' ? 'bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300' : 'text-[var(--apple-text-secondary)]'"
-                            x-text="claudeCliStatus(account) ? t('accounts.claudeCli.' + claudeCliStatus(account)) : ''"
-                          ></p>
-                        </div>
+                        </template>
+                        <!-- xAI Endpoint Toggle (CLI chat-proxy vs official API) -->
+                        <template
+                          x-if="(account.provider || 'copilot') === 'xai'"
+                        >
+                          <div
+                            class="mb-4 p-3 bg-[var(--apple-bg-secondary)] rounded-lg"
+                          >
+                            <div class="flex items-center justify-between">
+                              <div class="flex items-center gap-2">
+                                <i
+                                  data-lucide="route"
+                                  class="w-4 h-4 text-[var(--apple-text-secondary)]"
+                                ></i>
+                                <span
+                                  class="text-sm text-[var(--apple-text-secondary)]"
+                                  x-text="t('accounts.xaiEndpoint')"
+                                ></span>
+                              </div>
+                              <button
+                                @click="toggleXaiUseApi(account)"
+                                type="button"
+                                class="btn btn-sm"
+                                :class="isXaiUsingApi(account) ? 'btn-primary' : 'btn-secondary'"
+                                x-text="isXaiUsingApi(account) ? t('accounts.xaiEndpoint.api') : t('accounts.xaiEndpoint.cli')"
+                              ></button>
+                            </div>
+                            <p
+                              class="text-xs text-[var(--apple-text-tertiary)] mt-1"
+                              x-text="t('accounts.xaiEndpointHint')"
+                            ></p>
+                          </div>
+                        </template>
+                        <!-- Antigravity Transport Toggle (ACP vs HTTP legacy) -->
+                        <template
+                          x-if="(account.provider || 'copilot') === 'antigravity'"
+                        >
+                          <div
+                            class="mb-4 p-3 bg-[var(--apple-bg-secondary)] rounded-lg"
+                          >
+                            <div class="flex items-center justify-between">
+                              <div class="flex items-center gap-2">
+                                <i
+                                  data-lucide="route"
+                                  class="w-4 h-4 text-[var(--apple-text-secondary)]"
+                                ></i>
+                                <span
+                                  class="text-sm text-[var(--apple-text-secondary)]"
+                                  x-text="t('accounts.antigravityTransport')"
+                                ></span>
+                              </div>
+                              <button
+                                @click="toggleAntigravityTransport(account)"
+                                type="button"
+                                class="btn btn-sm"
+                                :class="antigravityTransport(account) === 'acp' ? 'btn-primary' : 'btn-secondary'"
+                                x-text="t('accounts.antigravityTransport.' + antigravityTransport(account))"
+                              ></button>
+                            </div>
+                            <p
+                              class="text-xs text-[var(--apple-text-tertiary)] mt-1"
+                              x-text="t('accounts.antigravityTransportHint')"
+                            ></p>
+                          </div>
+                        </template>
+                        <!-- Codex Transport Toggle (/responses vs Aeon cloud threads) -->
+                        <template x-if="account.provider === 'codex'">
+                          <div
+                            class="mb-4 p-3 bg-[var(--apple-bg-secondary)] rounded-lg"
+                          >
+                            <div class="flex items-center justify-between">
+                              <div class="flex items-center gap-2">
+                                <i
+                                  data-lucide="route"
+                                  class="w-4 h-4 text-[var(--apple-text-secondary)]"
+                                ></i>
+                                <span
+                                  class="text-sm text-[var(--apple-text-secondary)]"
+                                  x-text="t('accounts.codexTransport')"
+                                ></span>
+                              </div>
+                              <button
+                                @click="toggleCodexTransport(account)"
+                                type="button"
+                                class="btn btn-sm"
+                                :class="codexTransport(account) === 'aeon' ? 'btn-primary' : 'btn-secondary'"
+                                x-text="t('accounts.codexTransport.' + codexTransport(account))"
+                              ></button>
+                            </div>
+                            <p
+                              class="text-xs text-[var(--apple-text-tertiary)] mt-1"
+                              x-text="t('accounts.codexTransportHint')"
+                            ></p>
+                          </div>
+                        </template>
+                        <!-- Available Models -->
+                        <template x-if="account.provider === 'claude'">
+                          <div
+                            class="mb-4 p-3 bg-[var(--apple-bg-secondary)] rounded-lg"
+                          >
+                            <div class="flex items-center justify-between">
+                              <div class="flex items-center gap-2">
+                                <i
+                                  data-lucide="route"
+                                  class="w-4 h-4 text-[var(--apple-text-secondary)]"
+                                ></i>
+                                <span
+                                  class="text-sm text-[var(--apple-text-secondary)]"
+                                  x-text="t('accounts.claudeTransport')"
+                                ></span>
+                              </div>
+                              <button
+                                @click="toggleClaudeTransport(account)"
+                                type="button"
+                                class="btn btn-sm"
+                                :class="claudeTransport(account) === 'cli' ? 'btn-primary' : 'btn-secondary'"
+                                x-text="t('accounts.claudeTransport.' + claudeTransport(account))"
+                              ></button>
+                            </div>
+                            <p
+                              class="text-xs text-[var(--apple-text-tertiary)] mt-1"
+                              x-text="t('accounts.claudeTransportHint')"
+                            ></p>
+                            <div
+                              x-show="claudeTransport(account) === 'cli'"
+                              class="mt-3"
+                            >
+                              <label
+                                class="text-sm text-[var(--apple-text-secondary)]"
+                              >
+                                <span
+                                  x-text="t('accounts.claudeCliMode')"
+                                ></span>
+                                <select
+                                  class="input mt-1 w-full"
+                                  :value="claudeCliMode(account)"
+                                  :disabled="claudeCli?.httpForced"
+                                  @change="await setClaudeCliMode(account, $event.target.value); $event.target.value = claudeCliMode(account)"
+                                >
+                                  <option
+                                    value="print"
+                                    x-text="t('accounts.claudeCliMode.print')"
+                                  ></option>
+                                  <option
+                                    value="interactive"
+                                    x-text="t('accounts.claudeCliMode.interactive')"
+                                  ></option>
+                                </select>
+                              </label>
+                              <p
+                                class="text-xs text-[var(--apple-text-tertiary)] mt-1"
+                                x-text="t('accounts.claudeCliModeHint')"
+                              ></p>
+                            </div>
+                            <p
+                              x-show="claudeCliStatus(account)"
+                              role="status"
+                              class="text-xs mt-2 p-2 rounded-lg"
+                              :class="claudeCliStatus(account) === 'missing' ? 'bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300' : 'text-[var(--apple-text-secondary)]'"
+                              x-text="claudeCliStatus(account) ? t('accounts.claudeCli.' + claudeCliStatus(account)) : ''"
+                            ></p>
+                          </div>
+                        </template>
                         <div
                           x-show="account.availableModels && account.availableModels.length"
                           class="mb-4 flex-1"
                         >
                           <div class="flex items-center justify-between mb-1.5">
-                            <p
-                              class="text-xs text-[var(--apple-text-secondary)]"
-                              x-text="t('accounts.availableModels')"
-                            ></p>
+                            <button
+                              type="button"
+                              @click="toggleModelsExpanded(account.id)"
+                              :aria-expanded="isModelsExpanded(account.id)"
+                              class="flex items-center gap-1 text-xs text-[var(--apple-text-secondary)] hover:text-[var(--apple-text)]"
+                            >
+                              <span
+                                x-text="t('accounts.availableModels')"
+                              ></span>
+                              <span
+                                class="text-[var(--apple-text-tertiary)]"
+                                x-text="'(' + (account.availableModels?.length || 0) + ')'"
+                              ></span>
+                              <span
+                                class="text-[var(--apple-blue)] ml-1"
+                                x-text="isModelsExpanded(account.id) ? (t('accounts.hideModels') || '收起') : (t('accounts.showModels') || '展开')"
+                              ></span>
+                            </button>
                             <button
                               @click="openAccountModels(account)"
                               class="btn btn-sm btn-ghost"
@@ -2093,81 +2121,92 @@
                               x-text="t('accounts.manageModels')"
                             ></button>
                           </div>
-                          <input
-                            type="text"
-                            x-model="modelSearch[account.id]"
-                            :placeholder="t('accounts.searchModels') || '搜索模型...'"
-                            class="input text-xs mb-2 py-1 px-2 h-7 w-full"
-                          />
-                          <div
-                            class="flex flex-col gap-1 max-h-48 overflow-y-auto"
-                          >
-                            <template
-                              x-for="model in getFilteredModels(account)"
-                              :key="model.id"
-                            >
+                          <template x-if="isModelsExpanded(account.id)">
+                            <div>
+                              <input
+                                type="text"
+                                x-model="modelSearch[account.id]"
+                                autocomplete="off"
+                                data-bwignore="true"
+                                data-1p-ignore="true"
+                                :placeholder="t('accounts.searchModels') || '搜索模型...'"
+                                class="input text-xs mb-2 py-1 px-2 h-7 w-full"
+                              />
                               <div
-                                class="flex items-center justify-between gap-1 text-xs px-1.5 py-1 rounded"
-                                style="background: rgba(0, 113, 227, 0.07)"
+                                class="flex flex-col gap-1 max-h-48 overflow-y-auto"
                               >
-                                <div class="flex items-center gap-1 min-w-0">
-                                  <span
-                                    :title="model.pickerEnabled ? t('accounts.models.pickerOn') : t('accounts.models.pickerOff')"
-                                    :class="model.pickerEnabled ? 'text-[var(--apple-green)]' : 'text-[var(--apple-text-tertiary)]'"
+                                <template
+                                  x-for="model in getFilteredModels(account)"
+                                  :key="model.id"
+                                >
+                                  <div
+                                    class="flex items-center justify-between gap-1 text-xs px-1.5 py-1 rounded"
+                                    style="background: rgba(0, 113, 227, 0.07)"
                                   >
-                                    <i
-                                      :data-lucide="model.pickerEnabled ? 'eye' : 'eye-off'"
-                                      class="w-3 h-3 inline-block"
-                                    ></i>
-                                  </span>
-                                  <div class="min-w-0">
                                     <div
-                                      class="truncate font-medium"
-                                      style="color: var(--apple-blue)"
-                                      x-text="model.name || model.id"
-                                    ></div>
-                                    <div
-                                      x-show="model.name && model.name !== model.id"
-                                      class="truncate font-mono text-[10px] text-[var(--apple-text-tertiary)]"
-                                      x-text="model.id"
-                                    ></div>
-                                  </div>
-                                </div>
-                                <div class="flex items-center gap-1 shrink-0">
-                                  <span
-                                    x-show="model.vendor"
-                                    class="px-1 py-0.5 rounded text-[10px] bg-indigo-100 text-indigo-700"
-                                    x-text="model.vendor"
-                                  ></span>
-                                  <div class="flex gap-0.5 shrink-0">
-                                    <template
-                                      x-for="ep in (model.supportedEndpoints || [])"
-                                      :key="ep"
+                                      class="flex items-center gap-1 min-w-0"
                                     >
                                       <span
-                                        class="px-1 py-0.5 rounded text-[10px] font-medium"
-                                        :class="ep === '/v1/messages' ? 'bg-purple-100 text-purple-700' : 'bg-sky-100 text-sky-700'"
-                                        x-text="ep === '/v1/messages' ? 'ANT' : ep === '/chat/completions' ? 'OAI' : ep === '/responses' ? 'RSP' : ep"
-                                      ></span>
-                                    </template>
-                                    <span
-                                      x-show="!model.supportedEndpoints || !model.supportedEndpoints.length"
-                                      class="px-1 py-0.5 rounded text-[10px] bg-gray-100 text-gray-500"
-                                      >all</span
+                                        :title="model.pickerEnabled ? t('accounts.models.pickerOn') : t('accounts.models.pickerOff')"
+                                        :class="model.pickerEnabled ? 'text-[var(--apple-green)]' : 'text-[var(--apple-text-tertiary)]'"
+                                      >
+                                        <i
+                                          :data-lucide="model.pickerEnabled ? 'eye' : 'eye-off'"
+                                          class="w-3 h-3 inline-block"
+                                        ></i>
+                                      </span>
+                                      <div class="min-w-0">
+                                        <div
+                                          class="truncate font-medium"
+                                          style="color: var(--apple-blue)"
+                                          x-text="model.name || model.id"
+                                        ></div>
+                                        <div
+                                          x-show="model.name && model.name !== model.id"
+                                          class="truncate font-mono text-[10px] text-[var(--apple-text-tertiary)]"
+                                          x-text="model.id"
+                                        ></div>
+                                      </div>
+                                    </div>
+                                    <div
+                                      class="flex items-center gap-1 shrink-0"
                                     >
+                                      <span
+                                        x-show="model.vendor"
+                                        class="px-1 py-0.5 rounded text-[10px] bg-indigo-100 text-indigo-700"
+                                        x-text="model.vendor"
+                                      ></span>
+                                      <div class="flex gap-0.5 shrink-0">
+                                        <template
+                                          x-for="ep in (model.supportedEndpoints || [])"
+                                          :key="ep"
+                                        >
+                                          <span
+                                            class="px-1 py-0.5 rounded text-[10px] font-medium"
+                                            :class="ep === '/v1/messages' ? 'bg-purple-100 text-purple-700' : 'bg-sky-100 text-sky-700'"
+                                            x-text="ep === '/v1/messages' ? 'ANT' : ep === '/chat/completions' ? 'OAI' : ep === '/responses' ? 'RSP' : ep"
+                                          ></span>
+                                        </template>
+                                        <span
+                                          x-show="!model.supportedEndpoints || !model.supportedEndpoints.length"
+                                          class="px-1 py-0.5 rounded text-[10px] bg-gray-100 text-gray-500"
+                                          >all</span
+                                        >
+                                      </div>
+                                    </div>
                                   </div>
-                                </div>
+                                </template>
+                                <p
+                                  x-show="getFilteredModels(account).length === 0"
+                                  class="text-xs text-[var(--apple-text-tertiary)] text-center py-2"
+                                >
+                                  <span
+                                    x-text="t('accounts.noModelsFound') || '未找到匹配的模型'"
+                                  ></span>
+                                </p>
                               </div>
-                            </template>
-                            <p
-                              x-show="getFilteredModels(account).length === 0"
-                              class="text-xs text-[var(--apple-text-tertiary)] text-center py-2"
-                            >
-                              <span
-                                x-text="t('accounts.noModelsFound') || '未找到匹配的模型'"
-                              ></span>
-                            </p>
-                          </div>
+                            </div>
+                          </template>
                         </div>
                         <div
                           x-show="!account.availableModels || !account.availableModels.length"
@@ -8792,17 +8831,17 @@
       </main>
     </div>
 
-    <script src="/admin/static/js/views/app.js?v=0.7.7"></script>
+    <script src="/admin/static/js/views/app.js?v=0.7.8"></script>
     <script src="/admin/static/js/views/system-config.js?v=0.7.3"></script>
     <script src="/admin/static/js/views/redaction.js?v=0.8.13"></script>
     <script src="/admin/static/js/views/dashboard.js?v=0.7.4"></script>
     <script src="/admin/static/js/views/users.js?v=0.7.3"></script>
-    <script src="/admin/static/js/views/accounts.js?v=0.7.7"></script>
+    <script src="/admin/static/js/views/accounts.js?v=0.7.8"></script>
     <script src="/admin/static/js/views/connections.js?v=0.7.9"></script>
     <script src="/admin/static/js/views/model-aliases.js?v=0.7.3"></script>
-    <script src="/admin/static/js/views/routing-groups.js?v=0.7.7"></script>
+    <script src="/admin/static/js/views/routing-groups.js?v=0.7.8"></script>
     <script src="/admin/static/js/views/usage.js?v=0.7.4"></script>
-    <script src="/admin/static/js/views/quotas.js?v=0.7.6"></script>
+    <script src="/admin/static/js/views/quotas.js?v=0.7.7"></script>
     <script src="/admin/static/js/views/performance.js?v=0.7.10"></script>
     <script src="/admin/static/js/views/traces.js?v=0.7.12"></script>
     <script src="/admin/static/js/views/guard.js?v=0.7.3"></script>
