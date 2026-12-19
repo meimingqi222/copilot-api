@@ -106,7 +106,7 @@ function buildAdmissionFor(modelId: string): ProviderAdmission {
  */
 async function saturatePacingQueue(accountId: string) {
   const ac = new AbortController()
-  const holder = holdLimiterLockForTest(accountId, 1000)
+  const holder = holdLimiterLockForTest(accountId, 1000, ac.signal)
   const waiters = Array.from({ length: 105 }, () =>
     checkRateLimit(accountId, ac.signal).catch((e: unknown) => e),
   )

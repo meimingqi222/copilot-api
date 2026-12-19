@@ -29,6 +29,14 @@ interface ClaudeTuiConfig {
   resumeFile?: string
 }
 
+const TUI_FAST = process.env.COPILOT_API_CLAUDE_TUI_FAST_POLL === "1"
+const TUI_READY_SETTLE_MS = TUI_FAST ? 30 : 300
+const TUI_READY_POLL_MS = TUI_FAST ? 20 : 100
+const TUI_SUBMIT_SETTLE_MS = TUI_FAST ? 25 : 150
+const TUI_ECHO_POLL_MS = TUI_FAST ? 15 : 50
+const TUI_STOP_WAIT_MS = TUI_FAST ? 300 : 3000
+const TUI_SCREEN_THROTTLE_MS = TUI_FAST ? 0 : 500
+
 const emit = (value: unknown): void => {
   process.stdout.write(JSON.stringify(value) + "\n")
 }
@@ -324,7 +332,11 @@ class ClaudeTuiHelper {
   }
 
   private async saveScreen(): Promise<void> {
-    if (!this.screenDirty || Date.now() - this.screenSaved < 500) return
+    if (
+      !this.screenDirty
+      || Date.now() - this.screenSaved < TUI_SCREEN_THROTTLE_MS
+    )
+      return
     this.screenSaved = Date.now()
     this.screenDirty = false
     const file = path.join(this.config.tmpDir, "screen.txt")
@@ -423,10 +435,10 @@ class ClaudeTuiHelper {
           path.join(this.config.tmpDir, "tools-listed"),
         ).exists())
       ) {
-        await Bun.sleep(300)
+        await Bun.sleep(TUI_READY_SETTLE_MS)
         return
       }
-      await Bun.sleep(100)
+      await Bun.sleep(TUI_READY_POLL_MS)
     }
     const screen = this.plain(this.screen, true).trim()
     const reason =
@@ -580,7 +592,7 @@ class ClaudeTuiHelper {
         words,
         images: pieces.filter((piece) => piece.image).length,
       }
-    await Bun.sleep(150)
+    await Bun.sleep(TUI_SUBMIT_SETTLE_MS)
     for (let attempt = 0; attempt < 4 && !this.ended; attempt++) {
       this.terminal?.write("\r")
       const sentBy = Date.now() + 3000
@@ -589,7 +601,7 @@ class ClaudeTuiHelper {
           await this.images.clearFiles()
           return
         }
-        await Bun.sleep(50)
+        await Bun.sleep(TUI_ECHO_POLL_MS)
       }
     }
     throw new Error("Claude Code did not accept the interactive message")
@@ -625,7 +637,7 @@ class ClaudeTuiHelper {
       const mark = /\[Image #(\d+)\]$/.exec(prompt)
       if (prompt !== this.beforePaste && mark && Number(mark[1]) > after)
         return Number(mark[1])
-      await Bun.sleep(50)
+      await Bun.sleep(TUI_ECHO_POLL_MS)
     }
     throw new Error("Claude Code did not accept the interactive image")
   }
@@ -656,7 +668,7 @@ class ClaudeTuiHelper {
         && markers(prompt || plain).some((marker) => !previous.has(marker))
       )
         return
-      await Bun.sleep(50)
+      await Bun.sleep(TUI_ECHO_POLL_MS)
     }
     throw new Error("Claude Code did not accept the interactive text")
   }
@@ -749,7 +761,7 @@ class ClaudeTuiHelper {
         const terminal = this.terminal
         this.terminal = undefined
         terminal.kill()
-        await Promise.race([this.terminalExited, Bun.sleep(3000)])
+        await Promise.race([this.terminalExited, Bun.sleep(TUI_STOP_WAIT_MS)])
       }
     })()
     return this.stopping

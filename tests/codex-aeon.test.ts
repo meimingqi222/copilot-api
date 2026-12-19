@@ -7,6 +7,7 @@ import type {
 
 import { shouldUseAeon } from "~/services/codex/aeon/transport"
 import { clearAeonThreadsForTest } from "~/services/codex/aeon/threads"
+import { setToolCallSettleMsForTest } from "~/services/codex/aeon/turn"
 import { createCodexResponsesOnce } from "~/services/codex/create-responses-once"
 
 const originalFetch = globalThis.fetch
@@ -72,6 +73,7 @@ function ndjson(lines: Array<unknown>, signal: AbortSignal, keepOpen: boolean) {
 }
 
 beforeEach(() => {
+  setToolCallSettleMsForTest(15)
   calls = []
   script = []
   parkedExpired = false
@@ -129,6 +131,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setToolCallSettleMsForTest()
   globalThis.fetch = originalFetch
 })
 

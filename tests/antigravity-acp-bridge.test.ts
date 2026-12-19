@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -38,6 +46,8 @@ const originalDir = PATHS.APP_DIR
 const originalBinary = process.env.AGY_CLI_PATH
 const originalCallback = antigravityCallbackBaseUrl()
 let dataDir: string
+let launcherDir: string
+let launcherPath: string
 let server: ReturnType<typeof Bun.serve>
 const connection = managedConnectionFromInput({
   id: "synthetic-acp",
@@ -60,28 +70,37 @@ const tools: ChatCompletionsPayload["tools"] = [
   },
 ]
 
-beforeEach(() => {
-  dataDir = mkdtempSync(path.join(os.tmpdir(), "acp-bridge-"))
-  redirectPathsToDir(dataDir)
+beforeAll(() => {
+  launcherDir = mkdtempSync(path.join(os.tmpdir(), "acp-bridge-launcher-"))
   const agentScript = path.join(
     import.meta.dir,
     "fixtures/antigravity-acp-agent.ts",
   )
   if (process.platform === "win32") {
-    const launcher = path.join(dataDir, "agy.cmd")
+    launcherPath = path.join(launcherDir, "agy.cmd")
     writeFileSync(
-      launcher,
+      launcherPath,
       `@echo off\r\n"${process.execPath}" "${agentScript}" %*\r\n`,
     )
-    process.env.AGY_CLI_PATH = launcher
   } else {
-    process.env.AGY_CLI_PATH = agentScript
+    launcherPath = agentScript
   }
   const app = new Hono().route(
     "/_internal/antigravity-mcp",
     antigravityMcpRoutes,
   )
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch })
+})
+
+afterAll(async () => {
+  server?.stop(true)
+  await removeTempDir(launcherDir)
+})
+
+beforeEach(() => {
+  dataDir = mkdtempSync(path.join(os.tmpdir(), "acp-bridge-"))
+  redirectPathsToDir(dataDir)
+  process.env.AGY_CLI_PATH = launcherPath
   setAntigravityCallbackBaseUrl(`http://127.0.0.1:${server.port}`)
 })
 async function removeTempDir(dir: string): Promise<void> {
@@ -102,7 +121,6 @@ async function removeTempDir(dir: string): Promise<void> {
 
 afterEach(async () => {
   runRegistry.disposeAll()
-  server?.stop(true)
   redirectPathsToDir(originalDir)
   setAntigravityCallbackBaseUrl(originalCallback)
   if (originalBinary === undefined) delete process.env.AGY_CLI_PATH
