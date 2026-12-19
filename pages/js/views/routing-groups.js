@@ -606,6 +606,12 @@ function routingGroupsView() {
 
     async load() {
       this.loading = true
+      const secondary = Promise.all([
+        this.loadReferences(),
+        this.loadMemberOptions(),
+        this.loadProviders(),
+        this.loadMeta(),
+      ])
       try {
         this.groups = this.normalizeGroups(await API.routingGroups.list())
       } catch (error) {
@@ -613,10 +619,7 @@ function routingGroupsView() {
       } finally {
         this.loading = false
       }
-      await this.loadReferences()
-      await this.loadMemberOptions()
-      await this.loadProviders()
-      await this.loadMeta()
+      await secondary
       this.$nextTick(() => refreshAdminIcons(this.$el))
     },
 

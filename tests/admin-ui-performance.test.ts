@@ -308,3 +308,105 @@ describe("incremental admin icons", () => {
     expect(replacements).toBe(3)
   })
 })
+
+describe("admin startup and card rendering optimizations", () => {
+  test("account cards lazy-mount provider blocks and model lists", () => {
+    const html = readFileSync("pages/index.html", "utf8")
+    expect(html).toContain(`<template x-if="isModelsExpanded(account.id)">`)
+    expect(html).toContain(`<template x-if="account.provider === 'windsurf'">`)
+    expect(html).toContain(`<template x-if="account.provider === 'codex'">`)
+    expect(html).toContain(`<template x-if="account.provider === 'claude'">`)
+  })
+
+  test("routing groups load fires secondary requests concurrently with list", async () => {
+    const started: string[] = []
+    let releaseList = () => {}
+    const listPromise = new Promise<{ groups: unknown[] }>((resolve) => {
+      releaseList = () => resolve({ groups: [] })
+    })
+    const view = runInNewContext(
+      readFileSync("pages/js/views/routing-groups.js", "utf8")
+        + "\nroutingGroupsView()",
+      {
+        ViewHelpers: { showToast: () => {} },
+        refreshAdminIcons: () => {},
+        I18n: { t: (k: string) => k },
+        API: {
+          routingGroups: {
+            list: () => {
+              started.push("list")
+              return listPromise
+            },
+            references: async () => {
+              started.push("references")
+              return {}
+            },
+            models: async () => {
+              started.push("models")
+              return { models: [] }
+            },
+            meta: async () => {
+              started.push("meta")
+              return {}
+            },
+          },
+          providers: {
+            list: async () => {
+              started.push("providers")
+              return { providers: [] }
+            },
+          },
+        },
+        console,
+      },
+    ) as {
+      $el: unknown
+      $nextTick(cb: () => void): void
+      load(): Promise<void>
+    }
+    view.$el = {}
+    view.$nextTick = (cb) => cb()
+    const pending = view.load()
+    expect([...started].sort()).toEqual([
+      "list",
+      "meta",
+      "models",
+      "providers",
+      "references",
+    ])
+    releaseList()
+    await pending
+  })
+
+  test("app loadQuotaDisplayMode deduplicates in-flight and recent reads", async () => {
+    let calls = 0
+    let release = () => {}
+    const app = runInNewContext(
+      readFileSync("pages/js/views/app.js", "utf8") + "\nadminApp()",
+      {
+        I18n: { currentLang: () => "zh" },
+        API: {
+          request: () => {
+            calls++
+            return new Promise((resolve) => {
+              release = () =>
+                resolve({ settings: { quotaDisplayMode: "used" } })
+            })
+          },
+        },
+        console,
+      },
+    ) as {
+      quotaDisplayMode: string
+      loadQuotaDisplayMode(force?: boolean): Promise<void>
+    }
+    const p1 = app.loadQuotaDisplayMode()
+    const p2 = app.loadQuotaDisplayMode()
+    expect(calls).toBe(1)
+    release()
+    await Promise.all([p1, p2])
+    expect(app.quotaDisplayMode).toBe("used")
+    await app.loadQuotaDisplayMode()
+    expect(calls).toBe(1)
+  })
+})

@@ -217,6 +217,7 @@ function accountsView() {
     editingLabel: null,
     editLabelValue: "",
     modelSearch: {},
+    expandedModels: {},
     // 账号模型管理(与 provider 共用同一套语义:开关/改名/别名;
     // 上游 ID 由供应商决定只读,不提供增删,后端亦有 guard)
     showAccountModels: false,
@@ -265,10 +266,33 @@ function accountsView() {
       )
         return
       const data = await API.accounts.list()
-      this.accounts = data.accounts || []
-      this.claudeCli = data.claudeCli ?? this.claudeCli
+      const nextAccounts = data.accounts || []
+      const nextClaudeCli = data.claudeCli ?? this.claudeCli
+      let changed = false
+      if (
+        this.accounts.length !== nextAccounts.length
+        || this.accounts.some((item, i) => item.id !== nextAccounts[i].id)
+      ) {
+        this.accounts = nextAccounts
+        changed = true
+      } else {
+        for (let i = 0; i < nextAccounts.length; i++) {
+          if (
+            JSON.stringify(this.accounts[i]) !== JSON.stringify(nextAccounts[i])
+          ) {
+            this.accounts[i] = nextAccounts[i]
+            changed = true
+          }
+        }
+      }
+      if (JSON.stringify(this.claudeCli) !== JSON.stringify(nextClaudeCli)) {
+        this.claudeCli = nextClaudeCli
+        changed = true
+      }
       this.lastUpdatedAt = Date.now()
-      this.$nextTick(() => refreshAdminIcons(this.$el))
+      if (changed) {
+        this.$nextTick(() => refreshAdminIcons(this.$root || this.$el))
+      }
     },
 
     providerIcon(providerId) {
@@ -1559,6 +1583,20 @@ function accountsView() {
         await this.load()
       } catch (e) {
         this.showToast(e.message || I18n.t("error.create"), "error")
+      }
+    },
+
+    isModelsExpanded(accountId) {
+      return Boolean(this.expandedModels[accountId])
+    },
+
+    toggleModelsExpanded(accountId) {
+      this.expandedModels = {
+        ...this.expandedModels,
+        [accountId]: !this.expandedModels[accountId],
+      }
+      if (this.expandedModels[accountId]) {
+        this.$nextTick(() => refreshAdminIcons(this.$root || this.$el))
       }
     },
 

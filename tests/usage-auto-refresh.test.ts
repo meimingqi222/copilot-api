@@ -199,3 +199,69 @@ test("a slow previous-range response cannot overwrite a newer usage range", asyn
   await older
   expect(usage.usageSummary.totalRequests).toBe(20)
 })
+
+test("accounts refresh keeps unchanged cards intact and refreshes icons only on change", async () => {
+  let iconRefreshes = 0
+  let accountsPayload = [
+    { id: "acc-1", label: "One", enabled: true, priority: 10 },
+    { id: "acc-2", label: "Two", enabled: true, priority: 20 },
+  ]
+  const root = {}
+  const view = runInNewContext(
+    readFileSync("pages/js/usage-auto-refresh.js", "utf8")
+      + "\n"
+      + readFileSync("pages/js/views/accounts.js", "utf8")
+      + "\naccountsView()",
+    {
+      ViewHelpers: {},
+      refreshAdminIcons: (target: unknown) => {
+        if (target === root) iconRefreshes++
+      },
+      API: {
+        accounts: {
+          list: async () => ({
+            accounts: accountsPayload.map((item) => ({ ...item })),
+            claudeCli: { installed: true, httpForced: false },
+          }),
+        },
+      },
+      console,
+    },
+  ) as {
+    $root: unknown
+    $el: unknown
+    $nextTick(cb: () => void): void
+    accounts: Array<{ id: string; label: string; priority: number }>
+    claudeCli: { installed: boolean; httpForced: boolean } | null
+    refreshCachedUsage(): Promise<void>
+    isModelsExpanded(id: string): boolean
+    toggleModelsExpanded(id: string): void
+  }
+  view.$root = root
+  view.$el = {}
+  view.$nextTick = (cb) => cb()
+  const initialFirst = { ...accountsPayload[0]! }
+  const initialSecond = { ...accountsPayload[1]! }
+  view.accounts = [initialFirst, initialSecond]
+  view.claudeCli = { installed: true, httpForced: false }
+
+  await view.refreshCachedUsage()
+  expect(view.accounts[0]).toBe(initialFirst)
+  expect(view.accounts[1]).toBe(initialSecond)
+  expect(iconRefreshes).toBe(0)
+
+  accountsPayload = [
+    accountsPayload[0]!,
+    { ...accountsPayload[1]!, priority: 99 },
+  ]
+  await view.refreshCachedUsage()
+  expect(view.accounts[0]).toBe(initialFirst)
+  expect(view.accounts[1]).not.toBe(initialSecond)
+  expect(view.accounts[1]?.priority).toBe(99)
+  expect(iconRefreshes).toBe(1)
+
+  expect(view.isModelsExpanded("acc-1")).toBe(false)
+  view.toggleModelsExpanded("acc-1")
+  expect(view.isModelsExpanded("acc-1")).toBe(true)
+  expect(iconRefreshes).toBe(2)
+})

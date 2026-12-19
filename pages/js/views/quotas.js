@@ -39,6 +39,7 @@ function quotasView() {
         this.showToast(I18n.t("error.load"), "error")
       } finally {
         this.loading = false
+        this.autoRefreshDue = Date.now() + this.autoRefreshSeconds * 1000
         this.$nextTick(() => refreshAdminIcons(this.$el))
       }
     },
