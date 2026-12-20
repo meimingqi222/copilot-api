@@ -85,16 +85,18 @@ describe("OMP Pass model families", () => {
     expect(ompPassEndpointsOf("google/gemini-4-neon")).toEqual(["chat"])
   })
 
-  test("the fallback catalog holds only the default model, like omp's seed list", () => {
+  test("the fallback catalog holds only the free default model, like omp's seed list", () => {
     // The roster is account-specific: an account without a paid pass only
     // gets the free slice. Seeding every model would list paid rows that the
-    // account cannot use, so the seed is one default and the upstream roster
-    // replaces it after sign-in.
+    // account cannot use, so the seed is one free default and the upstream
+    // roster replaces it after sign-in.
     const models = getOmpPassFallbackModels()
     expect(models.map((model) => model.publicId)).toEqual([
-      "deepseek/deepseek-v4.1-flash",
+      "meta/muse-glimmer-1.5",
     ])
     expect(models[0].endpoints).toEqual(["chat"])
+    // omp's `thinking-efforts`: the template takes exactly these four.
+    expect(models[0].efforts).toEqual(["low", "medium", "high", "xhigh"])
   })
 
   test("the roster's pool tier marks free rows apart from paid ones", () => {
@@ -190,6 +192,17 @@ describe("OMP Pass allowance", () => {
       windows: { rolling5h: { usedFraction: 0 } },
     })
     expect(allowance.state).toBe("unlimited")
+  })
+
+  test("an account without a pass has no included allowance", () => {
+    // The shape a free-only account gets: no plan, no windows at all. It is
+    // "not included", which is not the same as an unknown reading.
+    const allowance = ompPassAllowance({
+      plan: { status: "none", name: "No active pass" },
+      windows: null as never,
+    })
+    expect(allowance.state).toBe("not-included")
+    expect(allowance.windows).toEqual([])
   })
 })
 

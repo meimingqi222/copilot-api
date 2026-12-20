@@ -73,6 +73,9 @@ function usedFractionOf(window: OmpPassUsageWindow): number | undefined {
 export function ompPassAllowance(body: OmpPassUsageBody): QuotaAllowance {
   const plan = body.plan ?? {}
   const exempt = plan.exempt === true
+  // 没有套餐（`status: "none"`）与「有套餐但读数缺失」是两回事：前者是
+  // 这个账号根本没有付费额度，只有免费池；后者是上游这次没给出读数。
+  const noPlan = plan.status === "none"
   const windows: Array<QuotaWindow> = []
   for (const entry of WINDOWS) {
     const window = body.windows?.[entry.key]
@@ -92,6 +95,7 @@ export function ompPassAllowance(body: OmpPassUsageBody): QuotaAllowance {
     state:
       exempt ? "unlimited"
       : windows.length > 0 ? "known"
+      : noPlan ? "not-included"
       : "unknown",
     windows,
   }

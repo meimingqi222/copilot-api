@@ -35,10 +35,14 @@ provider initialization.
 The model roster is the upstream's, not ours. Cloud answers
 `GET /v1/models` with the rows the account may use and marks each row's
 `poolTier` (`free` or `included`). The seed catalog therefore holds only the
-default model (`deepseek/deepseek-v4.1-flash`), like omp's own seed list
-(`providers/stencil.kdl`), and the live roster replaces it after sign-in.
-Seeding every model would list paid rows an account without a pass cannot
-use, and those rows fail with `403 grant_client_restricted` when requested.
+free default model (`meta/muse-glimmer-1.5`, omp's own `pricing-status "free"`
+row), and the live roster replaces it after sign-in. Seeding every model would
+list paid rows an account without a pass cannot use, and those rows fail with
+`403 grant_client_restricted` when requested.
+
+An account without a pass answers the usage endpoint with `plan.status:
+"none"` and no windows at all. That is "not included", not an unknown reading
+and not an unlimited allowance.
 
 ## Alternatives considered
 
@@ -63,9 +67,13 @@ module rather than the other way round.
 - `tests/omp-pass.test.ts::OMP Pass requests > an anthropic model goes to messages and names the session twice`
 - `tests/omp-pass.test.ts::OMP Pass requests > a restricted model is refused as a model, not as the account`
 - `tests/omp-pass.test.ts::OMP Pass sign-in > the callback config and the OAuth module agree on the port`
-- `tests/omp-pass.test.ts::OMP Pass model families > the fallback catalog holds only the default model, like omp's seed list`
+- `tests/omp-pass.test.ts::OMP Pass model families > the fallback catalog holds only the free default model, like omp's seed list`
 - `tests/omp-pass.test.ts::OMP Pass model families > the roster's pool tier marks free rows apart from paid ones`
+- `tests/omp-pass.test.ts::OMP Pass allowance > an account without a pass has no included allowance`
 
 Proved: the authorization request was sent to the real `auth.stencil.so` and
 answered with a redirect to its consent page, so the public client id, the
-PKCE challenge and the redirect URI are all accepted upstream.
+PKCE challenge and the redirect URI are all accepted upstream. A signed-in
+free-only account was read from the live Cloud: its roster holds one row
+(`meta/muse-glimmer-1.5`, `poolTier: free`) and its usage answers
+`plan.status: "none"` with no windows.
