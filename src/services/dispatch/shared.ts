@@ -361,16 +361,25 @@ function executeCandidateCall(params: {
         })
       )
     }
-    const native = wireExecutor(adapter, source)
-    if (native) {
-      return native.executor({
-        target,
-        connection: conn,
-        credential: cred,
-        payload: modelPayload,
-        signal,
-        ctx,
-      })
+    // The adapter's method for the wire the client asked for is only the
+    // right one when the model serves that wire. A target that carries
+    // `isTranslated` means the model does not: `resolveEndpoints` fell back
+    // to another endpoint for it, and the request has to be translated to
+    // that endpoint. Sending it on the requested wire anyway reaches an
+    // upstream that does not serve that model on that wire — the answer is
+    // an upstream refusal, not a translation.
+    if (!target.isTranslated) {
+      const native = wireExecutor(adapter, source)
+      if (native) {
+        return native.executor({
+          target,
+          connection: conn,
+          credential: cred,
+          payload: modelPayload,
+          signal,
+          ctx,
+        })
+      }
     }
   }
 
