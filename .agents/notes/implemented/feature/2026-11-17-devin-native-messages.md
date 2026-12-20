@@ -13,7 +13,7 @@ Flattening Messages into Chat before encoding Devin protobuf loses block boundar
 
 `src/services/windsurf/messages-prompts.ts` preserves each native system/text block as a prompt and carries ephemeral cache marks in prompt field 8. Billing lines are stripped without moving later instructions. Results precede held system notices/new user turns; missing results receive explicit interrupted output. Consecutive assistant blocks can make parallel calls without prematurely interrupting them.
 
-`src/services/windsurf/request-builders.ts` puts full sanitized descriptions in a tool-description instruction prefix and short references in native tool definitions. `src/services/windsurf/tool-schema.ts` folds unsupported object-root unions and applies targeted nested Gemini repairs only to Gemini models. The general Gemini cleaner is intentionally not used because its keyword/ref rewrites lose more information. Image MIME comes from bytes, not a potentially wrong data-URL declaration.
+`src/services/windsurf/request-builders.ts` puts full sanitized descriptions in a tool-description instruction prefix and short references in native tool definitions. SWE models are the exception: their ordinary (short enough) descriptions stay on the tool itself, as Devin does, and only an oversized definition falls back to the prompt copy. `src/services/windsurf/tool-schema.ts` folds unsupported object-root unions and applies targeted nested Gemini repairs only to Gemini models. The general Gemini cleaner is intentionally not used because its keyword/ref rewrites lose more information. Image MIME comes from bytes, not a potentially wrong data-URL declaration.
 
 ## Superseded
 

@@ -14,6 +14,7 @@ import { updateMemoryTrace } from "~/lib/memory-diagnostics"
 import { readResponseBytes } from "~/lib/request-body"
 import { state } from "~/lib/state"
 import type { WindsurfAttemptDiagnostics } from "~/services/windsurf/diagnostics"
+import type { SweTurn } from "~/services/windsurf/swe-continuation"
 import {
   windsurfCacheKeepalive,
   windsurfKeepaliveKey,
@@ -55,6 +56,7 @@ interface CreateWindsurfAttemptOptions {
   connection: ProviderConnection
   payload: ChatCompletionsPayload
   messagesPayload?: AnthropicMessagesPayload
+  sweTurn?: SweTurn
   unsigned?: boolean
   signal?: AbortSignal
   ctx?: RequestExecutionContext
@@ -81,6 +83,7 @@ interface CreateWindsurfAttemptOptions {
     streamOpts?: {
       collect?: boolean
       diagnostics?: WindsurfAttemptDiagnostics
+      sweTurn?: SweTurn
     },
   ) => AsyncIterable<CopilotStreamEvent>
 }
@@ -358,6 +361,7 @@ export async function createWindsurfAttempt(
           // (messages-via-chat) translates each chunk and opts back in via ctx.
           collect: !payload.stream || ctx?.collectChatStreamTwin === true,
           diagnostics,
+          sweTurn: options.sweTurn,
         }),
         keepaliveKey,
         keepaliveJob,

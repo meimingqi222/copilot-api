@@ -42,6 +42,7 @@ let testDir: string
 let packets: Array<Array<ProtobufNode>>
 let structuredReply: string | undefined
 let thinkingReply: Uint8Array | undefined
+let firstReply: Uint8Array | undefined
 
 function fieldText(
   nodes: Array<ProtobufNode>,
@@ -212,6 +213,7 @@ beforeEach(async () => {
   packets = []
   structuredReply = undefined
   thinkingReply = undefined
+  firstReply = undefined
   process.env.LOG_PERSIST = "0"
   state.legacyApiKey = undefined
   state.users = []
@@ -241,6 +243,7 @@ beforeEach(async () => {
         Bun.gunzipSync(Buffer.from(framed.subarray(5)))
       : framed.subarray(5)
     packets.push(parseMessage(bytes, 0, 6))
+    if (firstReply && packets.length === 1) return new Response(firstReply)
     if (thinkingReply) return new Response(thinkingReply)
     if (structuredReply !== undefined) {
       const frames = [
@@ -354,6 +357,185 @@ test("Responses to native Messages replays unsigned reasoning and preserves xhig
     ),
   ).toBe(false)
 })
+
+function sweStop(text: string, reason = 2, tool = false) {
+  const frame = new ProtobufEncoder()
+  frame.writeString(3, text)
+  if (tool)
+    frame.writeNested(6, (call) => {
+      call.writeString(1, "call_resume")
+      call.writeString(2, "exec")
+      call.writeString(3, JSON.stringify({ input: "echo demo" }))
+    })
+  frame.writeVarint(5, reason)
+  frame.writeNested(7, (usage) => {
+    usage.writeVarint(2, 131)
+    usage.writeVarint(3, 17)
+  })
+  const eos = encodeConnectFrame(new TextEncoder().encode("{}"), false)
+  eos[0] = 2
+  return Buffer.concat([encodeConnectFrame(frame.toUint8Array(), false), eos])
+}
+
+const sweTurn = {
+  model: "swe-2-1",
+  max_output_tokens: 512,
+  tools: [
+    {
+      type: "function",
+      name: "functions__read_file",
+      description: "Read a file",
+      parameters: { type: "object" },
+    },
+  ],
+  input: [
+    { role: "user", content: "Inspect tests" },
+    {
+      type: "function_call",
+      call_id: "prev",
+      name: "functions__read_file",
+      arguments: "{}",
+    },
+    { type: "function_call_output", call_id: "prev", output: "ok" },
+  ],
+}
+
+loopbackTest(
+  "SWE WebSocket continues a custom tool turn without duplicating calls",
+  async () => {
+    useNativeMessagesModel()
+    firstReply = sweStop("看看剩下的测试：")
+    thinkingReply = sweStop("看一下结果：", 10, true)
+    using app = Bun.serve({
+      port: 0,
+      fetch: server.fetch,
+      websocket: bunWebsocket,
+    })
+    const ws = new WebSocket(`ws://localhost:${app.port}/v1/responses`)
+    try {
+      const result = await new Promise<string>((resolve, reject) => {
+        ws.onerror = () => reject(new Error("WebSocket error"))
+        ws.onopen = () =>
+          ws.send(
+            JSON.stringify({
+              type: "response.create",
+              model: sweTurn.model,
+              stream: true,
+              tools: [
+                {
+                  type: "custom",
+                  name: "exec",
+                  description: "Read a sample. ".repeat(600),
+                },
+              ],
+              input: [
+                sweTurn.input[0],
+                {
+                  type: "custom_tool_call",
+                  call_id: "prev",
+                  name: "exec",
+                  input: "echo sample",
+                },
+                {
+                  type: "custom_tool_call_output",
+                  call_id: "prev",
+                  output: "sample",
+                },
+              ],
+            }),
+          )
+        ws.onmessage = (event) => {
+          const { type } = JSON.parse(event.data)
+          if (
+            type === "response.completed"
+            || type === "error"
+            || type === "response.failed"
+          )
+            resolve(event.data)
+        }
+      })
+      expect(packets).toHaveLength(2)
+      expect(fieldText(packets[1], 2)).toContain(
+        "Read a sample. ".repeat(600).trim(),
+      )
+      expect(result).toContain("看看剩下的测试：")
+      expect(result.match(/"type":"custom_tool_call"/g)).toHaveLength(1)
+      expect(result).toContain("echo demo")
+    } finally {
+      ws.close()
+    }
+  },
+)
+
+test.each([true, false])(
+  "SWE resumes an unfinished tool turn once through Responses (stream=%s)",
+  async (stream) => {
+    useNativeMessagesModel()
+    const text = "收尾前快速扫一遍测试文件："
+    firstReply = sweStop(text)
+    const response = await server.request("http://localhost/v1/responses", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...sweTurn, stream }),
+    })
+    const body = await response.text()
+    expect(response.status).toBe(200)
+    expect(packets).toHaveLength(2)
+    expect(fieldText(packets[1], 16)).toBe(fieldText(packets[0], 16))
+    expect(
+      fieldText(packets[1].filter((n) => n.field === 3).at(-2)!.sub!, 3),
+    ).toBe(text)
+    expect(
+      packets[1].find((n) => n.field === 8)!.sub!.find((n) => n.field === 2)
+        ?.varint,
+    ).toBe(495)
+    expect(body).toContain(text)
+    expect(body).toContain("call_next")
+    expect(fieldText(packets[0].find((n) => n.field === 10)!.sub!, 2)).toBe(
+      "Read a file",
+    )
+    if (stream)
+      expect(body.match(/"type":"response\.completed"/g)).toHaveLength(1)
+  },
+)
+
+test.each([
+  { text: "已解决。看 demo 包能否并行化：", reason: 2, count: 2 },
+  { text: "转向实测找耗时点：", reason: 2, count: 2 },
+  { text: "Let me inspect the remaining tests:", reason: 2, count: 2 },
+  { text: "检查结果如下：", reason: 2, count: 1 },
+  { text: "看一下测试，需要你确认：", reason: 2, count: 1 },
+  { text: "看一下测试：", reason: 2, count: 1, tool: true },
+  { text: "看一下测试：", reason: 11, count: 1 },
+  { text: "看一下测试：", reason: 3, count: 1 },
+  { text: "看一下测试：", reason: 4, count: 1 },
+  { text: "看一下测试：", reason: 2, count: 1, limit: 17 },
+  { text: "看一下测试：", reason: 2, count: 1, model: "deepseek-v4-1-flash" },
+  { text: "看一下测试：", reason: 2, count: 1, choice: "none" },
+])(
+  "SWE continuation bounds: %j",
+  async ({ text, reason, count, limit, model, choice, tool }) => {
+    if (!model) useNativeMessagesModel()
+    thinkingReply = sweStop(text, reason, tool)
+    const response = await server.request("http://localhost/v1/responses", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...sweTurn,
+        model: model ?? sweTurn.model,
+        max_output_tokens: limit ?? 512,
+        tool_choice: choice,
+        stream: false,
+      }),
+    })
+    const result = (await response.json()) as {
+      usage: { output_tokens: number }
+    }
+    expect(response.status).toBe(200)
+    expect(packets).toHaveLength(count)
+    expect(result.usage.output_tokens).toBe(17 * count)
+  },
+)
 
 test("Responses restores remembered sealed thinking signatures on replay", async () => {
   useNativeMessagesModel()

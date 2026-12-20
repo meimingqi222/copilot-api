@@ -495,14 +495,7 @@ export function resolveSystemPrompt(payload: ChatCompletionsPayload): string {
 function buildToolDef(tool: Tool, requestModel: string): ProtobufEncoder {
   const t = new ProtobufEncoder()
   t.writeString(1, tool.function.name)
-  // Native tool descriptions have a 7000-char limit; complete instructions live
-  // in a prompt so long descriptions are not silently truncated.
-  t.writeString(
-    2,
-    tool.function.description ?
-      `Described under <tool name="${tool.function.name}"> in <tool_descriptions>, in the instructions.`
-    : tool.function.name,
-  )
+  t.writeString(2, tool.function.description || tool.function.name)
   t.writeString(
     3,
     JSON.stringify(
@@ -712,12 +705,24 @@ export async function buildRequest(opts: {
     ) ?
       []
     : (nativeTools ?? payload.tools?.filter(Boolean) ?? [])
-  const described = tools
-    .filter((tool) => tool.function.description)
-    .map(
-      (tool) =>
-        `<tool name="${tool.function.name}">\n${sanitizeWindsurfToolDescription(tool.function.name, tool.function.description!).trim()}\n</tool>`,
-    )
+  const described: Array<string> = []
+  const definitions = tools.map((tool) => {
+    const { name, description } = tool.function
+    if (!description) return tool
+    const clean = sanitizeWindsurfToolDescription(name, description).trim()
+    // Keep ordinary SWE descriptions on the tool as in Devin. Oversized
+    // definitions still need the full prompt copy to avoid the 7000-char cap.
+    if (/^swe-\d/i.test(requestModel) && clean.length <= 7000)
+      return { ...tool, function: { ...tool.function, description: clean } }
+    described.push(`<tool name="${name}">\n${clean}\n</tool>`)
+    return {
+      ...tool,
+      function: {
+        ...tool.function,
+        description: `Described under <tool name="${name}"> in <tool_descriptions>, in the instructions.`,
+      },
+    }
+  })
   const toolInstructions =
     described.length ?
       `<tool_descriptions>\n${described.join("\n")}\n</tool_descriptions>`
@@ -795,7 +800,7 @@ export async function buildRequest(opts: {
   request.writeVarint(7, ChatMessageRequestType.CASCADE)
   request.writeMessage(8, buildConfiguration(payload))
 
-  for (const tool of tools) {
+  for (const tool of definitions) {
     const definition = buildToolDef(tool, requestModel)
     request.writeMessage(10, definition)
     estimatedTokens += Math.ceil(definition.toUint8Array().byteLength / 4)

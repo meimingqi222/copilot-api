@@ -66,6 +66,11 @@ import {
 } from "./response-parsers"
 import { resolveWindsurfRuntimeSettings } from "./settings"
 import { createWindsurfStructuredOutput } from "~/services/windsurf/structured-output"
+import {
+  planSweContinuation,
+  sumSweUsage,
+  type SweTurn,
+} from "~/services/windsurf/swe-continuation"
 import { WindsurfThinkingSignatures } from "~/services/windsurf/thinking-signatures"
 import {
   primeWindsurfStream,
@@ -371,15 +376,22 @@ async function* streamToOpenAI(
   model: string,
   cacheDebug?: WindsurfCacheDebugContext,
   memoryTraceId?: string,
-  streamOpts?: { collect?: boolean; diagnostics?: WindsurfAttemptDiagnostics },
+  streamOpts?: {
+    collect?: boolean
+    diagnostics?: WindsurfAttemptDiagnostics
+    sweTurn?: SweTurn
+  },
 ): AsyncIterable<WindsurfStreamEvent> {
   const stream = response.body
   if (!stream) throw new Error("Windsurf response body is empty")
 
-  const requestId = `chatcmpl-${randomUUID().replaceAll("-", "")}`
+  const sweTurn = streamOpts?.sweTurn
+  const previous = sweTurn?.previous
+  const requestId =
+    previous?.requestId ?? `chatcmpl-${randomUUID().replaceAll("-", "")}`
   // OpenAI `created` is request time, not per-token time. Hoisting saves a
   // Date.now() per delta on long streams.
-  const created = Math.floor(Date.now() / 1000)
+  const created = previous?.created ?? Math.floor(Date.now() / 1000)
   // Non-streaming `collectChatCompletion` needs the structured `collected`
   // twin; pure streaming only forwards `data`, so skip the extra objects.
   const collect = streamOpts?.collect ?? true
@@ -408,6 +420,7 @@ async function* streamToOpenAI(
     toolCallsDone: boolean
   } = { toolCallsDone: false }
   let sawStopReason = false
+  let stopPatternOnly = true
   let currentToolCallIndex = -1
   const toolIdToIndex = new Map<string, number>()
   const toolArguments = new Map<number, string>()
@@ -442,8 +455,10 @@ async function* streamToOpenAI(
     if (classified) throw new WindsurfUpstreamError(classified, frame)
 
     const parsed = parseChatStreamFrame(frame)
-    if (parsed.stopReason !== undefined)
+    if (parsed.stopReason !== undefined) {
+      stopPatternOnly &&= parsed.stopReason === 2
       streamOpts?.diagnostics?.stop(parsed.stopReason)
+    }
     decodedDeltaCount += parsed.deltas.length
     if (
       upstreamFrameCount % 256 === 0
@@ -641,28 +656,19 @@ async function* streamToOpenAI(
       decodedDeltaCount,
     })
   }
-  if (debugLogging) {
-    logger.debug("usage final", {
-      req: requestId,
-      model,
-      provider: "windsurf",
+  if (debugLogging) logFinalUsage(requestId, model, usage, rawUsage, cacheDebug)
+  if (previous) usage = sumSweUsage(previous.usage, usage)
+  else if (sweTurn) {
+    planSweContinuation(sweTurn, {
+      requestId,
+      created,
+      text: replyText,
       usage,
+      finishReason,
+      stopPatternOnly,
+      sawEndStream,
     })
-    if (cacheDebug) {
-      logger.debug("[windsurf] cache summary", {
-        req: requestId,
-        model,
-        ...cacheDebug,
-        rawUsage,
-        parsedUsage: usage,
-        cacheHitPct:
-          usage && usage.prompt_tokens > 0 ?
-            Math.round(
-              ((usage.cache_read_tokens ?? 0) / usage.prompt_tokens) * 1000,
-            ) / 10
-          : null,
-      })
-    }
+    if (sweTurn.next) return
   }
   const doneData = doneChunk({ requestId, model, finishReason, usage, created })
   yield emitEvent(doneData, {
@@ -673,6 +679,30 @@ async function* streamToOpenAI(
 }
 
 type WindsurfUsage = NonNullable<ChatStreamFrame["usage"]>
+
+function logFinalUsage(
+  req: string,
+  model: string,
+  usage?: WindsurfUsage,
+  rawUsage?: WindsurfRawUsageSignals,
+  cacheDebug?: WindsurfCacheDebugContext,
+) {
+  logger.debug("usage final", { req, model, provider: "windsurf", usage })
+  if (!cacheDebug) return
+  logger.debug("[windsurf] cache summary", {
+    req,
+    model,
+    ...cacheDebug,
+    rawUsage,
+    parsedUsage: usage,
+    cacheHitPct:
+      usage && usage.prompt_tokens > 0 ?
+        Math.round(
+          ((usage.cache_read_tokens ?? 0) / usage.prompt_tokens) * 1000,
+        ) / 10
+      : null,
+  })
+}
 
 /**
  * Merge usage values according to protobuf field presence. A field[28] frame
@@ -857,11 +887,14 @@ export async function createWindsurfChatCompletionsOnce(
   try {
     for (let attemptNumber = 1; ; attemptNumber++) {
       let attempt: WindsurfAttempt | undefined
-      const diagnostics = new WindsurfAttemptDiagnostics({
+      const diagnosticContext = {
         requestId,
         accountId: connection.id,
         model: requestModel,
         streaming: Boolean(payload.stream),
+      }
+      let diagnostics = new WindsurfAttemptDiagnostics({
+        ...diagnosticContext,
         attempt: attemptNumber,
       })
       const abort = new AbortController()
@@ -875,30 +908,46 @@ export async function createWindsurfChatCompletionsOnce(
           async *[Symbol.asyncIterator]() {
             let outcome = "cancelled"
             try {
-              attempt = await createWindsurfAttempt({
-                connection,
-                payload,
-                messagesPayload,
-                unsigned,
-                onEncoded: (metrics) => {
-                  encoded = metrics
-                  attemptTurnIndex ??= metrics.turnIndex
-                },
-                signal: attemptSignal,
-                ctx,
-                settings: { apiKey, baseUrl: settings.baseUrl },
-                model,
-                requestModel,
-                diagnostics,
-                turnIndex: attemptTurnIndex,
-                fetcher: fetchWithRetry,
-                streamFactory: streamToOpenAI,
-              })
-              attemptTurnIndex ??= attempt.turnIndex
-              for await (const event of attempt.stream) {
-                // SSE consumers may close the iterator as soon as DONE arrives.
-                if (event.data === "[DONE]") outcome = "completed"
-                yield event
+              let sweTurn: SweTurn | undefined =
+                /^swe-\d/i.test(requestModel) ?
+                  { payload, messagesPayload }
+                : undefined
+              for (;;) {
+                attempt = await createWindsurfAttempt({
+                  connection,
+                  payload: sweTurn?.payload ?? payload,
+                  messagesPayload: sweTurn?.messagesPayload ?? messagesPayload,
+                  sweTurn,
+                  unsigned,
+                  onEncoded: (metrics) => {
+                    encoded = metrics
+                    attemptTurnIndex ??= metrics.turnIndex
+                  },
+                  signal: attemptSignal,
+                  ctx,
+                  settings: { apiKey, baseUrl: settings.baseUrl },
+                  model,
+                  requestModel,
+                  diagnostics,
+                  turnIndex: sweTurn?.previous ? undefined : attemptTurnIndex,
+                  fetcher: fetchWithRetry,
+                  streamFactory: streamToOpenAI,
+                })
+                attemptTurnIndex ??= attempt.turnIndex
+                for await (const event of attempt.stream) {
+                  // SSE consumers may close the iterator as soon as DONE arrives.
+                  if (event.data === "[DONE]") outcome = "completed"
+                  yield event
+                }
+                if (!sweTurn?.next) break
+                attempt.dispose()
+                attemptSignal.throwIfAborted()
+                diagnostics.log("info", "resuming unfinished SWE tool turn")
+                diagnostics = new WindsurfAttemptDiagnostics({
+                  ...diagnosticContext,
+                  attempt: attemptNumber + 1,
+                })
+                sweTurn = sweTurn.next
               }
               outcome = "completed"
             } catch (error) {
