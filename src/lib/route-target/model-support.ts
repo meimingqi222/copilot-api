@@ -7,6 +7,7 @@
 
 import type {
   ModelEndpoint,
+  ModelMapping,
   ProviderConnection,
 } from "~/lib/provider-connections"
 
@@ -71,9 +72,7 @@ function declaredModelEndpoints(
   connection: ProviderConnection,
 ): Array<ModelEndpoint> {
   const nativeId = parseModelReference(modelId).nativeModelId
-  const mapping = connection.models?.find(
-    (model) => canonicalNativeModelId(model.publicId) === nativeId,
-  )
+  const mapping = findConnectionModel(connection, nativeId)
   if (mapping) {
     return mapping.endpoints.length > 0 ? mapping.endpoints : ["chat"]
   }
@@ -86,6 +85,39 @@ function declaredModelEndpoints(
   return (cached?.supported_endpoints ?? []).flatMap((endpoint) => {
     const mapped = URL_TO_ENDPOINT[endpoint]
     return mapped ? [mapped] : []
+  })
+}
+
+/**
+ * The connection's mapping for a model, matched by every name it answers to.
+ *
+ * A client may ask for a model by a name that differs from the mapping's
+ * public id: the public id carries a vendor prefix (`meta/muse-glimmer-1.5`)
+ * while the client sends the bare model (`muse-glimmer-1.5`), and the upstream
+ * id may differ from both. Matching only the public id loses the mapping, and
+ * the endpoint lookup then falls through to the global catalog — which may
+ * list the model on a wire this connection does not serve it on.
+ */
+function findConnectionModel(
+  connection: ProviderConnection,
+  nativeId: string,
+): ModelMapping | undefined {
+  const models = connection.models ?? []
+  const byPublicId = models.find(
+    (model) => canonicalNativeModelId(model.publicId) === nativeId,
+  )
+  if (byPublicId) return byPublicId
+  const byUpstreamId = models.find(
+    (model) => canonicalNativeModelId(model.upstreamId) === nativeId,
+  )
+  if (byUpstreamId) return byUpstreamId
+  // The bare model name of a vendor-prefixed id: `meta/muse-glimmer-1.5`
+  // answers to `muse-glimmer-1.5`.
+  return models.find((model) => {
+    const publicId = model.publicId
+    const slash = publicId.indexOf("/")
+    if (slash <= 0) return false
+    return canonicalNativeModelId(publicId.slice(slash + 1)) === nativeId
   })
 }
 

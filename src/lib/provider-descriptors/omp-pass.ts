@@ -26,7 +26,6 @@ export const providerMetadata = defineProviderMetadata({
       "quota",
       "cooldown",
       "native_messages",
-      "native_responses",
       "oauth",
       "model_discovery",
     ],
