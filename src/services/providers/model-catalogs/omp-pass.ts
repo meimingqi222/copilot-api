@@ -4,10 +4,14 @@ import { ompPassEndpointsOf } from "~/services/protocols/omp-pass-native"
 /**
  * OMP Pass 的冷启动模型清单。
  *
- * 这是 omp 自己的种子表（`providers/stencil.kdl`），登录前就能用；登录后
- * `GET /v1/models` 的实时清单会替换它。清单里的模型 id 带厂商前缀，
- * **前缀决定协议**：`openai/` 走 Responses，`anthropic/` 走 Messages，
- * 其余走 Chat Completions。
+ * 这里**只有默认模型**。这是 omp 自己的做法（`providers/stencil.kdl` 的
+ * `default-model "deepseek/deepseek-v4.1-flash"`）：登录前只有一个能用的
+ * 模型，登录后上游的 `GET /v1/models` 才给出这个账号真正能用的清单。
+ *
+ * 不在这里铺开全部模型，是因为上游按账号给清单：没买 pass 的账号只拿到
+ * 免费池那一部分。铺开全部会让页面列出付费模型，而那些模型对没充值的
+ * 账号一请求就被拒（`403 grant_client_restricted`）。清单的真实来源是
+ * 上游，种子只是开箱可用的那一个。
  */
 interface Seed {
   id: string
@@ -18,88 +22,10 @@ interface Seed {
 
 const SEED_MODELS: Array<Seed> = [
   {
-    id: "google/gemini-4-neon",
-    name: "Gemini 4 Neon",
-    vendor: "google",
-    contextWindow: 1048576,
-  },
-  {
-    id: "google/gemini-4-carbon",
-    name: "Gemini 4 Carbon",
-    vendor: "google",
-    contextWindow: 1048576,
-  },
-  {
-    id: "google/gemini-4-hydrogen",
-    name: "Gemini 4 Hydrogen",
-    vendor: "google",
-    contextWindow: 1048576,
-  },
-  {
     id: "deepseek/deepseek-v4.1-flash",
     name: "DeepSeek V4.1 Flash",
     vendor: "deepseek",
     contextWindow: 1048576,
-  },
-  {
-    id: "anthropic/claude-opus-5-5",
-    name: "Claude Opus 5.5",
-    vendor: "anthropic",
-    contextWindow: 1000000,
-  },
-  {
-    id: "anthropic/claude-fable-5-2",
-    name: "Claude Fable 5.2",
-    vendor: "anthropic",
-    contextWindow: 1000000,
-  },
-  {
-    id: "anthropic/claude-sonnet-5-5",
-    name: "Claude Sonnet 5.5",
-    vendor: "anthropic",
-    contextWindow: 1000000,
-  },
-  {
-    id: "anthropic/claude-haiku-5-5",
-    name: "Claude Haiku 5.5",
-    vendor: "anthropic",
-    contextWindow: 1000000,
-  },
-  {
-    id: "openai/gpt-6.3-astra",
-    name: "GPT-6.3 Astra",
-    vendor: "openai",
-    contextWindow: 1050000,
-  },
-  {
-    id: "openai/gpt-6.2-astra",
-    name: "GPT-6.2 Astra",
-    vendor: "openai",
-    contextWindow: 1050000,
-  },
-  {
-    id: "openai/gpt-6-astra",
-    name: "GPT-6 Astra",
-    vendor: "openai",
-    contextWindow: 1050000,
-  },
-  {
-    id: "openai/gpt-6.2-sol",
-    name: "GPT-6.2 Sol",
-    vendor: "openai",
-    contextWindow: 1050000,
-  },
-  {
-    id: "openai/gpt-6.1-terra",
-    name: "GPT-6.1 Terra",
-    vendor: "openai",
-    contextWindow: 1050000,
-  },
-  {
-    id: "openai/gpt-6-luna",
-    name: "GPT-6 Luna",
-    vendor: "openai",
-    contextWindow: 1050000,
   },
 ]
 

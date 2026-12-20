@@ -32,6 +32,14 @@ the OAuth module imports it from there. The other way round reads a constant
 before the OAuth module finished evaluating it and throws a TDZ error during
 provider initialization.
 
+The model roster is the upstream's, not ours. Cloud answers
+`GET /v1/models` with the rows the account may use and marks each row's
+`poolTier` (`free` or `included`). The seed catalog therefore holds only the
+default model (`deepseek/deepseek-v4.1-flash`), like omp's own seed list
+(`providers/stencil.kdl`), and the live roster replaces it after sign-in.
+Seeding every model would list paid rows an account without a pass cannot
+use, and those rows fail with `403 grant_client_restricted` when requested.
+
 ## Alternatives considered
 
 Serving every model on Chat Completions would break the Anthropic and OpenAI
@@ -55,6 +63,8 @@ module rather than the other way round.
 - `tests/omp-pass.test.ts::OMP Pass requests > an anthropic model goes to messages and names the session twice`
 - `tests/omp-pass.test.ts::OMP Pass requests > a restricted model is refused as a model, not as the account`
 - `tests/omp-pass.test.ts::OMP Pass sign-in > the callback config and the OAuth module agree on the port`
+- `tests/omp-pass.test.ts::OMP Pass model families > the fallback catalog holds only the default model, like omp's seed list`
+- `tests/omp-pass.test.ts::OMP Pass model families > the roster's pool tier marks free rows apart from paid ones`
 
 Proved: the authorization request was sent to the real `auth.stencil.so` and
 answered with a redirect to its consent page, so the public client id, the

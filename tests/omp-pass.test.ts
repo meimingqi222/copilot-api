@@ -85,14 +85,41 @@ describe("OMP Pass model families", () => {
     expect(ompPassEndpointsOf("google/gemini-4-neon")).toEqual(["chat"])
   })
 
-  test("the fallback catalog routes every seed by its own family", () => {
+  test("the fallback catalog holds only the default model, like omp's seed list", () => {
+    // The roster is account-specific: an account without a paid pass only
+    // gets the free slice. Seeding every model would list paid rows that the
+    // account cannot use, so the seed is one default and the upstream roster
+    // replaces it after sign-in.
     const models = getOmpPassFallbackModels()
-    const byId = new Map(models.map((model) => [model.publicId, model]))
-    expect(byId.get("openai/gpt-6-luna")?.endpoints).toEqual(["responses"])
-    expect(byId.get("anthropic/claude-haiku-5-5")?.endpoints).toEqual([
-      "messages",
+    expect(models.map((model) => model.publicId)).toEqual([
+      "deepseek/deepseek-v4.1-flash",
     ])
-    expect(byId.get("google/gemini-4-neon")?.endpoints).toEqual(["chat"])
+    expect(models[0].endpoints).toEqual(["chat"])
+  })
+
+  test("the roster's pool tier marks free rows apart from paid ones", () => {
+    const mappings = ompPassModelMappings([
+      {
+        id: "deepseek/deepseek-v4.1-flash",
+        capabilities: ["streaming"],
+        poolTier: "free",
+      },
+      {
+        id: "anthropic/claude-opus-5-5",
+        capabilities: ["streaming"],
+        poolTier: "included",
+      },
+      { id: "openai/gpt-6-luna", capabilities: ["streaming"] },
+    ])
+    const byId = new Map(mappings.map((model) => [model.publicId, model]))
+    expect(byId.get("deepseek/deepseek-v4.1-flash")?.metadata?.poolTier).toBe(
+      "free",
+    )
+    expect(byId.get("anthropic/claude-opus-5-5")?.metadata?.poolTier).toBe(
+      "included",
+    )
+    // A row without a tier is not free: an absent tier means "not known free".
+    expect(byId.get("openai/gpt-6-luna")?.metadata?.poolTier).toBe("included")
   })
 
   test("discovery keeps streaming models and drops the ones without a stream", () => {

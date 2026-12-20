@@ -196,7 +196,23 @@ interface CloudModelEntry {
     cacheRead?: number
     cacheWrite?: number
   }
+  /**
+   * Which pool the row belongs to: `free` (any account) or `included` (the
+   * paid pass). Cloud reports the pool per row, and an account without a
+   * pass only gets the free slice of the roster.
+   */
   poolTier?: string
+}
+
+/**
+ * A model the upstream serves without a paid pass.
+ *
+ * Cloud marks these rows `poolTier: "free"`; a paid row is `included`. The
+ * roster itself is already account-specific, so this only tells the UI and
+ * the picker which slice a model came from.
+ */
+function ompPassIsFreePool(entry: CloudModelEntry): boolean {
+  return entry.poolTier === "free"
 }
 
 /**
@@ -204,6 +220,10 @@ interface CloudModelEntry {
  *
  * Cloud 自己的 `capabilities` 决定这个模型能走哪条线；没有 `streaming` 的
  * 模型（如 Spotlight 的排序模型）不发。
+ *
+ * `poolTier` 记进 metadata：免费池的模型对任何账号可用，`included` 的
+ * 只对买了 pass 的账号可用。上游的清单本身就按账号给，所以这里不做过滤
+ * —— 过滤会把上游已经算好的结果改掉。
  */
 export function ompPassModelMappings(
   entries: Array<CloudModelEntry>,
@@ -220,6 +240,7 @@ export function ompPassModelMappings(
       typeof entry.contextWindow === "number" && entry.contextWindow > 0 ?
         entry.contextWindow
       : undefined
+    const free = ompPassIsFreePool(entry)
     mappings.push({
       publicId: id,
       upstreamId: id,
@@ -227,9 +248,12 @@ export function ompPassModelMappings(
       enabled: true,
       pickerEnabled: true,
       ...(entry.name ? { name: entry.name } : {}),
-      ...(context !== undefined ?
-        { metadata: { contextWindow: context } }
-      : {}),
+      metadata: {
+        ...(context !== undefined ? { contextWindow: context } : {}),
+        // 免费池 vs 付费 pass：上游清单按账号给，这两个值告诉页面这个
+        // 模型属于哪一池。没有 poolTier 的行不是免费行。
+        poolTier: free ? "free" : "included",
+      },
     })
   }
   return mappings
