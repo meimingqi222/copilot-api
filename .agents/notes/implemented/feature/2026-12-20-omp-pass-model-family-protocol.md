@@ -1,0 +1,61 @@
+# Agent Note: OMP Pass routes each model on its own protocol
+
+Status: implemented
+
+## Problem
+
+OMP Pass (Stencil Cloud, the subscription oh-my-pi signs in to) serves every
+model on the protocol its vendor family uses: `openai/…` on OpenAI Responses,
+`anthropic/…` on Anthropic Messages, everything else on Chat Completions. A
+single connection therefore carries models of three different protocols, so the
+protocol cannot be a property of the connection the way it is for every other
+native provider here.
+
+Two more shapes do not fit the usual provider contract: the upstream refuses a
+model with `403 grant_client_restricted` when the sign-in is not entitled to it
+(a model refusal, not an account failure), and the callback port is shared with
+the OAuth module that reads it while the provider modules initialize.
+
+## Decision
+
+The vendor prefix of the model id picks the protocol
+(`ompPassWireOf` in `src/services/protocols/omp-pass-native.ts`). The model
+mapping declares exactly one endpoint, so the router sends the request on that
+wire and the shared IR layer translates a client asking on another one.
+
+`grant_client_restricted` is rewritten into a model refusal
+(`model_not_available`) instead of a generic 403, so the router picks another
+model or account rather than resting the account.
+
+The callback port lives in `src/services/providers/callbacks/omp-pass.ts` and
+the OAuth module imports it from there. The other way round reads a constant
+before the OAuth module finished evaluating it and throws a TDZ error during
+provider initialization.
+
+## Alternatives considered
+
+Serving every model on Chat Completions would break the Anthropic and OpenAI
+families: Cloud routes them by family, and the vendor prefix is the only thing
+that says which. Declaring all three endpoints per model would let the router
+pick a wire the upstream does not serve.
+
+Refusing the restricted model with the upstream's own 403 would cool down the
+account for a model it may serve perfectly well on the next request.
+
+## Consequences
+
+The protocol of an OMP Pass request is decided by the model, not the
+connection. A model the sign-in cannot use is refused as a model. The
+callback port has one owner, and the OAuth module depends on the callback
+module rather than the other way round.
+
+## Verification
+
+- `tests/omp-pass.test.ts::OMP Pass model families > the vendor prefix picks the protocol`
+- `tests/omp-pass.test.ts::OMP Pass requests > an anthropic model goes to messages and names the session twice`
+- `tests/omp-pass.test.ts::OMP Pass requests > a restricted model is refused as a model, not as the account`
+- `tests/omp-pass.test.ts::OMP Pass sign-in > the callback config and the OAuth module agree on the port`
+
+Proved: the authorization request was sent to the real `auth.stencil.so` and
+answered with a redirect to its consent page, so the public client id, the
+PKCE challenge and the redirect URI are all accepted upstream.

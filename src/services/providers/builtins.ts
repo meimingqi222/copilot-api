@@ -21,6 +21,7 @@ import { getFactoryModule } from "~/services/providers/modules/factory"
 import { getZcodeModule } from "~/services/providers/modules/zcode"
 import { getCommandCodeModule } from "~/services/providers/modules/commandcode-plan"
 import { getZedModule } from "~/services/providers/modules/zed"
+import { getOmpPassModule } from "~/services/providers/modules/omp-pass"
 import { getCroliModule } from "~/services/providers/modules/croli"
 import { getDimagentModule } from "~/services/providers/modules/dimagent"
 import { getGeminiAppModule } from "~/services/providers/modules/gemini-app"
@@ -63,6 +64,7 @@ const modules: Record<ProviderId, () => ProviderModule> = {
   factory: getFactoryModule,
   zcode: getZcodeModule,
   zed: getZedModule,
+  "omp-pass": getOmpPassModule,
   dimagent: getDimagentModule,
   gemini: getGeminiModule,
   "trae-cn": getTraeCnModule,

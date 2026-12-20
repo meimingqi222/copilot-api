@@ -743,6 +743,9 @@ const i18n = {
       "accounts.provider.zed.name": "Zed",
       "accounts.provider.zed.deviceHint":
         "点击「授权」后会打开 Zed 的登录页；完成登录后访问令牌会自动回传，无需手工粘贴。",
+      "accounts.provider.omp-pass.name": "OMP Pass",
+      "accounts.provider.omp-pass.deviceHint":
+        "点击「授权」后会打开 Stencil（pass.omp.sh）的登录页；完成登录后访问令牌会自动回传，无需手工粘贴。模型按厂商分协议：OpenAI 系走 Responses，Anthropic 系走 Messages，其余走 Chat Completions。",
       "accounts.provider.dimagent.name": "DimAgent",
       "accounts.provider.dimagent.deviceHint":
         "点击「授权」后会打开 DimAgent 的登录页；完成登录后访问令牌会自动回传，无需手工粘贴。",
@@ -3077,6 +3080,9 @@ const i18n = {
       "accounts.provider.zed.name": "Zed",
       "accounts.provider.zed.deviceHint":
         "Clicking Authorize opens Zed's sign-in page; once signed in, the access token is delivered back automatically — no token paste is needed.",
+      "accounts.provider.omp-pass.name": "OMP Pass",
+      "accounts.provider.omp-pass.deviceHint":
+        "Clicking Authorize opens Stencil's sign-in page (pass.omp.sh); once signed in, the access token is delivered back automatically — no token paste is needed. Models are served per vendor: OpenAI models on Responses, Anthropic models on Messages, everything else on Chat Completions.",
       "accounts.provider.dimagent.name": "DimAgent",
       "accounts.provider.dimagent.deviceHint":
         "Clicking Authorize opens DimAgent's sign-in page; once signed in, the access token is delivered back automatically — no token paste is needed.",

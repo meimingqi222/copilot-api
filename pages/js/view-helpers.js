@@ -43,6 +43,7 @@ const BRAND_ICON_MAP = {
   "trae-global": "trae",
   trae: "trae",
   zed: "zed",
+  "omp-pass": "omp",
   gemini: "gemini-color",
   google: "gemini-color",
   deepseek: "deepseek-color",

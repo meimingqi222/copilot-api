@@ -25,6 +25,7 @@ import { providerMetadata as lobsteraiMetadata } from "~/lib/provider-descriptor
 import { providerMetadata as meooMetadata } from "~/lib/provider-descriptors/meoo"
 import { providerMetadata as mimoMetadata } from "~/lib/provider-descriptors/mimo-aistudio"
 import { providerMetadata as minimaxMetadata } from "~/lib/provider-descriptors/minimax"
+import { providerMetadata as ompPassMetadata } from "~/lib/provider-descriptors/omp-pass"
 import { providerMetadata as openkodoMetadata } from "~/lib/provider-descriptors/openkodo"
 import { providerMetadata as qoderMetadata } from "~/lib/provider-descriptors/qoder"
 import { providerMetadata as qoderCnMetadata } from "~/lib/provider-descriptors/qoder-cn"
@@ -60,6 +61,7 @@ export const PROVIDER_METADATA_ENTRIES = [
   zcodeMetadata,
   commandCodePlanMetadata,
   zedMetadata,
+  ompPassMetadata,
   dimagentMetadata,
   geminiMetadata,
   traeCnMetadata,

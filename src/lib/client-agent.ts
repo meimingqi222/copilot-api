@@ -31,6 +31,8 @@ function normalizeClientName(raw: string): string {
   if (lower === "dsh" || lower === "deepseek-harness") return "DSH"
   if (lower === "commandcode" || lower === "command-code") return "Command Code"
   if (lower === "pi" || lower === "oh-my-pi") return "Pi"
+  // omp 是 Stencil 的终端 agent（oh-my-pi 的改名），与 Pi 是不同的客户端。
+  if (lower === "omp" || lower === "stencil") return "omp"
   if (lower === "qoder") return "Qoder"
   if (lower === "grok") return "Grok"
   if (lower === "amp" || lower === "amp-cli") return "Amp"
