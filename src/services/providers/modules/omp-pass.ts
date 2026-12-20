@@ -87,6 +87,19 @@ export function getOmpPassModule(): ProviderModule {
     callback: ompPassCallbackConfig,
     fetchQuota: fetchOmpPassQuota,
     fallbackModels: getOmpPassFallbackModels,
+    // The roster is the upstream's, and it is account-specific: it holds the
+    // free slice for an account without a pass and the paid rows for one with
+    // it. Without this the discovery falls back to the seed catalog, which
+    // knows no pool and cannot tell the two apart.
+    async discoverModels(connection, signal) {
+      const credential = connection.credentials.at(0)
+      if (!credential) return []
+      return ompPassNativeAdapter.discoverModels!({
+        connection,
+        credential,
+        signal,
+      })
+    },
     adapter: ompPassNativeAdapter,
     oauth: ompPassStrategy,
     refreshAuth,

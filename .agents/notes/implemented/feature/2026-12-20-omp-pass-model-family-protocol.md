@@ -40,6 +40,11 @@ row), and the live roster replaces it after sign-in. Seeding every model would
 list paid rows an account without a pass cannot use, and those rows fail with
 `403 grant_client_restricted` when requested.
 
+The module declares its own `discoverModels`. The OAuth runtime reads the
+module's discovery, and falls back to the seed catalog when the module does
+not declare one — and the seed knows no pool, so the account's models would
+carry no tier and the free slice could not be told from the paid one.
+
 An account without a pass answers the usage endpoint with `plan.status:
 "none"` and no windows at all. The free pool is metered separately upstream:
 a real request to a free model on such an account succeeds (verified against
@@ -79,6 +84,7 @@ module rather than the other way round.
 - `tests/omp-pass.test.ts::OMP Pass allowance > an account without a pass keeps its free models usable`
 - `tests/omp-pass.test.ts::OMP Pass allowance > the pass allowance does not restrain a free model`
 - `tests/omp-pass.test.ts::OMP Pass allowance > a free-only account reads as available`
+- `tests/omp-pass.test.ts::OMP Pass sign-in > the module discovers the upstream roster, not the seed catalog`
 
 Proved: the authorization request was sent to the real `auth.stencil.so` and
 answered with a redirect to its consent page, so the public client id, the

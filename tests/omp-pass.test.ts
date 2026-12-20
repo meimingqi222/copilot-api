@@ -8,6 +8,7 @@ import {
   fetchOmpPassQuota,
 } from "~/lib/quota/fetchers/omp-pass"
 import { quotaAvailability } from "~/lib/quota/allowance"
+import { getBuiltinProviderModule } from "~/services/providers/builtins"
 import { getOmpPassFallbackModels } from "~/services/providers/model-catalogs/omp-pass"
 import {
   ompPassCallbackConfig,
@@ -393,5 +394,13 @@ describe("OMP Pass sign-in", () => {
     expect(OMP_PASS_REDIRECT_URI).toBe(
       `http://127.0.0.1:${OMP_PASS_CALLBACK_PORT}/callback`,
     )
+  })
+
+  test("the module discovers the upstream roster, not the seed catalog", () => {
+    // Without a module-level discovery the runtime falls back to the seed
+    // list, which carries no pool tier and therefore cannot tell the free
+    // slice from the paid one.
+    const module = getBuiltinProviderModule("omp-pass")
+    expect(module?.discoverModels).toBeFunction()
   })
 })
