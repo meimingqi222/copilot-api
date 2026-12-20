@@ -70,12 +70,30 @@ function usedFractionOf(window: OmpPassUsageWindow): number | undefined {
   return Math.max(0, Math.min(1, used))
 }
 
-export function ompPassAllowance(body: OmpPassUsageBody): QuotaAllowance {
+/**
+ * The pass allowance.
+ *
+ * The 5-hour and weekly windows belong to the **paid pass**. The free pool
+ * is metered separately upstream and Cloud does not report it here at all:
+ * an account without a pass answers `plan.status: "none"` and carries no
+ * windows, and a real request to a free model on such an account succeeds
+ * (verified against Cloud).
+ *
+ * So the two pools are kept apart. The pass windows are scoped to the paid
+ * models, and the free models get their own unlimited window scoped to them.
+ * A depleted pass therefore holds back the paid models and never the free
+ * ones, and a free-only account still reads as available instead of being
+ * taken out of routing.
+ */
+export function ompPassAllowance(
+  body: OmpPassUsageBody,
+  pools: { paid: ReadonlyArray<string>; free: ReadonlyArray<string> } = {
+    paid: [],
+    free: [],
+  },
+): QuotaAllowance {
   const plan = body.plan ?? {}
   const exempt = plan.exempt === true
-  // 没有套餐（`status: "none"`）与「有套餐但读数缺失」是两回事：前者是
-  // 这个账号根本没有付费额度，只有免费池；后者是上游这次没给出读数。
-  const noPlan = plan.status === "none"
   const windows: Array<QuotaWindow> = []
   for (const entry of WINDOWS) {
     const window = body.windows?.[entry.key]
@@ -89,16 +107,52 @@ export function ompPassAllowance(body: OmpPassUsageBody): QuotaAllowance {
       spanMs: entry.spanMs,
       ...(used !== undefined ? { used } : {}),
       ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
+      // Only the paid models spend this allowance. An empty list matches no
+      // model at all, which is right for an account that has no paid model:
+      // its free models must not inherit the pass windows.
+      scope: { models: [...pools.paid] },
+    })
+  }
+  // The free pool is not metered by the pass. It is reported as its own
+  // unlimited window so that a free model reads as available while the pass
+  // windows stay scoped to the paid models.
+  if (pools.free.length > 0) {
+    windows.push({
+      id: "free-pool",
+      unit: "percent",
+      unlimited: true,
+      scope: { models: [...pools.free] },
     })
   }
   return {
     state:
       exempt ? "unlimited"
       : windows.length > 0 ? "known"
-      : noPlan ? "not-included"
       : "unknown",
     windows,
   }
+}
+
+/**
+ * The connection's models, split by the pool that meters them.
+ *
+ * Cloud's roster marks each row's pool (`poolTier`: `free` or `included`),
+ * and the discovery keeps that on the model mapping. The free pool is not
+ * part of the pass allowance; the paid one is.
+ */
+function modelPoolsOf(connection: ProviderConnection): {
+  paid: Array<string>
+  free: Array<string>
+} {
+  const paid: Array<string> = []
+  const free: Array<string> = []
+  for (const model of connection.models ?? []) {
+    const id = model.upstreamId
+    if (typeof id !== "string" || !id) continue
+    if (model.metadata?.poolTier === "free") free.push(id)
+    else paid.push(id)
+  }
+  return { paid, free }
 }
 
 export async function fetchOmpPassQuota(
@@ -132,7 +186,7 @@ export async function fetchOmpPassQuota(
     throw new Error(`OMP Pass usage request failed (HTTP ${response.status})`)
   }
   const body = (await response.json()) as OmpPassUsageBody
-  const allowance = ompPassAllowance(body)
+  const allowance = ompPassAllowance(body, modelPoolsOf(connection))
   const plan = body.plan ?? {}
   const resets = body.resets
   return {

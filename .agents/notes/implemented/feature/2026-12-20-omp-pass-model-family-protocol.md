@@ -41,8 +41,15 @@ list paid rows an account without a pass cannot use, and those rows fail with
 `403 grant_client_restricted` when requested.
 
 An account without a pass answers the usage endpoint with `plan.status:
-"none"` and no windows at all. That is "not included", not an unknown reading
-and not an unlimited allowance.
+"none"` and no windows at all. The free pool is metered separately upstream:
+a real request to a free model on such an account succeeds (verified against
+Cloud), so the pass allowance must never restrain it.
+
+The two pools are therefore kept apart in the allowance. The pass windows are
+scoped to the paid models, and the free models get their own unlimited window
+scoped to them. A depleted pass holds back the paid models and never the free
+ones, and a free-only account reads as `known`/`available` instead of being
+marked exhausted and taken out of routing.
 
 ## Alternatives considered
 
@@ -69,11 +76,15 @@ module rather than the other way round.
 - `tests/omp-pass.test.ts::OMP Pass sign-in > the callback config and the OAuth module agree on the port`
 - `tests/omp-pass.test.ts::OMP Pass model families > the fallback catalog holds only the free default model, like omp's seed list`
 - `tests/omp-pass.test.ts::OMP Pass model families > the roster's pool tier marks free rows apart from paid ones`
-- `tests/omp-pass.test.ts::OMP Pass allowance > an account without a pass has no included allowance`
+- `tests/omp-pass.test.ts::OMP Pass allowance > an account without a pass keeps its free models usable`
+- `tests/omp-pass.test.ts::OMP Pass allowance > the pass allowance does not restrain a free model`
+- `tests/omp-pass.test.ts::OMP Pass allowance > a free-only account reads as available`
 
 Proved: the authorization request was sent to the real `auth.stencil.so` and
 answered with a redirect to its consent page, so the public client id, the
 PKCE challenge and the redirect URI are all accepted upstream. A signed-in
 free-only account was read from the live Cloud: its roster holds one row
 (`meta/muse-glimmer-1.5`, `poolTier: free`) and its usage answers
-`plan.status: "none"` with no windows.
+`plan.status: "none"` with no windows. A real chat completion to that free
+model on that account returned 200 with an answer, so the pass windows do not
+govern it.

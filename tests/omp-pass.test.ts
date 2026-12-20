@@ -7,6 +7,7 @@ import {
   ompPassAllowance,
   fetchOmpPassQuota,
 } from "~/lib/quota/fetchers/omp-pass"
+import { quotaAvailability } from "~/lib/quota/allowance"
 import { getOmpPassFallbackModels } from "~/services/providers/model-catalogs/omp-pass"
 import {
   ompPassCallbackConfig,
@@ -194,15 +195,76 @@ describe("OMP Pass allowance", () => {
     expect(allowance.state).toBe("unlimited")
   })
 
-  test("an account without a pass has no included allowance", () => {
-    // The shape a free-only account gets: no plan, no windows at all. It is
-    // "not included", which is not the same as an unknown reading.
+  test("an account without a pass keeps its free models usable", () => {
+    // The shape a free-only account gets: no plan, no windows at all. The
+    // pass windows do not govern the free pool, so the reading is unknown —
+    // not "not included", which would exhaust the account and take its own
+    // free model out of routing.
     const allowance = ompPassAllowance({
       plan: { status: "none", name: "No active pass" },
       windows: null as never,
     })
-    expect(allowance.state).toBe("not-included")
+    expect(allowance.state).toBe("unknown")
     expect(allowance.windows).toEqual([])
+    expect(quotaAvailability({ allowance } as never)).toBe("unknown")
+  })
+
+  test("the pass allowance does not restrain a free model", () => {
+    // A depleted pass on a paid model must not lock the free model out: the
+    // windows are scoped per pool, so each model reads its own pool's state.
+    const allowance = ompPassAllowance(
+      {
+        plan: { name: "Pass" },
+        windows: {
+          rolling5h: { usedFraction: 1, resetsAt: 1800000000 },
+          weekly7d: { usedFraction: 1, resetsAt: 1800000000000 },
+        },
+      },
+      {
+        paid: ["anthropic/claude-opus-5-5"],
+        free: ["meta/muse-glimmer-1.5"],
+      },
+    )
+    const snapshot = { allowance } as never
+    // The paid model is held back.
+    expect(quotaAvailability(snapshot, "anthropic/claude-opus-5-5")).toBe(
+      "exhausted",
+    )
+    // The free model is not: the free pool is not metered by the pass.
+    expect(quotaAvailability(snapshot, "meta/muse-glimmer-1.5")).toBe(
+      "available",
+    )
+  })
+
+  test("a free-only account reads as available", () => {
+    // The real shape of an account without a pass: no plan, no windows, and
+    // one free model. It must stay routable.
+    const allowance = ompPassAllowance(
+      {
+        plan: { status: "none", name: "No active pass" },
+        windows: null as never,
+      },
+      { paid: [], free: ["meta/muse-glimmer-1.5"] },
+    )
+    expect(allowance.state).toBe("known")
+    expect(
+      quotaAvailability({ allowance } as never, "meta/muse-glimmer-1.5"),
+    ).toBe("available")
+  })
+
+  test("a pass with no free model leaves the free models unrestrained", () => {
+    const allowance = ompPassAllowance(
+      {
+        plan: { name: "Pass" },
+        windows: {
+          rolling5h: { usedFraction: 1, resetsAt: 1800000000 },
+        },
+      },
+      { paid: ["anthropic/claude-opus-5-5"], free: [] },
+    )
+    expect(
+      quotaAvailability({ allowance } as never, "meta/muse-glimmer-1.5"),
+    ).toBe("unknown")
   })
 })
 
