@@ -81,6 +81,7 @@ beforeEach(async () => {
     model: "claude-sonnet-4-6",
     accessToken: "test-token",
   }
+  process.env.COPILOT_API_CLAUDE_TUI_FAST_POLL = "1"
 })
 afterEach(async () => {
   process.argv[1] = originalEntry
@@ -92,6 +93,7 @@ afterEach(async () => {
   delete process.env.FAKE_TUI_SCENARIO
   delete process.env.FAKE_TUI_PID_FILE
   delete process.env.COPILOT_API_CLAUDE_VERIFY_TUI_INPUT
+  delete process.env.COPILOT_API_CLAUDE_TUI_FAST_POLL
   await fs.rm(launcherDir, { recursive: true, force: true })
 })
 function payload(): AnthropicMessagesPayload {

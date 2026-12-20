@@ -201,30 +201,42 @@ describe("internal provider modules", () => {
     }
   })
 
-  test("refresh-only, OAuth-only and protocol-only entry points work in a fresh process", () => {
-    for (const entry of [
+  test("refresh-only, OAuth-only and protocol-only entry points work in a fresh process", async () => {
+    const entries = [
       "oauth/refresh-strategies",
       "oauth/provider-strategies",
       "protocols",
       "providers",
       "trae-cn/client",
       "oauth/trae-cn",
-    ]) {
-      const source = `await import("./src/services/${entry}");
-        const { initializeProviderRegistry } = await import("./src/services/providers");
-        initializeProviderRegistry();
-        const { getOAuthStrategy } = await import("./src/services/oauth/provider-strategies");
-        if (getOAuthStrategy("codex")?.flowType !== "pkce-callback") throw Error("missing strategy");`
-      const result = Bun.spawnSync([process.execPath, "--eval", source], {
-        cwd: process.cwd(),
-        env: process.env,
-        timeout: 30_000,
+    ]
+    const results = await Promise.all(
+      entries.map(async (entry) => {
+        const source = `await import("./src/services/${entry}");
+          const { initializeProviderRegistry } = await import("./src/services/providers");
+          initializeProviderRegistry();
+          const { getOAuthStrategy } = await import("./src/services/oauth/provider-strategies");
+          if (getOAuthStrategy("codex")?.flowType !== "pkce-callback") throw Error("missing strategy");`
+        const proc = Bun.spawn([process.execPath, "--eval", source], {
+          cwd: process.cwd(),
+          env: process.env,
+          stderr: "pipe",
+          stdout: "ignore",
+          timeout: 30_000,
+        })
+        const [stderr, exitCode] = await Promise.all([
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ])
+        return { entry, stderr, exitCode }
+      }),
+    )
+    for (const result of results) {
+      expect(result).toEqual({
+        entry: result.entry,
+        stderr: "",
+        exitCode: 0,
       })
-      expect({
-        entry,
-        stderr: result.stderr.toString(),
-        exitCode: result.exitCode,
-      }).toEqual({ entry, stderr: "", exitCode: 0 })
     }
   })
 })

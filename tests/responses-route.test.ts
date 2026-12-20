@@ -6,6 +6,7 @@ import {
   upsertProviderConnection,
 } from "~/lib/provider-connections"
 import { resetProtectedRouteGuardForTest } from "~/lib/protected-route-guard"
+import { setDefaultSsePingIntervalForTest } from "~/lib/sse"
 import { state } from "~/lib/state"
 import { statsStore } from "~/lib/stats-store"
 import { server } from "~/server"
@@ -652,6 +653,7 @@ test("POST /v1/responses streaming sends ping while the stream is stalled mid-re
   // while waiting for the next upstream chunk. (Pings can no longer cover the
   // dispatch wait itself: nothing may be written before dispatch succeeds, or
   // a pre-first-chunk failure could not keep its real HTTP status.)
+  setDefaultSsePingIntervalForTest(20)
   const fetchMock = mock(
     () =>
       new Response(
@@ -670,7 +672,7 @@ test("POST /v1/responses streaming sends ping while the stream is stalled mid-re
                 ),
               )
               controller.close()
-            }, 5_200)
+            }, 80)
           },
         }),
         {
@@ -681,20 +683,25 @@ test("POST /v1/responses streaming sends ping while the stream is stalled mid-re
   )
   globalThis.fetch = fetchMock as unknown as typeof fetch
 
-  const response = await server.fetch(
-    new Request("http://localhost/v1/responses", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "gpt-responses",
-        input: "hi",
-        stream: true,
+  let body: string
+  try {
+    const response = await server.fetch(
+      new Request("http://localhost/v1/responses", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "gpt-responses",
+          input: "hi",
+          stream: true,
+        }),
       }),
-    }),
-  )
+    )
 
-  expect(response.status).toBe(200)
-  const body = await response.text()
+    expect(response.status).toBe(200)
+    body = await response.text()
+  } finally {
+    setDefaultSsePingIntervalForTest()
+  }
   expect(body).toStartWith(": connected\n\n")
   expect(body).toContain(": keep-alive")
   expect(body.indexOf(": keep-alive")).toBeLessThan(

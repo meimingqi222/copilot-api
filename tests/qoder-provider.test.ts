@@ -42,6 +42,7 @@ import {
 } from "~/services/ir/codecs/messages-chat"
 import { encodeResponsesStream } from "~/services/ir/codecs/responses/stream"
 import { encodeGeminiStream } from "~/services/ir/codecs/gemini/stream"
+import { setQueuePingIntervalForTest } from "~/services/qoder/request"
 import type { AnthropicResponse } from "~/services/protocols/anthropic"
 import type { ResponsesResponse } from "~/services/protocols/responses/types"
 
@@ -360,109 +361,118 @@ interface QoderEnvelope {
 
 describe("qoderNativeAdapter.createChatCompletions", () => {
   test("keeps queued streams alive across Chat, Messages and Responses without changing completion identity", async () => {
-    let release!: (response: Response) => void
-    let chats = 0
-    globalThis.fetch = mock(async (input: unknown) => {
-      if (String(input).includes("/queue/status"))
-        return new Promise<Response>((resolve) => {
-          release = resolve
-        })
-      if (++chats === 1)
+    setQueuePingIntervalForTest(15)
+    try {
+      let release!: (response: Response) => void
+      let chats = 0
+      globalThis.fetch = mock(async (input: unknown) => {
+        if (String(input).includes("/queue/status"))
+          return new Promise<Response>((resolve) => {
+            release = resolve
+          })
+        if (++chats === 1)
+          return sseResponse([
+            outerFrame({ code: 10605, queue: { isQueued: true } }, 403),
+          ])
         return sseResponse([
-          outerFrame({ code: 10605, queue: { isQueued: true } }, 403),
+          outerFrame({
+            id: "upstream-id",
+            choices: [{ delta: { content: "ready" }, finish_reason: "stop" }],
+          }),
         ])
-      return sseResponse([
-        outerFrame({
-          id: "upstream-id",
-          choices: [{ delta: { content: "ready" }, finish_reason: "stop" }],
+      }) as unknown as typeof fetch
+      const result = await qoderNativeAdapter.createChatCompletions!({
+        target: chatTarget("claude-sonnet-4-6"),
+        connection: makeConnection(),
+        credential: makeCredential(),
+        payload: {
+          model: "claude-sonnet-4-6",
+          stream: true,
+          messages: [{ role: "user", content: "wait" }],
+        },
+      })
+      const iterator = (result.response as AsyncIterable<CopilotStreamEvent>)[
+        Symbol.asyncIterator
+      ]()
+      const ping = await iterator.next()
+      expect(ping.value?.event).toBe("ping")
+      expect(chats).toBe(1)
+      release(
+        jsonResponse({
+          isQueued: false,
+          serviceAvailable: true,
+          retryAfterSeconds: 0,
         }),
-      ])
-    }) as unknown as typeof fetch
-    const result = await qoderNativeAdapter.createChatCompletions!({
-      target: chatTarget("claude-sonnet-4-6"),
-      connection: makeConnection(),
-      credential: makeCredential(),
-      payload: {
-        model: "claude-sonnet-4-6",
-        stream: true,
-        messages: [{ role: "user", content: "wait" }],
-      },
-    })
-    const iterator = (result.response as AsyncIterable<CopilotStreamEvent>)[
-      Symbol.asyncIterator
-    ]()
-    const ping = await iterator.next()
-    expect(ping.value?.event).toBe("ping")
-    expect(chats).toBe(1)
-    release(
-      jsonResponse({
-        isQueued: false,
-        serviceAvailable: true,
-        retryAfterSeconds: 0,
-      }),
-    )
-    const frames: CopilotStreamEvent[] = [ping.value!]
-    for (
-      let next = await iterator.next();
-      !next.done;
-      next = await iterator.next()
-    )
-      frames.push(next.value)
-    const chunks = frames
-      .filter((frame) => frame.data !== "[DONE]")
-      .map((frame) => JSON.parse(frame.data!))
-    expect(new Set(chunks.map((chunk) => chunk.id)).size).toBe(1)
-    expect(
-      chunks.some((chunk) => chunk.choices[0]?.delta.content === "ready"),
-    ).toBe(true)
-    const replay = async function* () {
-      yield* frames
-    }
-    const chat = []
-    for await (const frame of encodeChatStream(decodeChatStream(replay())))
-      chat.push(frame)
-    expect(
-      chat.some(
-        (frame) =>
-          frame.event === "ping"
-          && JSON.parse(frame.data!).choices.length === 0,
-      ),
-    ).toBe(true)
-    const gemini = []
-    for await (const frame of encodeGeminiStream(
-      decodeChatStream(replay()),
-      "claude-sonnet-4-6",
-    ))
-      gemini.push(JSON.parse(frame.data!))
-    expect(gemini[0].candidates[0].content.parts).toEqual([])
-    expect(
-      gemini.some((chunk) =>
-        chunk.candidates?.[0]?.content.parts.some(
-          (part: { text?: string }) => part.text === "ready",
+      )
+      const frames: CopilotStreamEvent[] = [ping.value!]
+      for (
+        let next = await iterator.next();
+        !next.done;
+        next = await iterator.next()
+      )
+        frames.push(next.value)
+      const chunks = frames
+        .filter((frame) => frame.data !== "[DONE]")
+        .map((frame) => JSON.parse(frame.data!))
+      expect(new Set(chunks.map((chunk) => chunk.id)).size).toBe(1)
+      expect(
+        chunks.some((chunk) => chunk.choices[0]?.delta.content === "ready"),
+      ).toBe(true)
+      const replay = async function* () {
+        yield* frames
+      }
+      const chat = []
+      for await (const frame of encodeChatStream(decodeChatStream(replay())))
+        chat.push(frame)
+      expect(
+        chat.some(
+          (frame) =>
+            frame.event === "ping"
+            && JSON.parse(frame.data!).choices.length === 0,
         ),
-      ),
-    ).toBe(true)
-    const messages = []
-    for await (const event of encodeMessagesStream(decodeChatStream(replay())))
-      messages.push(event)
-    expect(messages.some((event) => event.type === "ping")).toBe(true)
-    expect(
-      messages.some(
-        (event) =>
-          event.type === "content_block_delta"
-          && event.delta.type === "text_delta"
-          && event.delta.text === "ready",
-      ),
-    ).toBe(true)
-    const responses = []
-    for await (const event of encodeResponsesStream(decodeChatStream(replay())))
-      responses.push(JSON.parse(event.data!))
-    expect(
-      responses.some((event) => event.type === "response.in_progress"),
-    ).toBe(true)
-    expect(responses.some((event) => event.type === "response.completed")).toBe(
-      true,
-    )
+      ).toBe(true)
+      const gemini = []
+      for await (const frame of encodeGeminiStream(
+        decodeChatStream(replay()),
+        "claude-sonnet-4-6",
+      ))
+        gemini.push(JSON.parse(frame.data!))
+      expect(gemini[0].candidates[0].content.parts).toEqual([])
+      expect(
+        gemini.some((chunk) =>
+          chunk.candidates?.[0]?.content.parts.some(
+            (part: { text?: string }) => part.text === "ready",
+          ),
+        ),
+      ).toBe(true)
+      const messages = []
+      for await (const event of encodeMessagesStream(
+        decodeChatStream(replay()),
+      ))
+        messages.push(event)
+      expect(messages.some((event) => event.type === "ping")).toBe(true)
+      expect(
+        messages.some(
+          (event) =>
+            event.type === "content_block_delta"
+            && event.delta.type === "text_delta"
+            && event.delta.text === "ready",
+        ),
+      ).toBe(true)
+      const responses = []
+      for await (const event of encodeResponsesStream(
+        decodeChatStream(replay()),
+      ))
+        responses.push(JSON.parse(event.data!))
+      expect(
+        responses.some((event) => event.type === "response.in_progress"),
+      ).toBe(true)
+      expect(
+        responses.some((event) => event.type === "response.completed"),
+      ).toBe(true)
+    } finally {
+      setQueuePingIntervalForTest()
+    }
   }, 20_000)
 
   test("cancels an occupied queue without resending the prompt", async () => {

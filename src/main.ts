@@ -12,7 +12,7 @@ if (argv[0] === "claude-tui-helper") {
   const { runClaudeTuiHelper } = await import(
     "~/services/claude/cli/tui-helper"
   )
-  process.exitCode = await runClaudeTuiHelper(argv.slice(1))
+  process.exit(await runClaudeTuiHelper(argv.slice(1)))
 } else if (argv[0] === "claude-mcp-helper") {
   const { runClaudeMcpHelper } = await import(
     "./services/claude/cli/mcp-helper"

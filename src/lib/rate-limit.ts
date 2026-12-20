@@ -336,9 +336,10 @@ export function getAccountRateLimitSnapshot(
 export async function holdLimiterLockForTest(
   accountId: string,
   ms: number,
+  signal?: AbortSignal,
 ): Promise<void> {
   const state = getAccountState(accountId)
-  await withLimiterLock(state, () => sleep(ms))
+  await withLimiterLock(state, () => sleep(ms, signal).catch(() => {}))
 }
 
 async function withLimiterLock<T>(

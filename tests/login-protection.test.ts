@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  test,
+} from "bun:test"
 
 import { resetGuardForTest } from "~/lib/guard"
 import {
@@ -9,7 +16,6 @@ import {
 } from "~/lib/login-protection"
 import { state } from "~/lib/state"
 import { statsStore } from "~/lib/stats-store"
-import { sleep } from "~/lib/utils"
 import { server } from "~/server"
 
 const TEST_IP = "203.0.113.50"
@@ -25,6 +31,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setSystemTime()
   resetLoginProtectionForTest()
   resetGuardForTest()
   state.adminPassword = originalAdminPassword
@@ -134,8 +141,9 @@ describe("login route brute-force integration", () => {
     }
 
     // Pace subsequent attempts to stay above the 1s min-interval gate
+    const baseMs = Date.now()
     for (let i = 0; i < 3; i++) {
-      await sleep(1100)
+      setSystemTime(baseMs + (i + 1) * 1100)
       await server.fetch(
         new Request("http://localhost/admin/login", {
           method: "POST",
@@ -170,8 +178,8 @@ describe("login route brute-force integration", () => {
       )
     }
 
-    // Wait for min-interval (1s) to expire so the correct password can go through
-    await sleep(1100)
+    // Advance past min-interval (1s) so the correct password can go through
+    setSystemTime(Date.now() + 1100)
 
     const okResponse = await server.fetch(
       new Request("http://localhost/admin/login", {

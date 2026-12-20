@@ -11,6 +11,13 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
+const DEFAULT_EFFORT_TIMEOUT_MS = 5000
+let defaultEffortTimeoutMs = DEFAULT_EFFORT_TIMEOUT_MS
+
+export function setEffortTimeoutForTest(ms?: number): void {
+  defaultEffortTimeoutMs = ms ?? DEFAULT_EFFORT_TIMEOUT_MS
+}
+
 /** SDK control messages share stdout/stdin with the conversation. */
 export class ClaudeCliControls {
   private readonly pending = new Map<string, Pending>()
@@ -34,7 +41,7 @@ export class ClaudeCliControls {
   applyEffort(
     effort: string,
     signal?: AbortSignal,
-    timeoutMs = 5000,
+    timeoutMs = defaultEffortTimeoutMs,
   ): Promise<void> {
     return this.request(
       { subtype: "apply_flag_settings", settings: { effortLevel: effort } },

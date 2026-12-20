@@ -25,7 +25,12 @@ interface SSEEventLike {
 }
 
 const DEFAULT_PING_INTERVAL_MS = 5_000
+let defaultPingIntervalMs = DEFAULT_PING_INTERVAL_MS
 const performanceStreams = new WeakMap<SSEStream, Context>()
+
+export function setDefaultSsePingIntervalForTest(ms?: number): void {
+  defaultPingIntervalMs = ms ?? DEFAULT_PING_INTERVAL_MS
+}
 
 export function attachPerformanceStream(stream: SSEStream, c: Context): void {
   performanceStreams.set(stream, c)
@@ -38,7 +43,7 @@ export function attachPerformanceStream(stream: SSEStream, c: Context): void {
  */
 export function createSsePingInterval(
   stream: SSEStream,
-  intervalMs = DEFAULT_PING_INTERVAL_MS,
+  intervalMs = defaultPingIntervalMs,
 ): ReturnType<typeof setInterval> {
   let inFlight = false
   return setInterval(async () => {

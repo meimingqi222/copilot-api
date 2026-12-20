@@ -83,6 +83,11 @@ import {
 
 /** Parallel tool calls arrive one by one; wait this long for the next. */
 const TOOL_CALL_SETTLE_MS = 250
+let toolCallSettleMs = TOOL_CALL_SETTLE_MS
+
+export function setToolCallSettleMsForTest(ms?: number): void {
+  toolCallSettleMs = ms ?? TOOL_CALL_SETTLE_MS
+}
 /** Head+tail cap for one tool output (~20K tokens), as in the plugin. */
 const MAX_TOOL_OUTPUT_CHARS = 80_000
 const LOCAL_TOOL_ALIAS_PREFIX = "local__"
@@ -1023,7 +1028,7 @@ function* toolCallEvents(
   state.emittedFinal = true
   state.emittedChars += resolved.name.length + args.length
   clearTimeout(state.settle)
-  state.settle = setTimeout(() => setup.attachCtl.abort(), TOOL_CALL_SETTLE_MS)
+  state.settle = setTimeout(() => setup.attachCtl.abort(), toolCallSettleMs)
 }
 
 /** Handles one Attach notification envelope; "completed" ends the pump. */

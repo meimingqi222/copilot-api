@@ -164,6 +164,11 @@ export async function startFactoryDeviceFlow(
 }
 
 const MAX_POLL_DURATION_MS = 15 * 60 * 1000
+let pollDelayFn: typeof delay = delay
+
+export function setFactoryPollDelayForTest(fn?: typeof delay): void {
+  pollDelayFn = fn ?? delay
+}
 
 /**
  * 轮询 WorkOS 直到用户确认设备码。返回 token bundle（含 whoami 身份）。
@@ -193,7 +198,7 @@ export async function pollFactoryDeviceAuthorization(
         "",
       )
     }
-    await delay(intervalMs, options?.signal)
+    await pollDelayFn(intervalMs, options?.signal)
 
     const tokens = await workosPost(
       "/authenticate",
