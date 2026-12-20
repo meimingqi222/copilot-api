@@ -376,13 +376,13 @@ in `.agents/notes-evidence/public-usage-red.log`. The same tests pass after the
 change. HTTP route assertions additionally verify exact standard usage and that
 internal statistics still retain uncached input and both cache buckets.
 
-- `tests/antigravity-acp-bridge.test.ts::a new user instruction after tool results steers the same native session`
-- `tests/antigravity-acp-bridge.test.ts::changed history still replays instead of steering a mismatched session`
-- `tests/antigravity-acp-bridge.test.ts::aborting a generation turn keeps the session for the next request`
-- `tests/antigravity-acp-bridge.test.ts::a follow-up after the process is gone resumes the persisted native session`
-- `tests/antigravity-acp-bridge.test.ts::a tool callback with no prompt in flight is rejected`
-- `tests/antigravity-acp-bridge.test.ts::allows a declared bridge tool once`
-- `tests/antigravity-acp-bridge.test.ts::replays the full transcript when native resume is unavailable`
+- `tests/antigravity-acp-bridge-lifecycle.test.ts::a new user instruction after tool results steers the same native session`
+- `tests/antigravity-acp-bridge-lifecycle.test.ts::changed history still replays instead of steering a mismatched session`
+- `tests/antigravity-acp-bridge-lifecycle.test.ts::aborting a generation turn keeps the session for the next request`
+- `tests/antigravity-acp-bridge-lifecycle.test.ts::a follow-up after the process is gone resumes the persisted native session`
+- `tests/antigravity-acp-bridge-lifecycle.test.ts::a tool callback with no prompt in flight is rejected`
+- `tests/antigravity-acp-bridge-lifecycle.test.ts::allows a declared bridge tool once`
+- `tests/antigravity-acp-bridge-lifecycle.test.ts::replays the full transcript when native resume is unavailable`
 
 Proved: before fixing resume fallback the focused test received a new native
 session's first turn without the preceding instruction. With fallback deferred

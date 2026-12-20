@@ -283,7 +283,7 @@ export async function streamClaudeCliMessages(
   return withHeadPeek(withRequestAbort(run.attach(), run, context.signal), run)
 }
 
-function sessionOwner(
+export function sessionOwner(
   context: ClaudeCliRunContext,
   payload: AnthropicMessagesPayload,
 ): string {

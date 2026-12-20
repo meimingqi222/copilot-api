@@ -9,6 +9,7 @@ import { buildRouteTargets } from "~/lib/route-target"
 import { routeTargetLoad } from "~/lib/route-target/load"
 import {
   __resetCredentialGatesForTest,
+  setConcurrencyQueueWaitMsForTest,
   tryAcquireCredentialLease,
   waitForCredentialLease,
   type CredentialLease,
@@ -52,6 +53,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   __resetCredentialGatesForTest()
+  setConcurrencyQueueWaitMsForTest(undefined)
   setTestAccounts([])
   initializeSystemConfig({ save: () => {}, onChange: () => {} })
 })
@@ -116,7 +118,7 @@ test("queue is globally bounded, can be disabled live, and cancellation frees qu
 })
 
 test("timeout returns a local retryable 429 without consuming a slot", async () => {
-  updateSystemConfig({ ...normal, concurrencyQueueWaitSeconds: 1 })
+  setConcurrencyQueueWaitMsForTest(25)
   const held = occupy(targets[0])
   await expect(waitForCredentialLease([targets[0]])).rejects.toMatchObject({
     response: { status: 429 },

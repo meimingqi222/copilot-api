@@ -38,6 +38,9 @@
 - **Test all:**\
   `bun test`
 
+- **Test all (parallel):**\
+  `bun run test:parallel` (`bun test --parallel=6 --no-isolate`)
+
 - **Test single file:**\
   `bun test tests/anthropic-request.test.ts`
 
@@ -62,7 +65,8 @@ and read the listed notes that bear on your change — the reverse lookup is wha
 
 ## Testing Policy
 
-The full suite takes ~85s and CI runs it on every push — do **not** run
+The full suite takes ~85s serially (`bun run test:parallel` cuts wall time
+on multi-core machines) and CI runs it on every push — do **not** run
 `bun test` after every local change. Verify incrementally instead:
 
 - **Default:** `bun run test:affected` — picks the tests touched by the

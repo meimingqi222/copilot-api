@@ -34,6 +34,13 @@ import {
   onRouteTargetSlotReleased,
 } from "~/lib/route-target/load"
 
+let concurrencyQueueWaitMsOverride: number | undefined
+
+/** Test-only: override the queue wait timeout in ms; undefined restores the setting. */
+export function setConcurrencyQueueWaitMsForTest(ms?: number): void {
+  concurrencyQueueWaitMsOverride = ms
+}
+
 /**
  * A local pre-send rejection: the credential is at its in-flight cap.
  *
@@ -209,7 +216,8 @@ export async function waitForCredentialLease(
             "Concurrency queue wait timed out; retry shortly",
           ),
         ),
-      settings.concurrencyQueueWaitSeconds * 1000,
+      concurrencyQueueWaitMsOverride
+        ?? settings.concurrencyQueueWaitSeconds * 1000,
     )
     drainQueue()
   })
