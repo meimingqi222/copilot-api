@@ -20,8 +20,21 @@ conversation on the same model worked.
 
 ## Decision
 
-`src/lib/route-target/model-support.ts` finds the mapping by public id, by
-upstream id, and by the bare name of a vendor-prefixed public id.
+`src/lib/route-target/model-support.ts` finds the mapping in two passes: first
+`matchesConnectionModel` — the same matcher `buildRouteTargets` uses, covering
+public id, `aliases`, `hiddenAliases`, and (for account-managed connections)
+the prefix alias set — then a canonicalized fallback on `publicId`,
+`upstreamId`, and the bare name of a vendor-prefixed public id. Disabled
+mappings (`enabled: false`) are filtered out before matching, mirroring
+`buildRouteTargets`: a disabled model's declared endpoints answer `[]`, not
+even the `["chat"]` default an empty `endpoints` array would produce.
+
+`connectionModelEndpoints` then trusts the mapping completely: its declared
+`endpoints` (empty meaning chat) are returned as-is, with no `native_responses`
+merge on top. Only an unloaded catalog (`connection.models` undefined/null)
+consults the global `state.models` catalog and the OAuth `native_responses`
+feature; a loaded catalog that lacks the model answers `[]` — it does not
+inherit the global catalog's wires.
 
 OMP Pass also stops declaring the connection-level `native_responses`
 feature. That flag says every model of the provider is served on Responses, and
@@ -40,15 +53,20 @@ business; the lookup is where the question "which mapping is this" is asked.
 
 ## Consequences
 
-A model asked for by any of the names it answers to keeps its own endpoints.
-A model the connection does not have stays unknown rather than inheriting the
-global catalog's wires.
+A model asked for by any of the names it answers to keeps its own endpoints —
+including names declared in `aliases`/`hiddenAliases` and the account-managed
+prefix aliases. A model the connection does not have stays unknown rather
+than inheriting the global catalog's wires, and a provider-level
+`native_responses` flag can no longer widen a model's declared endpoints.
 
 ## Verification
 
 - `tests/model-endpoint-lookup.test.ts` — a vendor-prefixed model answers to
   its bare name, each family keeps its own endpoint, an absent model stays
-  unknown, and an upstream id that differs from the public id is found.
+  unknown, an upstream id that differs from the public id is found, aliases
+  and hidden aliases resolve, a disabled model is ignored, a loaded catalog
+  does not fall through to the global catalog, and `native_responses` does
+  not override declared endpoints.
 
 Proved: a WebSocket turn against the live Cloud reproduced the failure before
 the fix — the first turn answered, the second turn (same model, carrying

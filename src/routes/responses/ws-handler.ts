@@ -649,19 +649,28 @@ async function runResponsesAttempt(
   const state = { committed: false }
   const attemptStarted = Date.now()
   const attemptsBefore = getRequestLogContext(c)?.entry.attempts?.length ?? 0
+  // Wire translation inside createResponses can move the call onto a
+  // fallback endpoint; the attempt row must name the wire that ran, not
+  // the one admission selected.
+  let executedTarget = current.target
 
   try {
     updateMemoryTrace(memoryTraceId, "provider_request_start", {
       provider: connectionProvider(current.connection),
       accountId: current.connection.id,
       httpRecovery: httpRecoveryTried,
+      endpoint: current.target.endpoint,
+      isTranslated: Boolean(current.target.isTranslated),
     })
     const result = await createResponses(payload, {
       signal,
       initiatorOverride: current.initiator,
       connection: current.connection,
       credential: current.credential,
-      upstreamModelId: current.target.upstreamModelId,
+      target: current.target,
+      onTargetResolved: (target) => {
+        executedTarget = target
+      },
       forwardedHeaders: sessionHeaders,
       c,
       downstreamWebsocket: true,
@@ -779,15 +788,14 @@ async function runResponsesAttempt(
         ttftMs: usageTtftMs,
       })
     }
-    recordResponsesWsAttemptIfMissing(
-      c,
-      current,
+    recordResponsesWsAttemptIfMissing(c, current, {
       attemptsBefore,
-      attemptStarted,
-      {
+      startedAt: attemptStarted,
+      result: {
         status: 200,
       },
-    )
+      executedTarget,
+    })
     return { type: "done" }
   } catch (error) {
     const failure = classifyWsFailure(error)
@@ -799,18 +807,17 @@ async function runResponsesAttempt(
     } else if (failure.scope === "local_saturation") {
       failureStatus = 429
     }
-    recordResponsesWsAttemptIfMissing(
-      c,
-      current,
+    recordResponsesWsAttemptIfMissing(c, current, {
       attemptsBefore,
-      attemptStarted,
-      {
+      startedAt: attemptStarted,
+      result: {
         status: failureStatus,
         errorCode: failure.kind,
         errorSnippet: getResponsesWsErrorSnippet(error),
         retryAfterMs: failure.retryAfterMs,
       },
-    )
+      executedTarget,
+    })
     updateMemoryTrace(memoryTraceId, "provider_attempt_failed", {
       failureScope: failure.scope,
       failureKind: failure.kind,

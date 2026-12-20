@@ -4,7 +4,11 @@
 
 import type { Context } from "hono"
 
-import type { RouteTarget } from "~/lib/provider-connections"
+import type {
+  ApiCredential,
+  ProviderConnection,
+  RouteTarget,
+} from "~/lib/provider-connections"
 import type { RequestAdmission } from "~/lib/request-admission"
 import type { IRWire } from "~/services/ir/types"
 import type { ChatCompletionsPayload } from "~/services/protocols/chat/types"
@@ -30,7 +34,9 @@ import {
 import {
   observeUpstreamResponseModel,
   observeUpstreamResponseModelFromSseData,
+  patchRequestLog,
 } from "~/lib/request-log"
+import { FALLBACK_ENDPOINTS } from "~/lib/route-target/model-support"
 import {
   getSensitiveWordMatcherFromEnv,
   obfuscateOpenAiMessages,
@@ -87,6 +93,26 @@ function wireExecutor(
   return executor ?
       { wire: endpoint, executor: executor as unknown as WireExecutor }
     : undefined
+}
+
+/**
+ * First wire the adapter implements, in the source wire's fallback order.
+ * Only consulted when the wire routing selected (`source === target.endpoint`,
+ * not translated) is missing on the adapter — e.g. an endpoint connection
+ * whose model still declares `responses` while the protocol has no Responses
+ * method. A translated target whose own endpoint the adapter lacks is refused
+ * instead: routing chose that wire deliberately, and quietly serving the
+ * model on another one would skip failover to an account that can.
+ */
+function findFallbackWireExecutor(
+  adapter: Adapter,
+  source: IRWire,
+): { wire: IRWire; executor: WireExecutor } | undefined {
+  for (const endpoint of FALLBACK_ENDPOINTS[source] ?? []) {
+    const bound = wireExecutor(adapter, endpoint)
+    if (bound) return bound
+  }
+  return undefined
 }
 
 /**
@@ -314,24 +340,54 @@ function unsupportedTargetMessage(source: IRWire, target: RouteTarget): string {
   }
 }
 
-function executeCandidateCall(params: {
+/**
+ * Executes one route target on the wire the client asked for (`source`),
+ * either natively or through IR translation onto the wire the model
+ * actually serves. Shared by HTTP dispatch (`dispatchPreparedRequest`) and
+ * the Responses WebSocket path (`createResponses`), which has already
+ * resolved its connection/credential pair.
+ */
+export function executeRouteTargetCall(params: {
   source: IRWire
   adapter: Adapter
   target: RouteTarget
-  current: RequestAdmission
+  connection: ProviderConnection
+  credential: ApiCredential
   payload: { model: string }
   ctx: RequestExecutionContext
   signal?: AbortSignal
+  /**
+   * Invoked with the effective target when the call is served through IR
+   * translation, after fallback-wire resolution — callers logging the
+   * executed wire (e.g. the Responses WebSocket attempt row) read it here.
+   * Native passthrough keeps `target`, so no callback fires for it.
+   */
+  onTargetResolved?: (target: RouteTarget) => void
 }): Promise<{ credentialId: string; response: unknown }> {
-  const { source, adapter, target, current, payload, ctx, signal } = params
-  const { connection: conn, credential: cred } = current
+  const {
+    source,
+    adapter,
+    target,
+    connection,
+    credential,
+    payload,
+    ctx,
+    signal,
+  } = params
   const modelPayload = {
     ...payload,
     model: resolveDispatchModel(target, adapter),
   }
 
-  // 1. Native passthrough when source wire matches target endpoint
-  if (source === target.endpoint) {
+  // 1. Native passthrough when source wire matches target endpoint.
+  // The adapter's method for the wire the client asked for is only the
+  // right one when the model serves that wire. A target that carries
+  // `isTranslated` means the model does not: `resolveEndpoints` fell back
+  // to another endpoint for it, and the request has to be translated to
+  // that endpoint. Sending it on the requested wire anyway reaches an
+  // upstream that does not serve that model on that wire — the answer is
+  // an upstream refusal, not a translation.
+  if (source === target.endpoint && !target.isTranslated) {
     if (source === "chat" && adapter?.createChatCompletions) {
       const createChat = adapter.createChatCompletions.bind(adapter)
       const chatPayload = modelPayload as ChatCompletionsPayload
@@ -342,8 +398,8 @@ function executeCandidateCall(params: {
         execute: (nextPayload: unknown) =>
           createChat({
             target,
-            connection: conn,
-            credential: cred,
+            connection,
+            credential,
             payload: nextPayload as ChatCompletionsPayload,
             signal,
             ctx,
@@ -353,44 +409,60 @@ function executeCandidateCall(params: {
         searchAware
         ?? createChat({
           target,
-          connection: conn,
-          credential: cred,
+          connection,
+          credential,
           payload: chatPayload,
           signal,
           ctx,
         })
       )
     }
-    // The adapter's method for the wire the client asked for is only the
-    // right one when the model serves that wire. A target that carries
-    // `isTranslated` means the model does not: `resolveEndpoints` fell back
-    // to another endpoint for it, and the request has to be translated to
-    // that endpoint. Sending it on the requested wire anyway reaches an
-    // upstream that does not serve that model on that wire — the answer is
-    // an upstream refusal, not a translation.
-    if (!target.isTranslated) {
-      const native = wireExecutor(adapter, source)
-      if (native) {
-        return native.executor({
-          target,
-          connection: conn,
-          credential: cred,
-          payload: modelPayload,
-          signal,
-          ctx,
-        })
-      }
+    const native = wireExecutor(adapter, source)
+    if (native) {
+      return native.executor({
+        target,
+        connection,
+        credential,
+        payload: modelPayload,
+        signal,
+        ctx,
+      })
     }
   }
 
   // 2. Cross-wire IR translation (direction-specific hooks live in wire-pairs.ts)
-  const bound = wireExecutor(adapter, target.endpoint)
+  const bound =
+    target.endpoint !== source ? wireExecutor(adapter, target.endpoint)
+      // compact 请求绝不能翻译:候选池已预过滤到原生 responses 直通,
+      // 这里再挡一次,防止 fallback 把 compact 请求翻成别的 wire。
+    : !target.isTranslated && !ctx.compact ?
+      findFallbackWireExecutor(adapter, source)
+    : undefined
   if (bound) {
+    const effectiveTarget =
+      bound.wire === target.endpoint && target.isTranslated ?
+        target
+      : { ...target, endpoint: bound.wire, isTranslated: true }
+    // The announced target still names the originally selected wire; when
+    // translation lands elsewhere the live trace and request log must show
+    // what actually executes (`target` itself is not mutated — it feeds
+    // `routeTargetLoadKey` and failover bookkeeping).
+    if (
+      ctx.c
+      && (effectiveTarget.endpoint !== target.endpoint
+        || effectiveTarget.isTranslated !== target.isTranslated)
+    ) {
+      patchRequestLog(ctx.c, {
+        endpoint: effectiveTarget.endpoint,
+        isTranslated: effectiveTarget.isTranslated,
+      })
+    }
+    params.onTargetResolved?.(effectiveTarget)
     return translatedCall(source, bound, {
-      target,
+      target: effectiveTarget,
       payload: modelPayload,
-      connection: conn,
-      credential: cred,
+      connection,
+      credential,
       signal,
       ctx,
     })
@@ -420,11 +492,12 @@ async function dispatchPreparedRequest(
     logPrefix: `[dispatch/${options.routeKind}]`,
     c: options.c,
     execute: (adapter, target: RouteTarget, current, hasFallback) =>
-      executeCandidateCall({
+      executeRouteTargetCall({
         source: options.routeKind,
         adapter,
         target,
-        current,
+        connection: current.connection,
+        credential: current.credential,
         payload,
         ctx: { ...buildExecutionContext(options, current), hasFallback },
         signal,

@@ -320,12 +320,19 @@ export async function executeWithFailover<
         )
         if (!isWrappedStream(result) && !isAsyncIterable(result))
           markResponseReady(c)
-        const sku = c ? getRequestLogContext(c)?.entry.modelUpstream : undefined
+        const logEntry = c ? getRequestLogContext(c)?.entry : undefined
+        const sku = logEntry?.modelUpstream
         await reportUpstreamSuccess(current.connection.id)
         clearRest(current.credential.id)
         recordUpstreamAttempt(
           c,
-          attemptTargetMetadata(current),
+          {
+            ...attemptTargetMetadata(current),
+            // executeRouteTargetCall may have moved the call onto a fallback
+            // wire; the attempt row and entry must name the wire that ran.
+            endpoint: logEntry?.endpoint ?? current.target.endpoint,
+            isTranslated: logEntry?.isTranslated ?? current.target.isTranslated,
+          },
           { status: 200, latencyMs: Date.now() - attemptStart },
           ++attemptIndex,
         )
@@ -359,11 +366,16 @@ export async function executeWithFailover<
       const idx = ++attemptIndex
       const { status, errorCode, retryAfterMs, errorSnippet, rest } =
         classifyAttemptFailure(error)
-      const failedSku =
-        c ? getRequestLogContext(c)?.entry.modelUpstream : undefined
+      const logEntry = c ? getRequestLogContext(c)?.entry : undefined
+      const failedSku = logEntry?.modelUpstream
       recordUpstreamAttempt(
         c,
-        attemptTargetMetadata(current),
+        {
+          ...attemptTargetMetadata(current),
+          // Same fallback-wire preservation as the success path above.
+          endpoint: logEntry?.endpoint ?? current.target.endpoint,
+          isTranslated: logEntry?.isTranslated ?? current.target.isTranslated,
+        },
         {
           status,
           latencyMs,
