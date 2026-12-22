@@ -90,6 +90,14 @@ function runChatSsePump(options: ChatSsePumpOptions) {
   let firstChunkTs: number | undefined
   let downstreamCommitted = false
   let lastFinishReason: string | undefined
+  /**
+   * The upstream sent its `[DONE]` terminator.
+   *
+   * A stream that ends without it was cut short. Some upstreams close the
+   * connection instead of answering with it, so a missing terminator alone
+   * does not mean a truncated turn — a finish reason does.
+   */
+  let sawUpstreamDone = false
   let outputObserved = false
 
   beginStreamLog(c)
@@ -130,6 +138,7 @@ function runChatSsePump(options: ChatSsePumpOptions) {
         options.onOpen?.(true)
         for await (const rawEvent of source) {
           if (rawEvent.data === "[DONE]") {
+            sawUpstreamDone = true
             break
           }
           if (!rawEvent.data) {
@@ -178,10 +187,36 @@ function runChatSsePump(options: ChatSsePumpOptions) {
             })
           }
         }
-        // OpenAI SSE 契约的显式终止帧：上游的 [DONE] 在上面被消费成 break，
-        // 不会原样出现在我们的流里。不带它时严格 SDK（等终止帧才能释放
-        // EventSource）只能干挂 EOF。
-        if (!signal?.aborted) {
+        // An upstream that ends without a finish reason and without its
+        // `[DONE]` cut the turn short (it closed the connection mid-answer).
+        // Sending `[DONE]` anyway tells the client the answer is complete, and
+        // the client keeps a truncated answer as if it were whole. So the
+        // turn ends as an error frame instead: the client sees that the
+        // answer is incomplete and can retry.
+        const truncated =
+          !lastFinishReason && !sawUpstreamDone && outputObserved
+        if (truncated) {
+          const errorMessage =
+            "Upstream stream ended before the answer was complete"
+          await writeSseEvent(
+            stream,
+            JSON.stringify({
+              error: {
+                message: errorMessage,
+                type: "upstream_error",
+                code: "upstream_stream_incomplete",
+                status: 502,
+              },
+            }),
+            // Emitted under `event: error` so strict SSE parsers (ZCode scans
+            // for it) see it as the failure it is.
+            "error",
+          )
+          outcome = "incomplete"
+        } else if (!signal?.aborted) {
+          // OpenAI SSE 契约的显式终止帧：上游的 [DONE] 在上面被消费成 break，
+          // 不会原样出现在我们的流里。不带它时严格 SDK（等终止帧才能释放
+          // EventSource）只能干挂 EOF。
           try {
             await writeSseEvent(stream, "[DONE]")
           } catch {
