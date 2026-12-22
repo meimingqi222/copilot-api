@@ -43,3 +43,8 @@ Smart/usage groups can now choose a different connection despite its ordinary pr
 Proved: Six initial policy/failover regressions failed before implementation: wrong credential or connection, unchanged choice after quota updates, affinity retained on a spent account, and missing group context. They passed after implementation. Temporarily disabled the smart/usage branch: WS chose beta instead of gamma and admission chose alpha/high/fast instead of beta/low; restored the branch and both passed. The chosen-candidate assertion initially returned both large and small for one credential; adding model identity made it pass.
 
 Validation: 135 routing/admission/WS/concurrency tests passed across nine files. Type checking, lint, scoped formatting, build and note verification passed. Full suite: 2196 passed and two CommandCode callback tests failed with missing HTTP response status under the combined run; all nine tests in that file passed when run alone.
+
+Updated 2026-12-23: `tests/routing-group-policy.test.ts` changed only its
+compact-exclusion fixture from `openai-responses-compatible` to
+`openai-compatible` (the former gained compact support); the group policy
+assertions are unchanged.

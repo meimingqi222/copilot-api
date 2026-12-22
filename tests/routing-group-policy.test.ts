@@ -123,8 +123,7 @@ describe("routing group candidate policy", () => {
     const beta = connection("beta", [60])
     const gamma = connection("gamma", [60])
     for (const conn of [alpha, beta, gamma]) {
-      conn.protocol =
-        conn.id === "beta" ? "openai-responses-compatible" : "codex-native"
+      conn.protocol = conn.id === "beta" ? "openai-compatible" : "codex-native"
       conn.models![0].endpoints = ["responses"]
       upsertProviderConnection(conn)
     }

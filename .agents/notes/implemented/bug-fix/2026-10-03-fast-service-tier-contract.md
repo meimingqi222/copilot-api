@@ -71,6 +71,10 @@ paid requests are needed for the loopback regression tests.
 - `tests/traces-view.test.ts::fast` checks alias equivalence and default mismatches.
 - `tests/admin-trace.test.ts` covers recent, session, SSE and persisted history.
 
+The `tests/responses-compact.test.ts` file also carries unrelated
+OpenAI-compatible compact coverage added on 2026-12-23; the Codex tier
+assertions are unchanged.
+
 Proved: the pre-fix run had 5 failures covering stripped fast, the WS send, raw
 trace aliases and UI confirmation. A second focused run reported 5 failures
 where recent/history projections dropped tier fields and the new readable

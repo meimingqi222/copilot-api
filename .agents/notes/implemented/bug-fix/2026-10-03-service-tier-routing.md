@@ -43,6 +43,10 @@ or model accepts or actually serves the requested tier. Compact remains unary.
 - `tests/service-tier-translation.test.ts` — both OpenAI directions, unsupported tier loss,
   native passthrough and streaming/non-streaming execution.
 
+The `tests/responses-compact.test.ts` file also carries unrelated
+OpenAI-compatible compact coverage added on 2026-12-23; the tier routing
+assertions are unchanged.
+
 Proved: before the source changes, the four targeted test files had 7 failing
 regressions covering flex, routing headers, tier preservation and missing losses.
 After the fixes, those same cases pass. Additional tests cover native provider

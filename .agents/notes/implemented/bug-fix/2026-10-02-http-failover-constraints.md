@@ -27,3 +27,7 @@ HTTP retries retain their original capability and connection constraints. Compac
 - `tests/routing-group-policy.test.ts::group HTTP compact failover excludes non-compact connections`
 
 Proved: Before production edits, the pin test received beta instead of null and the compact test received beta instead of gamma. After propagating both constraints, both tests pass. The final full suite reports 2261 pass and 0 fail.
+
+Updated 2026-12-23: the compact-exclusion test now uses `openai-compatible` as
+its non-compact connection because `openai-responses-compatible` gained compact
+support; the failure routing assertions are unchanged.

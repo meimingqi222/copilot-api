@@ -87,6 +87,11 @@ Messages 只编码 `auto/standard_only`；不可表达的 tier（含 Gemini 的�
 `priority/flex`，其他值省略；Copilot 和通用 OpenAI 兼容连接保留原生透传。
 `x-codex-routing-hint` 是独立的 advisory 头，转发它不覆盖 body 的 `service_tier`。
 
+`/responses/compact` 与内联 `compaction_trigger` 由 `codex-native`、`xai-native`
+和 `openai-responses-compatible` 承载：Codex/xAI 与 OpenAI 兼容目标都先发往
+`/responses/compact`（剥离 trigger、去流式与推理采样参数）；OpenAI 兼容站点
+返回 404/405 时回退到带 `compaction_trigger` 的 `/responses`。
+
 ## 5. 翻译路径的选择
 
 | 情形                                                        | 走哪条路                         |

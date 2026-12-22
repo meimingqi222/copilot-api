@@ -1,0 +1,49 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/responses-compact.test.ts:
+<-- POST /v1/responses/compact
+[error] Error occurred: No available route for model "gpt-5.4": model is not configured or not supported by any enabled provider
+  at rejectNoRoute (src/lib/request-admission.ts:714:13)
+  at prepareRequestAdmissionImpl (src/lib/request-admission.ts:1011:7)
+  at async measurePerformanceStage (src/lib/request-performance.ts:131:18)
+--> POST /v1/responses/compact 404 3ms
+366 |           tools: [{ type: "function", name: "f" }],
+367 |           prompt_cache_key: "sess-oai",
+368 |         }),
+369 |       }),
+370 |     )
+371 |     expect(response.status).toBe(200)
+                                  ^
+error: expect(received).toBe(expected)
+
+Expected: 200
+Received: 404
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/responses-compact.test.ts:371:29)
+(fail) POST /v1/responses/compact > openai-responses-compatible: forwards to upstream /responses/compact unary [7.40ms]
+<-- POST /v1/responses/compact
+[error] Error occurred: No available route for model "gpt-5.4": model is not configured or not supported by any enabled provider
+  at rejectNoRoute (src/lib/request-admission.ts:714:13)
+  at prepareRequestAdmissionImpl (src/lib/request-admission.ts:1011:7)
+  at async measurePerformanceStage (src/lib/request-performance.ts:131:18)
+--> POST /v1/responses/compact 404 1ms
+395 |         method: "POST",
+396 |         headers: { "content-type": "application/json" },
+397 |         body: JSON.stringify({ model: "gpt-5.4", input: HISTORY_INPUT }),
+398 |       }),
+399 |     )
+400 |     expect(response.status).toBe(200)
+                                  ^
+error: expect(received).toBe(expected)
+
+Expected: 200
+Received: 404
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/responses-compact.test.ts:400:29)
+(fail) POST /v1/responses/compact > openai-responses-compatible: falls back to inline trigger when compact is missing [1.48ms]
+
+ 0 pass
+ 8 filtered out
+ 2 fail
+ 2 expect() calls
+Ran 2 tests across 1 file. [129.00ms]

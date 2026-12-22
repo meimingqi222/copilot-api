@@ -36,7 +36,7 @@ interface RecordedCall {
 
 let calls: Array<RecordedCall>
 /** 待返回的上游响应队列（默认 200 + COMPACTION_RESULT）。 */
-let fetchQueue: Array<{ status: number; body: unknown }> = []
+let fetchQueue: Array<{ status: number; body: unknown; json?: boolean }> = []
 
 function sseCompleted(resultBody: unknown): string {
   return (
@@ -69,7 +69,7 @@ function mockCompactFetch(): void {
     }
     // legacy compact 端口回纯 JSON；普通 /responses 回 SSE。
     const text =
-      urlString.endsWith("/responses/compact") ?
+      urlString.endsWith("/responses/compact") || next.json ?
         JSON.stringify(next.body)
       : sseCompleted(next.body)
     return new Response(text, {
@@ -115,6 +115,25 @@ async function setupCodexConnection() {
     baseUrl: "https://chatgpt.com/backend-api/codex",
     priority: 0,
     credentials: [{ id: "codex-cred", value: "eJ-test", authMode: "bearer" }],
+    models: [
+      {
+        publicId: "gpt-5.4",
+        upstreamId: "gpt-5.4",
+        endpoints: ["responses"],
+        enabled: true,
+      },
+    ],
+  })
+}
+
+async function setupOpenAIResponsesConnection() {
+  await createConnection({
+    id: "openai-compact",
+    name: "openai-compact",
+    protocol: "openai-responses-compatible",
+    baseUrl: "https://api.openai.com/v1",
+    priority: 0,
+    credentials: [{ id: "openai-cred", value: "sk-test", authMode: "bearer" }],
     models: [
       {
         publicId: "gpt-5.4",
@@ -327,6 +346,65 @@ describe("POST /v1/responses/compact", () => {
     expect(calls[0].body.max_output_tokens).toBeUndefined()
     // xAI 没有内联压缩概念：trigger 必须剥离。
     expect(calls[0].body.input).toEqual(HISTORY_INPUT)
+  })
+
+  test("openai-responses-compatible: forwards to upstream /responses/compact unary", async () => {
+    await setupOpenAIResponsesConnection()
+    mockCompactFetch()
+
+    const response = await server.fetch(
+      new Request("http://localhost/v1/responses/compact", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "gpt-5.4",
+          input: [...HISTORY_INPUT, { type: "compaction_trigger" }],
+          stream: false,
+          temperature: 0.7,
+          tools: [{ type: "function", name: "f" }],
+          prompt_cache_key: "sess-oai",
+        }),
+      }),
+    )
+    expect(response.status).toBe(200)
+    const json = (await response.json()) as Record<string, unknown>
+    expect(json.object).toBe("response.compaction")
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url).toBe("https://api.openai.com/v1/responses/compact")
+    expect(calls[0].body.model).toBe("gpt-5.4")
+    expect(calls[0].body.stream).toBeUndefined()
+    expect(calls[0].body.temperature).toBeUndefined()
+    expect(calls[0].body.prompt_cache_key).toBe("sess-oai")
+    expect(calls[0].body.tools).toEqual([{ type: "function", name: "f" }])
+    expect(calls[0].body.input).toEqual(HISTORY_INPUT)
+  })
+
+  test("openai-responses-compatible: falls back to inline trigger when compact is missing", async () => {
+    await setupOpenAIResponsesConnection()
+    mockCompactFetch()
+    fetchQueue.push(
+      { status: 404, body: { error: { message: "Not Found" } } },
+      { status: 200, body: COMPACTION_RESULT, json: true },
+    )
+
+    const response = await server.fetch(
+      new Request("http://localhost/v1/responses/compact", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "gpt-5.4", input: HISTORY_INPUT }),
+      }),
+    )
+    expect(response.status).toBe(200)
+    const json = (await response.json()) as Record<string, unknown>
+    expect(json.object).toBe("response.compaction")
+
+    expect(calls).toHaveLength(2)
+    expect(calls[0].url).toBe("https://api.openai.com/v1/responses/compact")
+    expect(calls[1].url).toBe("https://api.openai.com/v1/responses")
+    const retriedInput = calls[1].body.input as Array<unknown>
+    expect(retriedInput.slice(0, -1)).toEqual(HISTORY_INPUT)
+    expect(retriedInput.at(-1)).toEqual({ type: "compaction_trigger" })
   })
 
   test("unsupported protocol fails without polluting credential state", async () => {

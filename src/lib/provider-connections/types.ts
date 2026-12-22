@@ -116,10 +116,14 @@ export function defaultEndpointsForProtocol(
  * - `codex-native`: `{base}/responses/compact`（ChatGPT 后端）。
  * - `xai-native`: 仅官方 API `api.x.ai/v1/responses/compact`
  *  （cli-chat-proxy 返回 404，compact 必须走官方地址）。
+ * - `openai-responses-compatible`: OpenAI 官方 Responses API 已公开
+ *  `POST /responses/compact`（`/responses` 上的内联 `compaction_trigger` 同样
+ *  是标准输入项）；兼容站点不支持时执行层 404/405 回退到内联。
  */
 const COMPACT_CAPABLE_PROTOCOLS: ReadonlySet<ProviderProtocol> = new Set([
   "codex-native",
   "xai-native",
+  "openai-responses-compatible",
 ])
 
 /**

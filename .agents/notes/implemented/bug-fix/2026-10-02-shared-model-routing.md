@@ -36,3 +36,7 @@ Clients can send a bare model ID to get quota-aware routing without learning a s
 Proved: Temporarily restored fill-first as the state default; the same-default-quota regression failed with received fill-first instead of quota. Restored quota and it passed. Temporarily advertised groups unless expose was false; the hidden-by-default regression failed because group/custom appeared in the catalog. Restored explicit opt-in and it passed. Tests cover shared priority and failover, low/spent affinity, healthy backup selection, forty same-model connections yielding one catalog row and no group rows, legacy references, exposure persistence and user restrictions. The editor regression exercises edit/save and inherited affinity serialization.
 
 Validation: Full suite passed 2213 tests across 219 files. Lint and build passed. Type checking remains blocked by the pre-existing optional server port return in tests/oauth-commandcode.test.ts:113. Global formatting reports five unrelated files; changed routing files are formatted.
+
+Updated 2026-12-23: `tests/routing-group-policy.test.ts` changed only its
+compact-exclusion fixture protocol (`openai-responses-compatible` →
+`openai-compatible`); the shared model routing assertions are unchanged.

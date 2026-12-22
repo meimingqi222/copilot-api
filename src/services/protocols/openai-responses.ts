@@ -52,6 +52,10 @@ import { discoverJsonModels, discoveredModelMappings } from "./discover-models"
 import { createOpenAICompatibleChatCompletion } from "./openai-compatible-chat"
 import { openAICompatibleAdapter } from "./openai-compatible"
 import {
+  COMPACTION_TRIGGER_ITEM_TYPE,
+  stripCompactionTrigger,
+} from "~/services/responses/compact"
+import {
   replayResponsesReasoningText,
   replaysReasoningText,
 } from "~/services/protocols/reasoning-replay"
@@ -106,6 +110,24 @@ export const openAIResponsesCompatibleAdapter: ProtocolAdapter = {
     signal,
     ctx,
   }) {
+    const readableReasoning = replaysReasoningText(
+      connection,
+      target.upstreamModelId,
+    )
+    if (ctx?.compact) {
+      const response = await createOpenAICompactResponse({
+        connection,
+        credential,
+        model: target.upstreamModelId,
+        payload,
+        signal,
+        readableReasoning,
+      })
+      return {
+        credentialId: credential.id,
+        response,
+      } satisfies AdapterResponsesResult
+    }
     // 续接按 Magpie 处理(见 openai-responses-continuation.ts):同账号且上游
     // 自己保存 response 时只发增量,否则补全历史再发;增量被拒或中转站没有
     // 回显 previous_response_id 时整段重发一次。翻译链路(chat 客户端经
@@ -130,10 +152,6 @@ export const openAIResponsesCompatibleAdapter: ProtocolAdapter = {
             ),
         }
       : planResponsesContinuation({ connection, credential, payload, ctx })
-    const readableReasoning = replaysReasoningText(
-      connection,
-      target.upstreamModelId,
-    )
     let stripMode = plan.mode
     let upstreamPayload: ResponsesPayload = plan.payload
     const send = (body: ResponsesPayload) => {
@@ -270,6 +288,75 @@ export const openAIResponsesCompatibleAdapter: ProtocolAdapter = {
       response: body,
     } satisfies AdapterResponsesResult
   },
+}
+
+/**
+ * OpenAI `/responses/compact` 一元调用。标准 Responses API 支持
+ * `POST /responses/compact` 与内联 `compaction_trigger`；兼容站点只实现内联
+ * 或都不实现时，404/405 回退到 `/responses` + trigger。
+ */
+async function createOpenAICompactResponse(input: {
+  connection: Parameters<typeof buildBaseHeaders>[0]
+  credential: Parameters<typeof buildBaseHeaders>[1]
+  model: string
+  payload: ResponsesPayload
+  signal?: AbortSignal
+  readableReasoning: boolean
+}): Promise<ResponsesResponse> {
+  const { connection, credential, model, payload, signal } = input
+  const raw = payload as unknown as Record<string, unknown>
+  const strippedInput = stripCompactionTrigger(
+    payload.input,
+  ) as ResponsesPayload["input"]
+  const compactInput =
+    input.readableReasoning ?
+      replayResponsesReasoningText(strippedInput)
+    : strippedInput
+  const compactBody: Record<string, unknown> = {
+    model,
+    input: compactInput,
+    ...(raw.instructions !== undefined && { instructions: raw.instructions }),
+    ...(raw.tools !== undefined && { tools: raw.tools }),
+    ...(raw.parallel_tool_calls !== undefined && {
+      parallel_tool_calls: raw.parallel_tool_calls,
+    }),
+    ...(raw.reasoning !== undefined && { reasoning: raw.reasoning }),
+    ...(raw.service_tier !== undefined && { service_tier: raw.service_tier }),
+    ...(typeof raw.prompt_cache_key === "string"
+      && raw.prompt_cache_key && {
+        prompt_cache_key: raw.prompt_cache_key,
+      }),
+    ...(raw.text !== undefined && { text: raw.text }),
+    ...(raw.image !== undefined && { image: raw.image }),
+  }
+  const send = (path: string, body: Record<string, unknown>) =>
+    fetch(
+      joinUrl(connection.baseUrl, path),
+      connectionFetchInit(connection, {
+        method: "POST",
+        headers: buildBaseHeaders(connection, credential),
+        body: serializeUpstreamBody(body),
+        signal,
+      }),
+    )
+  let response = await send("/responses/compact", compactBody)
+  if (response.status === 404 || response.status === 405) {
+    const items = Array.isArray(compactBody.input) ? compactBody.input : []
+    const inlineBody = {
+      ...compactBody,
+      input: [...items, { type: COMPACTION_TRIGGER_ITEM_TYPE }],
+    }
+    response = await send("/responses", inlineBody)
+  }
+  if (!response.ok) {
+    await handleUpstreamFailure(
+      response,
+      credential,
+      "Failed to compact the response",
+      "openai-responses-compatible",
+    )
+  }
+  return (await readUpstreamJson(response)) as ResponsesResponse
 }
 
 /**
