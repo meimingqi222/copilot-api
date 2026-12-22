@@ -83,6 +83,11 @@ export interface GeminiGenerationConfig {
   topK?: number
   stopSequences?: Array<string>
   thinkingConfig?: GeminiThinkingConfig
+  /** Structured output: `application/json` (optionally with a schema). */
+  responseMimeType?: string
+  responseSchema?: Record<string, unknown>
+  /** Newer Gemini field accepting a full JSON Schema. */
+  responseJsonSchema?: Record<string, unknown>
 }
 
 export interface GeminiGenerateContentRequest {

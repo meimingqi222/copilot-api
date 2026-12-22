@@ -74,6 +74,7 @@ export const LOSS_REASONS = {
   "hosted tool cannot be offered to a translated target": "hosted_tool_dropped",
   "input item has no equivalent on the target wire": "input_item_dropped",
   "content block has no equivalent on the target wire": "content_block_dropped",
+  "Chat file part is not a base64 data URL": "chat_file_not_data_url",
   "mid-conversation instruction kept in place as a user reminder":
     "instruction_inlined",
 } as const satisfies Readonly<Record<string, string>>

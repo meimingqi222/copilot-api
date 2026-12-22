@@ -188,7 +188,7 @@ function* terminalMissingEvents(
     )
     for (const part of missing.parts) {
       const index = nextIndex++
-      const partId = `terminal_${index}`
+      const partId = asString(item.id) ?? `terminal_${index}`
       if (part.type === "text" || part.type === "thinking") {
         yield { type: "part_start", partId, index, part: { ...part, text: "" } }
         if (part.text)
@@ -537,9 +537,11 @@ export async function* decodeResponsesStream(
       yield { type: "part_start", partId, index, part }
     }
     if (!current && reasoningDelta) {
-      const partId = `thinking_${index}`
+      const itemId = asString(wire.item_id)
+      const partId = itemId ?? `thinking_${index}`
       const part: IRPart = { type: "thinking", text: "", source }
-      current = { id: partId, part }
+      current = { id: partId, part, ...(itemId && { itemId }) }
+      if (itemId) reasoningIndices.set(itemId, index)
       started.set(index, current)
       yield { type: "part_start", partId, index, part }
     }
@@ -716,6 +718,14 @@ function updatePart(
   return part
 }
 
+/** Stable wire item id for a part; the terminal snapshot uses the same one. */
+function partWireItemId(part: IRPart, partId: string): string {
+  if (part.type === "thinking" && part.sealed?.by === "responses")
+    return asString(asRecord(part.sealed.payload)?.id) ?? partId
+  if (part.type === "image") return part.id ?? partId
+  return partId
+}
+
 /** The initial Responses item, before content or argument deltas arrive. */
 function addedItem(part: IRPart, partId: string): WireRecord | undefined {
   switch (part.type) {
@@ -723,7 +733,7 @@ function addedItem(part: IRPart, partId: string): WireRecord | undefined {
       return { type: "message", id: partId, role: "assistant", content: [] }
     case "image":
       return {
-        ...responsesImageCall(part, part.id ?? partId),
+        ...responsesImageCall(part, partId),
         result: null,
         status: "in_progress",
       }
@@ -778,10 +788,11 @@ function* responsesPartStartEvents(input: {
   current: Extract<StreamEvent, { type: "part_start" }>
   request?: RequestIR | ResponsesPayload
   parts: Map<number, IRPart>
+  itemIds: Map<string, string>
   responseId: string
   search: ResponsesSearchCallState
 }): Generator<CopilotStreamEventLike> {
-  const { current, request, parts, responseId, search } = input
+  const { current, request, parts, itemIds, responseId, search } = input
   // A search's sources arrive as a separate `web_search_result` part right
   // after the call, but Responses reports both in one item — so the call's
   // `output_item.done` is deferred until the result has been merged in.
@@ -828,7 +839,9 @@ function* responsesPartStartEvents(input: {
     }
     return
   }
-  const item = addedItem(part, current.partId)
+  const itemId = partWireItemId(part, current.partId)
+  itemIds.set(current.partId, itemId)
+  const item = addedItem(part, itemId)
   if (item)
     yield event("response.output_item.added", {
       response_id: responseId,
@@ -854,6 +867,7 @@ export async function* encodeResponsesStream(
   let usage: IRUsage | undefined
   let started = false
   const search: ResponsesSearchCallState = {}
+  const itemIds = new Map<string, string>()
   const customInputDelta = (
     index: number,
     partId: string,
@@ -941,6 +955,7 @@ export async function* encodeResponsesStream(
           current,
           request,
           parts,
+          itemIds,
           responseId,
           search,
         })
@@ -949,10 +964,11 @@ export async function* encodeResponsesStream(
       if (current.type === "part_delta") {
         const part = parts.get(current.index)
         if (part) parts.set(current.index, updatePart(part, current))
+        const itemId = itemIds.get(current.partId) ?? current.partId
         if (current.delta.type === "text")
           yield event("response.output_text.delta", {
             response_id: responseId,
-            item_id: current.partId,
+            item_id: itemId,
             output_index: current.index,
             content_index: 0,
             delta: current.delta.text,
@@ -960,7 +976,7 @@ export async function* encodeResponsesStream(
         else if (current.delta.type === "thinking")
           yield event("response.reasoning_summary_text.delta", {
             response_id: responseId,
-            item_id: current.partId,
+            item_id: itemId,
             output_index: current.index,
             summary_index: 0,
             delta: current.delta.text,
@@ -982,7 +998,7 @@ export async function* encodeResponsesStream(
             yield event("response.custom_tool_call_input.delta", {
               response_id: responseId,
               output_index: current.index,
-              item_id: current.partId,
+              item_id: itemId,
               delta,
             })
         } else if (
@@ -993,7 +1009,7 @@ export async function* encodeResponsesStream(
           yield event("response.function_call_arguments.delta", {
             response_id: responseId,
             output_index: current.index,
-            item_id: current.partId,
+            item_id: itemId,
             delta: current.delta.text,
           })
         continue
@@ -1014,14 +1030,14 @@ export async function* encodeResponsesStream(
         if (item?.type === "custom_tool_call") {
           const delta = customInputDelta(
             current.index,
-            current.partId,
+            itemIds.get(current.partId) ?? current.partId,
             item.input ?? "",
           )
           if (delta) yield delta
           yield event("response.custom_tool_call_input.done", {
             response_id: responseId,
             output_index: current.index,
-            item_id: current.partId,
+            item_id: itemIds.get(current.partId) ?? current.partId,
             input: item.input,
           })
           customInputs.delete(current.index)
@@ -1032,14 +1048,10 @@ export async function* encodeResponsesStream(
             output_index: current.index,
             item: {
               ...item,
-              id:
-                part?.type === "image" ? part.id
-                : part?.type === "thinking" && part.sealed?.by === "responses" ?
-                  (asString(asRecord(part.sealed.payload)?.id)
-                  ?? current.partId)
-                : current.partId,
+              id: itemIds.get(current.partId) ?? current.partId,
             },
           })
+        itemIds.delete(current.partId)
         continue
       }
       if (current.type === "usage") {

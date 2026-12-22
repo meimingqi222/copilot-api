@@ -19,13 +19,13 @@ OpenAI Responses）互转时的信息落差，以及历史回归。下文列出�
 `src/lib/route-target/build.ts` 的 `resolveEndpoints()` 枚举一个请求 endpoint 能落到
 的所有上游 endpoint。当前候选表：
 
-| 请求 endpoint | 可落到的上游 endpoint                             |
-| ------------- | ------------------------------------------------- |
-| `chat`        | `chat`（原生）、`responses`、`messages`、`gemini` |
-| `messages`    | `messages`（原生）、`chat`、`responses`、`gemini` |
-| `responses`   | `responses`（原生）、`chat`、`messages`、`gemini` |
-| `gemini`      | `gemini`（原生）、`chat`、`messages`、`responses` |
-| `embeddings`  | `embeddings`（不做 fallback）                     |
+| 请求 endpoint | 可落到的上游 endpoint                                      |
+| ------------- | ---------------------------------------------------------- |
+| `chat`        | `chat`（原生）、`responses`、`messages`、`gemini`          |
+| `messages`    | `messages`（原生）、`chat`、`responses`、`gemini`          |
+| `responses`   | `responses`（原生）、`chat`、`messages`、`gemini`          |
+| `gemini`      | `gemini`（原生）、`chat`、`messages`、`responses`          |
+| `embeddings`  | `embeddings`（同 wire 的 adapter 候选池，失败可 failover） |
 
 `messages ↔ responses` 已开放（§4），两个方向不经 Chat 串联，与 Gemini 的六个方向一样
 由 dispatch 直接调用 `src/services/protocols/wire-pairs.ts` 的表驱动路径
@@ -317,13 +317,16 @@ Windsurf 只有一个 `system_prompt` 字段，必须合并 Chat 的 system 和 
   只回放到相同 wire 且同一 issuer；跨 wire/issuer 在预检记录 `sealed_reasoning`
   的 `drop`，编码器同样跳过，不能把密文塞进别家字段或可读摘要。响应和流式
   都逐块保留；只发给不承载该密文的客户端时，可读部分照常输出。
-- Gemini 的 `thoughtSignature` 不仅出现在 thought part：`functionCall` 和 text
-  part 也携带签名。非 thinking part 的签名进入 `IRPartSignature`（含来源 wire
-  /issuer），thinking 仍由 `source.wire` 与 `signedText` 约束。签名只对原 wire
-  和原 issuer 回放，Anthropic 签名、Chat 签名与 Gemini `thoughtSignature`
-  互不兑换。Chat/Messages/Responses 客户端没有这些 part 签名字段时，
-  `GeminiSignatureReplay` 按调用者、连接、凭证与上游模型隔离，在下一轮用
-  工具调用 ID 或完全一致的文本恢复签名；改文本、换连接/凭证/模型都不恢复。
+- Gemini 的 `thoughtSignature` 不仅出现在 thought part：`functionCall`、text
+  与 `inlineData`/`fileData` 媒体 part 也携带签名。非 thinking part 的签名进入
+  `IRPartSignature`（含来源 wire /issuer），thinking 仍由 `source.wire` 与
+  `signedText` 约束。签名只对原 wire 和原 issuer 回放，Anthropic 签名、Chat
+  签名与 Gemini `thoughtSignature` 互不兑换：编码到 Chat/Messages 目标时，
+  Gemini 来源的 thinking 签名被丢弃而保留可读文本（消息对象的 `signature`、
+  `reasoning_details[].signature` 和流式 `signature` delta 都不出现）。Chat/Messages/
+  Responses 客户端没有这些 part 签名字段时，`GeminiSignatureReplay` 按调用者、
+  连接、凭证与上游模型隔离，在下一轮用工具调用 ID、完全一致的文本或媒体内容
+  哈希（base64/URL）恢复签名；改文本、换连接/凭证/模型都不恢复。
 - Gemini google_search 的布尔意图足以在 Responses 中声明 web_search，
   不能要求一定存在 webSearchOptions 才发送搜索工具。
 - Anthropic signature 与 Gemini thoughtSignature 不可互换，响应和流式同样遵守
@@ -434,13 +437,24 @@ Gemini 是新公共协议，不是某个既有 wire 的方言，因此它在
   `:streamGenerateContent` 是同一 body 的两个方法。路由在 dispatch 前把
   `stream` 写进 payload，下游 codec/adapter 只读该字段。
 - **签名用途不同**：Gemini 用 `thoughtSignature` 标记 thought part，也可出现在
-  `functionCall` 与 text part 上，只能回放给同一 Gemini wire 和 issuer
+  `functionCall`、text 和媒体 part 上，只能回放给同一 Gemini wire 和 issuer
   （`IRPartSignature` / thinking `source.wire !== "gemini"` 时预检 `drop`）。
   反向也成立：Anthropic/Chat/Responses 签名不能当作 `thoughtSignature` 发出去。
-  流式签名增量同样按 by/issuer 校验；跨协议客户端通过工具 ID 或精确文本恢复的
-  路径见 §3.12 的 `GeminiSignatureReplay`。
-- **工具结果位置不同**：Gemini 用 `functionResponse` part 而非独立 tool 角色，
-  且工具结果图片不可表达（`toolResultImages: false`）→ 当前轮 `reject`。
+  流式签名增量同样按 by/issuer 校验；跨协议客户端通过工具 ID、精确文本或媒体
+  内容哈希恢复的路径见 §3.12 的 `GeminiSignatureReplay`。
+- **工具结果与媒体**：Gemini 用 `functionResponse` part 而非独立 tool 角色；
+  `inlineData`/`fileData` 按 MIME 区分图片与文件（`application/pdf` 等进入 IR
+  `file`，`gemini.files: true`），工具结果里的文件编码为同一 user content 中
+  紧邻 `functionResponse` 的媒体 part。工具结果图片仍不可表达
+  （`toolResultImages: false`）→ 当前轮 `reject`。`functionCall.id` 与
+  `functionResponse.id` 写回 Gemini wire；无 id 的同名并行调用在解码时分配
+  `<name>` / `<name>_2` 等唯一 ID，并按名称队列把无 id 的 `functionResponse`
+  配回对应调用。
+- **结构化输出**：`generationConfig.responseMimeType: "application/json"` ↔
+  `json_object`；`responseSchema`/`responseJsonSchema` 的 schema 与
+  `json_schema` 的 `jsonSchema` 互转（`gemini.structuredOutput: true`）。缺省
+  时仍按原样透传。不认识的 Gemini 工具声明（如 `code_execution`）进入
+  `decodeLosses`，不会静默消失。
 - **`google_search` 只表达意图**：接地检索的结果以 `groundingMetadata` 返回，
   IR 不建模，因此 Gemini 的 `serverToolUse` / `webSearchResults` 都是 `false`。
 
@@ -507,7 +521,7 @@ IR 侧的意图与事件语义仍然是基础，下述规则不变：
 
 Responses 的 JSON schema 配置使用 `text.format = { type: "json_schema", name, schema, strict? }`，不能套用 Chat 的 `response_format.json_schema` 嵌套结构。Messages 来源没有 schema 名称，转换时使用 `response`；调用方提供的名称及 strict 保留。
 
-Gemini codec 尚未实现结构化输出映射，跨协议请求带 JSON schema 或 JSON object 模式时，预检记录 `structured_output` 的 reject loss，禁止静默丢弃后返回自由文本。Messages 能承载 JSON schema，但不能原生表达无 schema 的 JSON object 模式，默认也必须拒绝。原生 Gemini 透传与普通文本转换不受影响。
+Gemini 把 `textFormat` 映射为 `generationConfig.responseMimeType: "application/json"` 加可选的 `responseSchema`（`json_object` 只写 MIME 类型，`json_schema` 取 `jsonSchema.schema ?? jsonSchema`），解码时反过来读 `responseJsonSchema`/`responseSchema` 与 `responseMimeType`，因此 Gemini 目标同样支持结构化输出。Messages 能承载 JSON schema，但不能原生表达无 schema 的 JSON object 模式，默认仍必须拒绝；不认识的托管工具声明（Messages 的非 `web_search` server tool、Gemini 的 `code_execution` 等）在各来源解码时记为 `decodeLosses`。原生 Gemini 透传与普通文本转换不受影响。
 
 Chat → `minimax-native` 的 `json_object` 由代理兼容：保留调用方指令，并要求最终正文为单个 JSON 对象；代理收齐正文后验证，普通最终文本无效时返回 502 而非成功。客户端仍可使用 SSE，但该模式须验证完才开始发帧。工具调用与拒绝不是最终 JSON 答案，不按正文验证。其他 Messages 目标的预检规则不变。
 

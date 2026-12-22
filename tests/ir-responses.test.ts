@@ -3101,3 +3101,133 @@ test("Responses stream codec preserves encrypted_content through decode and enco
       .map((item) => item.encrypted_content),
   ).toEqual(["sealed-with-text", "sealed-only"])
 })
+
+test("keeps one Responses item id from added through the terminal snapshot", async () => {
+  const reasoning = {
+    type: "reasoning",
+    id: "rs_consistent",
+    summary: [{ type: "summary_text", text: "thought" }],
+    encrypted_content: "cipher",
+  }
+  const frames = [
+    {
+      type: "response.created",
+      response: { id: "resp_1", model: "m", status: "in_progress", output: [] },
+    },
+    {
+      type: "response.reasoning_summary_text.delta",
+      item_id: "rs_consistent",
+      output_index: 0,
+      summary_index: 0,
+      delta: "thought",
+    },
+    { type: "response.output_item.done", output_index: 0, item: reasoning },
+    {
+      type: "response.completed",
+      response: {
+        id: "resp_1",
+        model: "m",
+        status: "completed",
+        output: [reasoning],
+      },
+    },
+  ]
+  const events: StreamEvent[] = []
+  for await (const event of decodeResponsesStream(
+    (async function* () {
+      for (const frame of frames) yield { data: JSON.stringify(frame) }
+    })(),
+    "m",
+  ))
+    events.push(event)
+  const packets: Array<Record<string, unknown>> = []
+  for await (const frame of encodeResponsesStream(
+    (async function* () {
+      yield* events
+    })(),
+  ))
+    packets.push(JSON.parse(frame.data ?? "") as Record<string, unknown>)
+
+  expect(packets.map((packet) => packet.type)).toContain(
+    "response.output_item.added",
+  )
+  expect(
+    (
+      packets.find((packet) => packet.type === "response.output_item.added")
+        ?.item as { id?: string }
+    ).id,
+  ).toBe("rs_consistent")
+  expect(
+    packets
+      .filter(
+        (packet) => packet.type === "response.reasoning_summary_text.delta",
+      )
+      .every((packet) => packet.item_id === "rs_consistent"),
+  ).toBe(true)
+  expect(
+    (
+      packets.find((packet) => packet.type === "response.output_item.done")
+        ?.item as { id?: string }
+    ).id,
+  ).toBe("rs_consistent")
+  const completed = packets.find(
+    (packet) => packet.type === "response.completed",
+  ) as { response?: { output?: Array<{ id?: string }> } } | undefined
+  expect(completed?.response?.output?.[0]?.id).toBe("rs_consistent")
+})
+
+test("terminal-only reasoning items keep their payload id across every event", async () => {
+  const reasoning = {
+    type: "reasoning",
+    id: "rs_terminal",
+    summary: [],
+    encrypted_content: "cipher",
+  }
+  const frames = [
+    {
+      type: "response.created",
+      response: { id: "resp_2", model: "m", status: "in_progress", output: [] },
+    },
+    {
+      type: "response.completed",
+      response: {
+        id: "resp_2",
+        model: "m",
+        status: "completed",
+        output: [reasoning],
+      },
+    },
+  ]
+  const events: StreamEvent[] = []
+  for await (const event of decodeResponsesStream(
+    (async function* () {
+      for (const frame of frames) yield { data: JSON.stringify(frame) }
+    })(),
+    "m",
+  ))
+    events.push(event)
+  const packets: Array<Record<string, unknown>> = []
+  for await (const frame of encodeResponsesStream(
+    (async function* () {
+      yield* events
+    })(),
+  ))
+    packets.push(JSON.parse(frame.data ?? "") as Record<string, unknown>)
+
+  expect(
+    (
+      packets.find((packet) => packet.type === "response.output_item.added")
+        ?.item as { id?: string }
+    ).id,
+  ).toBe("rs_terminal")
+  expect(
+    (
+      packets.find((packet) => packet.type === "response.output_item.done")
+        ?.item as { id?: string }
+    ).id,
+  ).toBe("rs_terminal")
+  const completed = packets.find(
+    (packet) => packet.type === "response.completed",
+  ) as { response?: { output?: Array<{ id?: string }> } } | undefined
+  expect(completed?.response?.output?.[0]?.id).toBe("rs_terminal")
+})

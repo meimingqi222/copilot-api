@@ -54,6 +54,8 @@ export interface IRImagePart {
   type: "image"
   source: IRImageSource
   id?: string
+  /** Gemini attaches thoughtSignature to any part, including media. */
+  signature?: IRPartSignature
 }
 
 type IRFileSource =
@@ -61,10 +63,12 @@ type IRFileSource =
   | { type: "base64"; data: string; mediaType: string; name?: string }
   | { type: "file_id"; fileId: string; issuer?: string }
 
-interface IRFilePart {
+export interface IRFilePart {
   type: "file"
   source: IRFileSource
   id?: string
+  /** Gemini attaches thoughtSignature to any part, including files. */
+  signature?: IRPartSignature
 }
 
 /** Wires that can carry an opaque sealed reasoning block verbatim. */
@@ -206,7 +210,7 @@ interface IRReasoningOptions {
   summary?: "auto" | "concise" | "detailed"
 }
 
-type IRTextFormat =
+export type IRTextFormat =
   | { type: "text" | "json_object" }
   | { type: "json_schema"; jsonSchema: Record<string, unknown> }
 

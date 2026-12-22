@@ -21,6 +21,8 @@ export interface AnthropicMessagesPayload {
   tool_choice?: {
     type: "auto" | "any" | "tool" | "none"
     name?: string
+    /** Anthropic spells "one tool call per turn" as a tool_choice flag. */
+    disable_parallel_tool_use?: boolean
   }
   thinking?:
     | {

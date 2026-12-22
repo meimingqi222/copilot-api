@@ -25,6 +25,7 @@ import { sanitizeId } from "~/lib/id-sanitizer"
 import { readAnthropicServiceTier } from "~/lib/service-tier"
 
 export {
+  chatReplayableSignature,
   chatRequestsWebSearch,
   decodeChatRequest,
   encodeChatRequest,
@@ -116,6 +117,15 @@ export function decodeMessagesRequest(
     (tool): tool is AnthropicTool => "input_schema" in tool,
   )
   const searchTool = serverTools.find((tool) => tool.name === "web_search")
+  for (const [index, tool] of (payload.tools ?? []).entries()) {
+    if ("input_schema" in tool || tool.name === "web_search") continue
+    losses.push({
+      path: `tools[${index}]`,
+      feature: `${tool.type}_tool`,
+      action: "drop",
+      reason: "hosted tool cannot be offered to a translated target",
+    })
+  }
   return {
     model: payload.model,
     source: { wire: "messages" },
@@ -142,6 +152,10 @@ export function decodeMessagesRequest(
     }),
     generation: {
       maxOutputTokens: payload.max_tokens,
+      ...(typeof payload.tool_choice?.disable_parallel_tool_use
+        === "boolean" && {
+        parallelToolCalls: !payload.tool_choice.disable_parallel_tool_use,
+      }),
       ...(payload.output_config?.format && {
         textFormat: {
           type: "json_schema" as const,
@@ -504,15 +518,21 @@ export function encodeMessagesRequest(
       }
     : {}),
     ...(ir.toolChoice && {
-      tool_choice:
-        ir.toolChoice.type === "tool" ?
+      tool_choice: {
+        ...(ir.toolChoice.type === "tool" ?
           { type: "tool" as const, name: ir.toolChoice.name }
         : {
             type:
               ir.toolChoice.type === "required" ? ("any" as const)
               : ir.toolChoice.type === "none" ? ("none" as const)
               : ("auto" as const),
-          },
+          }),
+        // Anthropic has no request-level parallel switch; `false` means one
+        // call per turn, which is exactly this flag on the chosen mode.
+        ...(generation?.parallelToolCalls === false && {
+          disable_parallel_tool_use: true,
+        }),
+      },
     }),
     ...(claudeEffort && { thinking: { type: "adaptive" as const } }),
     ...messagesOutputConfig(generation, claudeEffort),

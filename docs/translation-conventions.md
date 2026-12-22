@@ -73,9 +73,12 @@ content parts 重复拼接。多个带签名 thinking 块保持独立，签名�
   （`chatRequestsWebSearch`），原生 chat 路径没有该意图时直接透传、不查
   searcher 也不解码 IR。见 pitfalls §6。
 - Gemini 是新公共协议：`IRWire` 含 `gemini`，`thoughtSignature` 只能回放给
-  Gemini，工具结果以 `functionResponse` 表达且不支持图片。流式由方法名
-  （`streamGenerateContent`）而非 body 字段决定，路由在 dispatch 前写入
-  `stream`。
+  Gemini（媒体 part 同样携带），工具结果以 `functionResponse` 表达且不支持
+  图片；`inlineData`/`fileData` 按 MIME 区分图片与文件（PDF 等走 `file`，
+  `gemini.files: true`）。`responseMimeType`/`responseSchema` 与 IR `textFormat`
+  互转，`functionCall`/`functionResponse` 的 `id` 写回并在无 id 的并行同名调用
+  间保持配对。流式由方法名（`streamGenerateContent`）而非 body 字段决定，路由
+  在 dispatch 前写入 `stream`。
 
 `service_tier` 在 Chat ↔ Responses 之间保留（`auto/default/flex/priority/scale`）。
 Messages 只编码 `auto/standard_only`；不可表达的 tier（含 Gemini 的所有 tier）

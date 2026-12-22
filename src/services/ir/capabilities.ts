@@ -2,10 +2,12 @@ import {
   readAnthropicServiceTier,
   readOpenAIServiceTier,
 } from "~/lib/service-tier"
+import { effortsForModel } from "~/lib/reasoning-effort"
 
 import type {
   ConversionPlan,
   IRPart,
+  IRPartSignature,
   IRSealedReasoning,
   IRSource,
   IRToolChoice,
@@ -121,15 +123,14 @@ export const WIRE_CAPABILITIES: Readonly<
     serverToolUse: true,
     webSearchResults: true,
   },
-  // Gemini generateContent. `files` is false because portable file transport
-  // (Files API upload) is not implemented — inlineData images and http(s)
-  // fileData URLs are the supported carriers. Signatures are per-wire
+  // Gemini generateContent. Files and images travel as inlineData/fileData
+  // parts, so both are native carriers. Signatures are per-wire
   // (thoughtSignature), so replay is only valid for Gemini-sourced thinking.
   gemini: {
-    structuredOutput: false,
+    structuredOutput: true,
     images: true,
     toolResultImages: false,
-    files: false,
+    files: true,
     fileIds: false,
     signedThinking: true,
     sealedReasoning: false,
@@ -165,6 +166,26 @@ interface TargetCapabilities {
   orchestratedWebSearch?: boolean
 }
 
+function scanPartSignature(
+  signature: IRPartSignature | undefined,
+  path: string,
+  current: boolean,
+  result: Array<RequestFeature>,
+): void {
+  if (!signature) return
+  result.push({
+    kind: "part_signature",
+    path: `${path}.signature`,
+    current,
+    source: {
+      wire: signature.by,
+      ...(signature.issuer && { issuer: signature.issuer }),
+    },
+    signatureWire: signature.by,
+    signatureIssuer: signature.issuer,
+  })
+}
+
 function scanPart(
   part: IRPart,
   path: string,
@@ -173,6 +194,7 @@ function scanPart(
 ): void {
   if (part.type === "image") {
     result.push({ kind: "image", path, current })
+    scanPartSignature(part.signature, path, current, result)
   } else if (part.type === "file") {
     result.push({ kind: "file", path, current })
     if (part.source.type === "file_id") {
@@ -183,6 +205,7 @@ function scanPart(
         source: { wire: "responses", issuer: part.source.issuer },
       })
     }
+    scanPartSignature(part.signature, path, current, result)
   } else if (part.type === "thinking") {
     if (part.text || part.signature || !part.sealed) {
       result.push({
@@ -210,36 +233,15 @@ function scanPart(
     }
   } else if (part.type === "text") {
     if (part.cacheControl) result.push({ kind: "cache_control", path, current })
-    if (part.signature) {
-      result.push({
-        kind: "part_signature",
-        path: `${path}.signature`,
-        current,
-        source: {
-          wire: part.signature.by,
-          ...(part.signature.issuer && { issuer: part.signature.issuer }),
-        },
-        signatureWire: part.signature.by,
-        signatureIssuer: part.signature.issuer,
-      })
-    }
-  } else if (part.type === "tool_call" && part.signature) {
-    result.push({
-      kind: "part_signature",
-      path: `${path}.signature`,
-      current,
-      source: {
-        wire: part.signature.by,
-        ...(part.signature.issuer && { issuer: part.signature.issuer }),
-      },
-      signatureWire: part.signature.by,
-      signatureIssuer: part.signature.issuer,
-    })
+    scanPartSignature(part.signature, path, current, result)
+  } else if (part.type === "tool_call") {
+    scanPartSignature(part.signature, path, current, result)
   } else if (part.type === "tool_result") {
     part.content.forEach((content, index) => {
       const contentPath = `${path}.content[${index}]`
       if (content.type === "image") {
         result.push({ kind: "tool_result_image", path: contentPath, current })
+        scanPartSignature(content.signature, contentPath, current, result)
       } else {
         scanPart(content, contentPath, current, result)
       }
@@ -845,17 +847,24 @@ function recordEffortLoss(
         "reasoning effort represented by omitted Messages thinking config",
       )
     }
-  } else if (
-    target.wire === "responses"
-    && effort
-    && !["low", "medium", "high"].includes(effort)
-  ) {
-    record(
-      records,
-      target.wire,
-      feature,
-      "reject",
-      "Responses target cannot express requested reasoning effort",
-    )
+  } else if (target.wire === "responses") {
+    // `none`/`auto` are switches, not tiers: the encoder omits `reasoning`.
+    if (!effort || effort === "none" || effort === "auto") return
+    // A model advertises its own tiers (`capabilities.supports.reasoning_effort`);
+    // asking for one it never listed is a loss the caller can act on, while an
+    // advertised tier must pass instead of being rejected by a fixed list.
+    const advertised = target.model ? effortsForModel(target.model) : undefined
+    const supported =
+      advertised && advertised.length > 0 ?
+        advertised.includes(effort)
+      : ["low", "medium", "high"].includes(effort)
+    if (!supported)
+      record(
+        records,
+        target.wire,
+        feature,
+        "reject",
+        "Responses target cannot express requested reasoning effort",
+      )
   }
 }

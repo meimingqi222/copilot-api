@@ -19,6 +19,7 @@ import {
   classifyUpstreamError,
   createConnection,
   DEFAULTS,
+  defaultEndpointsForProtocol,
   getConnectionExhaustedAt,
   getConnectionRoutability,
   getCredentialContextNumber,
@@ -1069,6 +1070,77 @@ describe("OpenAI Responses-compatible protocol", () => {
         input: "hello",
       }),
     )
+  })
+
+  test("createEmbeddings serves discovered embedding models on the OpenAI wire", async () => {
+    const fetchMock = mock(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            object: "list",
+            data: [{ object: "embedding", embedding: [0.1], index: 0 }],
+            model: "text-embedding-3-small",
+            usage: { prompt_tokens: 1, total_tokens: 1 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    )
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    const result = await openAIResponsesCompatibleAdapter.createEmbeddings?.({
+      target: {
+        connectionId: "openai",
+        connectionName: "OpenAI",
+        protocol: "openai-responses-compatible",
+        credentialId: "cred-a",
+        publicModelId: "text-embedding-3-small",
+        upstreamModelId: "text-embedding-3-small-upstream",
+        endpoint: "embeddings",
+        connectionPriority: 10,
+        connectionWeight: 1,
+        credentialPriority: 0,
+        credentialWeight: 1,
+      },
+      connection: {
+        id: "openai",
+        name: "OpenAI",
+        protocol: "openai-responses-compatible",
+        baseUrl: "https://api.openai.com/v1",
+        enabled: true,
+        priority: 10,
+        credentials: [],
+        createdAt: Date.now(),
+      },
+      credential: {
+        id: "cred-a",
+        authMode: "bearer",
+        value: "sk-test",
+        enabled: true,
+        status: "ready",
+        createdAt: Date.now(),
+      },
+      payload: { model: "text-embedding-3-small", input: "hello" },
+    })
+    expect(result?.response.data).toEqual([
+      { object: "embedding", embedding: [0.1], index: 0 },
+    ])
+    const [[url, init]] = fetchMock.mock.calls as unknown as Array<
+      [string, RequestInit]
+    >
+    expect(url).toBe("https://api.openai.com/v1/embeddings")
+    expect(JSON.parse(init.body as string)).toMatchObject({
+      model: "text-embedding-3-small-upstream",
+      input: "hello",
+    })
+  })
+})
+
+describe("defaultEndpointsForProtocol", () => {
+  test("matches protocol-native wire defaults", () => {
+    expect(defaultEndpointsForProtocol("gemini-native")).toEqual(["gemini"])
+    expect(defaultEndpointsForProtocol("minimax-native")).toEqual(["messages"])
+    expect(defaultEndpointsForProtocol("zcode-native")).toEqual(["messages"])
+    expect(defaultEndpointsForProtocol("zed-native")).toEqual(["messages"])
   })
 })
 

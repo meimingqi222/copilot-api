@@ -11,13 +11,19 @@
 import { randomUUID } from "node:crypto"
 
 import type {
+  ChatCompletionReasoningDetail,
   ChatCompletionResponse,
+  ContentPart,
   CopilotStreamEvent,
 } from "~/services/protocols/chat/types"
 import type { IRPart, ResultIR, StreamEvent } from "~/services/ir/types"
 
 import { HTTPError } from "~/lib/error"
-import { extractReasoningTextAlias } from "~/lib/thinking"
+import {
+  extractReasoningBlockText,
+  extractReasoningPartsText,
+  extractReasoningTextAlias,
+} from "~/lib/thinking"
 import { mergeUsage } from "~/services/ir/usage"
 
 interface AggregatedToolCall {
@@ -30,7 +36,10 @@ interface AggregatedToolCall {
 interface AggregatedChoice {
   index: number
   content: string
+  /** Non-text content parts (image_url / file) that arrived as an array. */
+  contentParts: Array<ContentPart>
   reasoning_content: string
+  reasoning_details: Array<ChatCompletionReasoningDetail>
   role: "assistant"
   tool_calls: Map<number, AggregatedToolCall>
   finish_reason: "stop" | "length" | "tool_calls" | "content_filter" | null
@@ -43,7 +52,7 @@ export interface SseChunk {
   choices?: Array<{
     index: number
     delta?: {
-      content?: string | null
+      content?: string | Array<ContentPart> | null
       reasoning_content?: string | null
       // Upstreams disagree on the reasoning spelling (Windsurf
       // `reasoning_text`, OpenRouter `reasoning`, …). The aggregator funnels
@@ -53,6 +62,8 @@ export interface SseChunk {
       reasoning_text?: string | null
       reasoning?: string | null
       thinking?: string | null
+      reasoning_details?: Array<ChatCompletionReasoningDetail> | null
+      images?: Array<Extract<ContentPart, { type: "image_url" }>>
       role?: string
       tool_calls?: Array<{
         index: number
@@ -147,6 +158,49 @@ function ensureUsageTotal(
   return { ...usage, total_tokens: pt + ct }
 }
 
+/** Flatten typed content parts, keeping visible parts that a string cannot hold. */
+function mergeContentDelta(
+  agg: AggregatedChoice,
+  content: NonNullable<
+    NonNullable<NonNullable<SseChunk["choices"]>[number]["delta"]>["content"]
+  >,
+): void {
+  if (typeof content === "string") {
+    agg.content += content
+    return
+  }
+  for (const raw of content) {
+    if (raw.type === "text" || raw.type === "output_text") {
+      const text = typeof raw.text === "string" ? raw.text : ""
+      agg.content += text
+      continue
+    }
+    if (raw.type === "reasoning" || raw.type === "thinking") continue
+    agg.contentParts.push(raw)
+  }
+}
+
+/** Append `reasoning_details` blocks without collapsing their signatures. */
+function mergeReasoningDetails(
+  agg: AggregatedChoice,
+  details: Array<ChatCompletionReasoningDetail> | null | undefined,
+): void {
+  for (const detail of details ?? []) {
+    const text = extractReasoningBlockText(detail)
+    const previous = agg.reasoning_details.at(-1)
+    // A provider that repeats the same signed block per frame must not grow
+    // the array; an identical block is a snapshot of the one already kept.
+    if (
+      previous
+      && detail.signature
+      && previous.signature === detail.signature
+      && extractReasoningBlockText(previous) === text
+    )
+      continue
+    agg.reasoning_details.push(detail)
+  }
+}
+
 /** 把单个 choice delta 合并到聚合 choices map 中。 */
 function mergeChoiceDelta(
   choices: Map<number, AggregatedChoice>,
@@ -158,7 +212,9 @@ function mergeChoiceDelta(
     agg = {
       index: idx,
       content: "",
+      contentParts: [],
       reasoning_content: "",
+      reasoning_details: [],
       role: "assistant",
       tool_calls: new Map(),
       finish_reason: null,
@@ -166,7 +222,8 @@ function mergeChoiceDelta(
     choices.set(idx, agg)
   }
   const delta = choice.delta
-  if (delta?.content) agg.content += delta.content
+  if (delta?.content) mergeContentDelta(agg, delta.content)
+  for (const image of delta?.images ?? []) agg.contentParts.push(image)
   // Must match `routes/chat-completions/normalize.ts` exactly: canonical
   // `reasoning_content` wins over the aliases, and an empty string under
   // either spelling falls through to the one that holds the text. Reading the
@@ -174,8 +231,32 @@ function mergeChoiceDelta(
   // non-streaming aggregation disagree with the streaming path whenever an
   // upstream emits both spellings non-empty.
   const reasoning =
-    delta && (delta.reasoning_content || extractReasoningTextAlias(delta))
+    delta
+    && (delta.reasoning_content
+      || extractReasoningTextAlias(delta)
+      || extractReasoningPartsText(delta.content))
   if (reasoning) agg.reasoning_content += reasoning
+  // A typed content part can carry its own signature (OpenRouter/Mistral
+  // shaped chunks); keep it as a reasoning_details block beside the text.
+  if (Array.isArray(delta?.content)) {
+    const signed = delta.content.flatMap((part) =>
+      (
+        (part.type === "reasoning" || part.type === "thinking")
+        && part.signature
+      ) ?
+        [
+          {
+            type: "reasoning.text",
+            text: extractReasoningBlockText(part) ?? "",
+            signature: part.signature,
+          },
+        ]
+      : [],
+    )
+    if (signed.length > 0)
+      mergeReasoningDetails(agg, signed as Array<ChatCompletionReasoningDetail>)
+  }
+  mergeReasoningDetails(agg, delta?.reasoning_details)
   if (delta?.tool_calls?.length) {
     for (const tc of delta.tool_calls) mergeToolCallDelta(agg.tool_calls, tc)
   }
@@ -235,13 +316,25 @@ export function aggregateSseToResponse(
             toolCalls = dropTruncatedToolCalls(toolCalls)
             if (toolCalls.length === 0) toolCalls = undefined
           }
+          const visibleContent =
+            c.contentParts.length === 0 ?
+              c.content || null
+            : [
+                ...(c.content ?
+                  [{ type: "text" as const, text: c.content }]
+                : []),
+                ...c.contentParts,
+              ]
           return {
             index: c.index,
             message: {
               role: c.role,
-              content: c.content || null,
+              content: visibleContent,
               ...(c.reasoning_content && {
                 reasoning_content: c.reasoning_content,
+              }),
+              ...(c.reasoning_details.length > 0 && {
+                reasoning_details: c.reasoning_details,
               }),
               tool_calls: toolCalls,
             },

@@ -1,6 +1,6 @@
 import { Hono } from "hono"
 
-import { forwardError } from "~/lib/error"
+import { forwardError, LocalPayloadUnsupportedError } from "~/lib/error"
 import { runRedactedCall, withRedactionUpstream } from "~/lib/redaction/context"
 import { prepareRequestAdmission } from "~/lib/request-admission"
 import { MAX_MEDIA_JSON_BODY_BYTES, readJsonBody } from "~/lib/request-body"
@@ -24,6 +24,11 @@ videoRoutes.post("/generations", async (c) => {
       model: payload.model,
       endpoint: "videos",
     })
+    if (admission.connection.protocol !== "xai-native") {
+      throw new LocalPayloadUnsupportedError(
+        `Videos API is not supported by protocol "${admission.connection.protocol}"`,
+      )
+    }
 
     const idempotencyKey = c.req.header("x-idempotency-key")
     const result = await runRedactedCall(payload, c, (prepared) =>
@@ -79,6 +84,11 @@ videoRoutes.get("/:requestId", async (c) => {
       endpoint: "videos",
       wildcardModel: true,
     })
+    if (admission.connection.protocol !== "xai-native") {
+      throw new LocalPayloadUnsupportedError(
+        `Videos API is not supported by protocol "${admission.connection.protocol}"`,
+      )
+    }
 
     const response = await retrieveXaiVideo(
       {

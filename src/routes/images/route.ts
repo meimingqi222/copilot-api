@@ -2,7 +2,11 @@ import type { Context } from "hono"
 
 import { Hono } from "hono"
 
-import { forwardError, HTTPError } from "~/lib/error"
+import {
+  forwardError,
+  HTTPError,
+  LocalPayloadUnsupportedError,
+} from "~/lib/error"
 import { runRedactedCall, withRedactionUpstream } from "~/lib/redaction/context"
 import { prepareRequestAdmission } from "~/lib/request-admission"
 import { MAX_MEDIA_JSON_BODY_BYTES, readJsonBody } from "~/lib/request-body"
@@ -97,7 +101,7 @@ async function dispatchImageRequest(
             },
             action,
           )
-        } else {
+        } else if (admission.connection.protocol === "xai-native") {
           const idempotencyKey = c.req.header("x-idempotency-key")
           response =
             action === "generations" ?
@@ -113,6 +117,10 @@ async function dispatchImageRequest(
                 signal,
                 idempotencyKey,
               )
+        } else {
+          throw new LocalPayloadUnsupportedError(
+            `Images API is not supported by protocol "${admission.connection.protocol}"`,
+          )
         }
 
         return { accountId: admission.connection.id, response }

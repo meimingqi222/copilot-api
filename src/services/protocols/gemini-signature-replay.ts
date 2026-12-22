@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 
 import { sanitizeId } from "~/lib/id-sanitizer"
 import type {
+  IRPart,
   IRPartSignature,
   RequestIR,
   ResultIR,
@@ -66,6 +67,15 @@ interface OpenPart {
   issuer?: string
 }
 
+type MediaPart = Extract<IRPart, { type: "image" | "file" }>
+
+function mediaIdentity(part: MediaPart): string | undefined {
+  if (part.source.type === "base64")
+    return `${part.source.mediaType}:${part.source.data}`
+  if (part.source.type === "url") return part.source.url
+  return undefined
+}
+
 /**
  * Carries Gemini part thought signatures across Chat/Messages/Responses
  * clients, which have no field for a signature on a function call or text
@@ -88,25 +98,48 @@ export class GeminiSignatureReplay {
     return hashKey(this.scope, kind, text)
   }
 
+  private mediaKey(part: MediaPart): string | undefined {
+    const identity = mediaIdentity(part)
+    return identity ? hashKey(this.scope, "media", identity) : undefined
+  }
+
   restoreRequest(ir: RequestIR): RequestIR {
     let changed = false
+    const restoreMedia = <T extends MediaPart>(part: T): T => {
+      if (part.signature) return part
+      const key = this.mediaKey(part)
+      const stored = key ? lookup(key) : undefined
+      if (!stored) return part
+      return { ...part, signature: asPartSignature(stored) }
+    }
     const turns = ir.turns.map((turn) => {
-      if (turn.role !== "assistant") return turn
       let turnChanged = false
       const parts = turn.parts.map((part) => {
-        if (part.type === "tool_call" && !part.signature) {
+        if (
+          turn.role === "assistant"
+          && part.type === "tool_call"
+          && !part.signature
+        ) {
           const stored = lookup(this.callKey(part.id))
           if (!stored) return part
           turnChanged = true
           return { ...part, signature: asPartSignature(stored) }
         }
-        if (part.type === "text" && !part.signature) {
+        if (
+          turn.role === "assistant"
+          && part.type === "text"
+          && !part.signature
+        ) {
           const stored = lookup(this.textKey("text", part.text))
           if (!stored) return part
           turnChanged = true
           return { ...part, signature: asPartSignature(stored) }
         }
-        if (part.type === "thinking" && !part.signature) {
+        if (
+          turn.role === "assistant"
+          && part.type === "thinking"
+          && !part.signature
+        ) {
           const stored = lookup(this.textKey("thinking", part.text))
           if (!stored) return part
           turnChanged = true
@@ -118,6 +151,26 @@ export class GeminiSignatureReplay {
               wire: "gemini" as const,
               ...(stored.issuer && { issuer: stored.issuer }),
             },
+          }
+        }
+        if (part.type === "image" || part.type === "file") {
+          const restored = restoreMedia(part)
+          if (restored !== part) {
+            turnChanged = true
+            return restored
+          }
+        }
+        if (part.type === "tool_result") {
+          let contentChanged = false
+          const content = part.content.map((entry) => {
+            if (entry.type !== "image" && entry.type !== "file") return entry
+            const restored = restoreMedia(entry)
+            if (restored !== entry) contentChanged = true
+            return restored
+          })
+          if (contentChanged) {
+            turnChanged = true
+            return { ...part, content }
           }
         }
         return part
@@ -137,6 +190,16 @@ export class GeminiSignatureReplay {
           ...(part.signature.issuer && { issuer: part.signature.issuer }),
         })
       else if (
+        (part.type === "image" || part.type === "file")
+        && part.signature?.by === "gemini"
+      ) {
+        const key = this.mediaKey(part)
+        if (key)
+          remember(key, {
+            value: part.signature.value,
+            ...(part.signature.issuer && { issuer: part.signature.issuer }),
+          })
+      } else if (
         part.type === "text"
         && part.text
         && part.signature?.by === "gemini"
@@ -165,6 +228,17 @@ export class GeminiSignatureReplay {
     for await (const event of events) {
       if (event.type === "part_start") {
         const part = event.part
+        if (
+          (part.type === "image" || part.type === "file")
+          && part.signature?.by === "gemini"
+        ) {
+          const key = this.mediaKey(part)
+          if (key)
+            remember(key, {
+              value: part.signature.value,
+              ...(part.signature.issuer && { issuer: part.signature.issuer }),
+            })
+        }
         if (part.type === "tool_call" && part.signature?.by === "gemini")
           remember(this.callKey(part.id), {
             value: part.signature.value,

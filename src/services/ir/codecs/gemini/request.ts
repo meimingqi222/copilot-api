@@ -7,9 +7,12 @@ import type {
   GeminiToolConfig,
 } from "~/services/protocols/gemini"
 import type {
+  DecodeLoss,
+  IRFilePart,
   IRImagePart,
   IRPart,
   IRThinkingPart,
+  IRTextFormat,
   IRTool,
   IRToolChoice,
   IRToolResultPart,
@@ -17,23 +20,77 @@ import type {
   RequestIR,
 } from "~/services/ir/types"
 
+import { sanitizeId } from "~/lib/id-sanitizer"
 import {
   decodeGeminiPart,
   geminiThoughtIssuerMatches,
   replayableGeminiPartSignature,
 } from "./part"
 
+interface GeminiToolCallIds {
+  used: Set<string>
+  pending: Map<string, Array<string>>
+}
+
+/** Unique id for a `functionCall` that may share its name with a parallel call. */
+function geminiToolCallId(
+  call: NonNullable<GeminiPart["functionCall"]>,
+  state: GeminiToolCallIds,
+): string {
+  const base = sanitizeId(call.id ?? call.name)
+  let id = base
+  for (let suffix = 2; state.used.has(id); suffix++) id = `${base}_${suffix}`
+  state.used.add(id)
+  const queue = state.pending.get(call.name) ?? []
+  queue.push(id)
+  state.pending.set(call.name, queue)
+  return id
+}
+
+/**
+ * A response without an id answers the earliest unanswered call of that name,
+ * so parallel calls to one function keep their call/result pairing.
+ */
+function geminiToolResultId(
+  response: NonNullable<GeminiPart["functionResponse"]>,
+  state: GeminiToolCallIds,
+): string {
+  if (response.id) {
+    const id = sanitizeId(response.id)
+    const queue = state.pending.get(response.name)
+    const match = queue?.indexOf(id) ?? -1
+    if (match >= 0) queue!.splice(match, 1)
+    return id
+  }
+  const queue = state.pending.get(response.name)
+  const next = queue?.shift()
+  return next ?? sanitizeId(response.name)
+}
+
 function decodeGeminiContents(
   contents: Array<GeminiContent>,
   options: { issuer?: string } = {},
 ): Array<IRTurn> {
+  const ids: GeminiToolCallIds = { used: new Set(), pending: new Map() }
   return contents.map((content) => {
     const role: IRTurn["role"] = content.role === "model" ? "assistant" : "user"
+    const parts = content.parts.flatMap((part): Array<IRPart> => {
+      const decoded = decodeGeminiPart(part, { issuer: options.issuer })
+      if (!decoded) return []
+      if (part.functionCall && decoded.type === "tool_call")
+        return [{ ...decoded, id: geminiToolCallId(part.functionCall, ids) }]
+      if (part.functionResponse && decoded.type === "tool_result")
+        return [
+          {
+            ...decoded,
+            callId: geminiToolResultId(part.functionResponse, ids),
+          },
+        ]
+      return [decoded]
+    })
     return {
       role,
-      parts: content.parts
-        .map((part) => decodeGeminiPart(part, { issuer: options.issuer }))
-        .filter((part): part is IRPart => part !== undefined),
+      parts,
       source: {
         wire: "gemini",
         ...(options.issuer && { issuer: options.issuer }),
@@ -64,10 +121,17 @@ function decodeGeminiToolChoice(
 function decodeGeminiTools(tools: Array<GeminiTool> | undefined): {
   tools?: Array<IRTool>
   webSearch: boolean
+  losses: Array<DecodeLoss>
 } {
   const declared: Array<IRTool> = []
+  const losses: Array<DecodeLoss> = []
   let webSearch = false
-  for (const tool of tools ?? []) {
+  const known = new Set([
+    "google_search",
+    "googleSearch",
+    "functionDeclarations",
+  ])
+  for (const [index, tool] of (tools ?? []).entries()) {
     if (tool.google_search || tool.googleSearch) webSearch = true
     for (const fn of tool.functionDeclarations ?? [])
       declared.push({
@@ -75,8 +139,31 @@ function decodeGeminiTools(tools: Array<GeminiTool> | undefined): {
         description: fn.description,
         parameters: fn.parameters ?? {},
       })
+    for (const key of Object.keys(tool)) {
+      if (known.has(key)) continue
+      losses.push({
+        path: `tools[${index}].${key}`,
+        feature: key,
+        action: "drop",
+        reason: "hosted tool cannot be offered to a translated target",
+      })
+    }
   }
-  return { ...(declared.length > 0 && { tools: declared }), webSearch }
+  return {
+    ...(declared.length > 0 && { tools: declared }),
+    webSearch,
+    losses,
+  }
+}
+
+function decodeGeminiTextFormat(
+  config: GeminiGenerationConfig | undefined,
+): IRTextFormat | undefined {
+  const schema = config?.responseJsonSchema ?? config?.responseSchema
+  if (schema) return { type: "json_schema", jsonSchema: schema }
+  const mime = config?.responseMimeType?.toLowerCase()
+  if (mime === "application/json") return { type: "json_object" }
+  return undefined
 }
 
 export function decodeGeminiRequest(
@@ -87,9 +174,10 @@ export function decodeGeminiRequest(
     .map((part) => part.text)
     .filter((text): text is string => typeof text === "string" && text !== "")
     .join("\n\n")
-  const { tools, webSearch } = decodeGeminiTools(payload.tools)
+  const { tools, webSearch, losses } = decodeGeminiTools(payload.tools)
   const config = payload.generationConfig
   const thinking = config?.thinkingConfig
+  const textFormat = decodeGeminiTextFormat(config)
   return {
     model: payload.model ?? "",
     source: {
@@ -110,6 +198,7 @@ export function decodeGeminiRequest(
         ]
       : [],
     turns: decodeGeminiContents(payload.contents, options),
+    ...(losses.length ? { decodeLosses: losses } : {}),
     ...(tools && { tools }),
     ...(payload.toolConfig && {
       toolChoice: decodeGeminiToolChoice(payload.toolConfig),
@@ -120,6 +209,7 @@ export function decodeGeminiRequest(
       topP: config?.topP,
       topK: config?.topK,
       stopSequences: config?.stopSequences,
+      ...(textFormat && { textFormat }),
       ...(webSearch && { webSearch: true }),
       ...(thinking && {
         reasoning: {
@@ -165,21 +255,31 @@ function effortToGeminiLevel(effort: string): string | undefined {
   return undefined
 }
 
-export function toBase64Image(part: IRImagePart): GeminiPart | undefined {
+export function toBase64Image(
+  part: IRImagePart | IRFilePart,
+  issuer?: string,
+): GeminiPart | undefined {
+  const signature = replayableGeminiPartSignature(part.signature, issuer)
   if (part.source.type === "base64")
     return {
       inlineData: { mimeType: part.source.mediaType, data: part.source.data },
+      ...(signature && { thoughtSignature: signature }),
     }
+  if (part.source.type !== "url") return undefined
   return /^https?:\/\//i.test(part.source.url) ?
-      { fileData: { fileUri: part.source.url } }
+      {
+        fileData: { fileUri: part.source.url },
+        ...(signature && { thoughtSignature: signature }),
+      }
     : undefined
 }
 
 /** Gemini carries tool results as `functionResponse` parts inside a user content. */
-function toFunctionResponsePart(
+function toFunctionResponseParts(
   part: IRToolResultPart,
   names: Map<string, string>,
-): GeminiPart {
+  options: { issuer?: string } = {},
+): Array<GeminiPart> {
   const text = part.content
     .filter((entry) => entry.type === "text")
     .map((entry) => entry.text)
@@ -191,12 +291,21 @@ function toFunctionResponsePart(
   } catch {
     /* Non-JSON tool output is passed through as a string. */
   }
-  return {
-    functionResponse: {
-      name: names.get(part.callId) ?? part.callId,
-      response: { result },
+  const parts: Array<GeminiPart> = [
+    {
+      functionResponse: {
+        id: part.callId,
+        name: names.get(part.callId) ?? part.callId,
+        response: { result },
+      },
     },
+  ]
+  for (const entry of part.content) {
+    if (entry.type !== "image" && entry.type !== "file") continue
+    const media = toBase64Image(entry, options.issuer)
+    if (media) parts.push(media)
   }
+  return parts
 }
 
 function thinkingToGeminiPart(
@@ -240,20 +349,20 @@ function encodeGeminiContents(
     if (turn.role === "tool") {
       for (const part of turn.parts)
         if (part.type === "tool_result")
-          pendingResults.push(toFunctionResponsePart(part, names))
+          pendingResults.push(...toFunctionResponseParts(part, names, options))
       continue
     }
     if (turn.role === "user") {
       const parts: Array<GeminiPart> = []
       for (const part of turn.parts) {
         if (part.type === "tool_result") {
-          pendingResults.push(toFunctionResponsePart(part, names))
+          pendingResults.push(...toFunctionResponseParts(part, names, options))
           continue
         }
         if (part.type === "text") parts.push({ text: part.text })
-        if (part.type === "image") {
-          const image = toBase64Image(part)
-          if (image) parts.push(image)
+        if (part.type === "image" || part.type === "file") {
+          const media = toBase64Image(part, options.issuer)
+          if (media) parts.push(media)
         }
       }
       if (pendingResults.length > 0) {
@@ -279,9 +388,9 @@ function encodeGeminiContents(
           ...(signature && { thoughtSignature: signature }),
         })
       }
-      if (part.type === "image") {
-        const image = toBase64Image(part)
-        if (image) parts.push(image)
+      if (part.type === "image" || part.type === "file") {
+        const media = toBase64Image(part, options.issuer)
+        if (media) parts.push(media)
       }
       if (part.type === "tool_call") {
         let args: Record<string, unknown> = {}
@@ -297,7 +406,7 @@ function encodeGeminiContents(
           options.issuer,
         )
         parts.push({
-          functionCall: { name: part.name, args },
+          functionCall: { id: part.id, name: part.name, args },
           ...(signature && { thoughtSignature: signature }),
         })
       }
@@ -363,6 +472,15 @@ function encodeGeminiGenerationConfig(
       stopSequences: generation.stopSequences,
     }),
     ...(Object.keys(thinkingConfig).length > 0 && { thinkingConfig }),
+  }
+  const format = generation?.textFormat
+  if (format?.type === "json_object") {
+    config.responseMimeType = "application/json"
+  } else if (format?.type === "json_schema") {
+    config.responseMimeType = "application/json"
+    config.responseSchema = (format.jsonSchema.schema ?? format.jsonSchema) as
+      | Record<string, unknown>
+      | undefined
   }
   return Object.keys(config).length > 0 ? config : undefined
 }

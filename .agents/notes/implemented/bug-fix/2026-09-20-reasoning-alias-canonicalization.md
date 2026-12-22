@@ -51,9 +51,7 @@ decoder consumes typed content thinking parts in order and consumes every
 the previous one, rather than taking only the first entry. This matches Mistral's
 typed streaming content and OpenRouter's multi-entry `reasoning_details` array.
 
-The aggregator reads `delta.reasoning_content || extractReasoningTextAlias(delta)`,
-matching `normalize.ts` exactly: canonical first, empty string falls through to
-the alias that carries text.
+The aggregator reads `delta.reasoning_content || extractReasoningTextAlias(delta)` (plus typed content-part reasoning), matching `normalize.ts` exactly: canonical first, empty string falls through to the alias that carries text. It keeps non-text typed content parts as an array instead of flattening them to `"[object Object]"`, and appends every `reasoning_details` entry (deduplicating only an identical signed repeat), so multi-block signatures survive forced non-streaming aggregation.
 
 The alias-key presence check (`hasReasoningAliasKey`) uses `!== undefined`, not
 truthiness, because an explicit `""`/`null` alias still has to be stripped from
@@ -94,7 +92,7 @@ empty canonical field does not shadow a populated alias in either path.
 ## Verification
 
 - `tests/chat-completions-normalize.test.ts` — `drops the source alias after mapping so thinking is not duplicated`, `an empty reasoning_content does not shadow a populated alias`
-- `tests/sse-aggregate.test.ts` — `canonical reasoning_content wins over a non-empty alias`, `an empty reasoning_content does not shadow a populated alias`
+- `tests/sse-aggregate.test.ts` — `canonical reasoning_content wins over a non-empty alias`, `an empty reasoning_content does not shadow a populated alias`, `keeps typed content arrays instead of flattening parts to a string`, `keeps every reasoning_details block and its signature`
 - `tests/chat-completions-normalize.test.ts::separates interleaved reasoning from visible text without mutating internal block order`
 - `tests/chat-completions-normalize.test.ts::extracts content-only thinking while preserving media, tools and existing details`
 - `tests/chat-completions-normalize.test.ts::extracts typed content thinking parts in a stream chunk`

@@ -5,6 +5,7 @@ import type { ChatCompletionsPayload } from "~/services/protocols/chat/types"
 import type { AnthropicMessagesPayload } from "~/services/protocols/anthropic"
 
 import { planTranslation } from "~/services/ir"
+import { state } from "~/lib/state"
 import { encodeResponsesRequest } from "~/services/ir/codecs/responses/request"
 import { translateToCopilotMessages } from "../src/services/copilot/create-messages-translate"
 import {
@@ -766,6 +767,63 @@ describe("Responses API endpoint translation (through IR codec)", () => {
       expect(planTranslation(request, { wire: "responses" }).accepted).toBe(
         true,
       )
+    }
+  })
+
+  test("allows reasoning efforts the target model advertises", () => {
+    const originalModels = state.models
+    try {
+      state.models = {
+        object: "list",
+        data: [
+          {
+            id: "upstream-x",
+            object: "model",
+            name: "Upstream X",
+            preview: false,
+            vendor: "OpenAI",
+            version: "1",
+            model_picker_enabled: true,
+            capabilities: {
+              family: "openai",
+              object: "capabilities",
+              supports: {
+                reasoning_effort: ["minimal", "low", "medium", "high", "xhigh"],
+              },
+              tokenizer: "o200k",
+              type: "chat",
+            },
+          },
+        ] as never,
+      }
+      for (const effort of ["none", "minimal", "xhigh"] as const) {
+        const request = decodeChatRequest({
+          model: "upstream-x",
+          messages: [{ role: "user", content: "test" }],
+          max_tokens: 128,
+          reasoning_effort: effort,
+        } as never)
+        expect(
+          planTranslation(request, { wire: "responses", model: "upstream-x" })
+            .accepted,
+        ).toBe(true)
+      }
+      const request = decodeChatRequest({
+        model: "upstream-x",
+        messages: [{ role: "user", content: "test" }],
+        max_tokens: 128,
+        reasoning_effort: "xhigh",
+      } as never)
+      expect(encodeResponsesRequest(request).reasoning).toMatchObject({
+        effort: "xhigh",
+      })
+      // A tier the model never advertised is still rejected.
+      expect(
+        planTranslation(request, { wire: "responses", model: "other-model" })
+          .accepted,
+      ).toBe(false)
+    } finally {
+      state.models = originalModels
     }
   })
 

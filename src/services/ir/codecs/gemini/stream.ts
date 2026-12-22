@@ -105,7 +105,11 @@ export async function* decodeGeminiStream(
         remember: true,
       })
       if (!decoded) continue
-      if (decoded.type === "tool_call" || decoded.type === "image") {
+      if (
+        decoded.type === "tool_call"
+        || decoded.type === "image"
+        || decoded.type === "file"
+      ) {
         if (decoded.type === "tool_call") hasToolCalls = true
         const previous = close()
         if (previous) yield previous
@@ -190,7 +194,7 @@ export async function* encodeGeminiStream(
   let usage: IRUsage | undefined
   const tools = new Map<
     string,
-    { name: string; arguments: string; signature?: string }
+    { id: string; name: string; arguments: string; signature?: string }
   >()
   const geminiThinking = new Set<string>()
   const geminiText = new Set<string>()
@@ -261,15 +265,16 @@ export async function* encodeGeminiStream(
               ...(signature && { thoughtSignature: signature }),
             },
           ])
-      } else if (event.part.type === "image") {
-        const image = toBase64Image(event.part)
-        if (image) yield frame([image])
+      } else if (event.part.type === "image" || event.part.type === "file") {
+        const media = toBase64Image(event.part, options.issuer)
+        if (media) yield frame([media])
       } else if (event.part.type === "tool_call") {
         const signature = replayableGeminiPartSignature(
           event.part.signature,
           options.issuer,
         )
         tools.set(event.partId, {
+          id: event.part.id,
           name: event.part.name,
           arguments: event.part.arguments,
           ...(signature && { signature }),
@@ -317,7 +322,7 @@ export async function* encodeGeminiStream(
         }
         yield frame([
           {
-            functionCall: { name: tool.name, args },
+            functionCall: { id: tool.id, name: tool.name, args },
             ...(tool.signature && { thoughtSignature: tool.signature }),
           },
         ])

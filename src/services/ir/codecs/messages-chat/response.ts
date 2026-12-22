@@ -18,6 +18,7 @@ import { MESSAGES_IMAGE_OUTPUT_ERROR } from "~/services/ir/image-generation"
 import {
   imageFromChat,
   imageToChat,
+  chatReplayableSignature,
 } from "~/services/ir/codecs/messages-chat/request"
 import { webSearchResultBlock } from "~/services/ir/codecs/messages-chat/web-search"
 import {
@@ -425,16 +426,13 @@ export function encodeChatResponse(ir: ResultIR): ChatCompletionResponse {
     (part): Array<ContentPart> => {
       if (part.type === "text") return [{ type: "text", text: part.text }]
       if (part.type === "thinking") {
-        if (!part.text && !part.signature) return []
+        const signed = chatReplayableSignature(part)
+        if (!part.text && !signed) return []
         return [
           {
             type: "reasoning",
             text: part.text,
-            ...(part.signature
-              && (part.signedText === undefined
-                || part.signedText === part.text) && {
-                signature: part.signature,
-              }),
+            ...(signed && { signature: signed }),
           },
         ]
       }
@@ -443,16 +441,14 @@ export function encodeChatResponse(ir: ResultIR): ChatCompletionResponse {
   )
   const reasoningDetails: Array<Record<string, unknown>> = []
   for (const part of thinking) {
-    const signed =
-      part.signature
-      && (part.signedText === undefined || part.signedText === part.text)
+    const signed = chatReplayableSignature(part)
     if (part.sealed?.by === "chat" && part.source.wire === "chat") {
       reasoningDetails.push(part.sealed.payload)
       if (part.text || signed)
         reasoningDetails.push({
           type: "reasoning.text",
           text: part.text,
-          ...(signed && { signature: part.signature }),
+          ...(signed && { signature: signed }),
         })
       continue
     }
@@ -460,21 +456,19 @@ export function encodeChatResponse(ir: ResultIR): ChatCompletionResponse {
     reasoningDetails.push({
       type: "reasoning.text",
       text: part.text,
-      ...(signed && { signature: part.signature }),
+      ...(signed && { signature: signed }),
     })
   }
   const reasoningContent = thinking.map((part) => part.text).join("")
   const includeDetails =
     reasoningDetails.length > 1
     || thinking.some((part) => part.sealed?.by === "chat")
-  const signedThinking = thinking.filter(
-    (part) =>
-      part.signature
-      && (part.signedText === undefined || part.signedText === part.text),
+  const signedThinking = thinking.filter((part) =>
+    chatReplayableSignature(part),
   )
   const topSignature =
     signedThinking.length === 1 && reasoningDetails.length <= 1 ?
-      signedThinking[0]?.signature
+      chatReplayableSignature(signedThinking[0]!)
     : undefined
   const usage = anthropicUsageToOpenAI({
     ...encodeUsageMetadata(ir.usage),

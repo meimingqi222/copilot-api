@@ -42,22 +42,27 @@ Issuer gates are advisory when no issuer was recorded; production wire-pairs
 always supplies the connection id.
 
 Non-thinking Gemini part signatures use `IRPartSignature { value, by, issuer }`
-on `IRTextPart` and `IRToolCallPart`; thinking signatures remain on
-`IRThinkingPart.signature` with `source.wire` and `signedText`. Gemini request,
-result and stream codecs preserve these signatures and enforce by/issuer checks
-on initial and incremental signatures. Gemini clients keep their own signed
-parts; other wires do not translate signatures between Anthropic, Chat and
-Gemini.
+on `IRTextPart`, `IRToolCallPart`, and media (`IRImagePart` / `IRFilePart`);
+thinking signatures remain on `IRThinkingPart.signature` with `source.wire` and
+`signedText`. Gemini request, result and stream codecs preserve these signatures
+and enforce by/issuer checks on initial and incremental signatures. Gemini
+clients keep their own signed parts; other wires do not translate signatures
+between Anthropic, Chat and Gemini. Chat targets drop Gemini-origin thinking
+signatures in request, response and stream encoding while keeping readable
+reasoning; a signature cache never turns one wire's signature into another's.
 
 `src/services/protocols/gemini-signature-replay.ts` carries Gemini part and
 thought signatures across Chat/Messages/Responses clients that cannot express
 them. It is scoped by caller, connection, protocol/base URL, credential id and
 value hash, and upstream model, and remembers signatures from completed Gemini
-results or streams by tool call ID (sanitized) or exact text (thinking/text).
-On the next request it restores a signature only onto an unsigned part whose
-id or unchanged text matches. Different connections, credentials or models do
-not share entries. `wire-pairs.ts` creates it only for Gemini targets and
-observes the decoded stream before the source encoder sees it.
+results or streams by tool call ID (sanitized), exact text (thinking/text), or
+media content hash (base64/URL). On the next request it restores a signature
+only onto an unsigned part whose id, unchanged text or media identity matches.
+Different connections, credentials or models do not share entries.
+`wire-pairs.ts` creates it only for Gemini targets and observes the decoded
+stream before the source encoder sees it. Gemini non-image `inlineData`/
+`fileData` decode as `IRFilePart` (`gemini.files: true`), and tool-result files
+are encoded beside `functionResponse`.
 
 ## Alternatives considered
 
@@ -89,10 +94,11 @@ depends on unchanged tool IDs/text and the scoped replay map.
 Coverage: `tests/ir-messages-chat.test.ts` (redacted thinking, Chat encrypted
 whole/stream roundtrip and issuer/wire drops), `tests/ir-responses.test.ts`
 (Responses encrypted replay, issuer gating and stream preservation, raw item
-reconstruction), and `tests/ir-gemini.test.ts` (functionCall/text/thinking
-signatures, stream issuers, and Messages tool-turn replay for stream and whole
-responses). `tests/messages-via-responses.test.ts` covers the Chat/Messages
-snapshot replay path.
+reconstruction), and `tests/ir-gemini.test.ts` (functionCall/text/thinking and
+media signatures, stream issuers, structured output, file parts, tool-result
+media, duplicate tool call IDs, Chat signature gating, and Messages tool-turn
+replay for stream and whole responses). `tests/messages-via-responses.test.ts`
+covers the Chat/Messages snapshot replay path.
 
 Reference: OpenRouter `reasoning_details` (`reasoning.encrypted` entries) and
 Anthropic Messages `redacted_thinking`; Gemini `thoughtSignature` is documented

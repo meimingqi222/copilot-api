@@ -89,10 +89,20 @@ export function isModelEndpoint(value: string): value is ModelEndpoint {
 export function defaultEndpointsForProtocol(
   protocol: ProviderProtocol,
 ): Array<ModelEndpoint> {
-  if (protocol === "anthropic-compatible" || protocol === "claude-native") {
+  if (
+    protocol === "anthropic-compatible"
+    || protocol === "claude-native"
+    || protocol === "minimax-native"
+    || protocol === "zcode-native"
+    || protocol === "zed-native"
+  ) {
     return ["messages"]
   }
-  if (protocol === "gemini-compatible" || protocol === "aistudio-native") {
+  if (
+    protocol === "gemini-compatible"
+    || protocol === "aistudio-native"
+    || protocol === "gemini-native"
+  ) {
     return ["gemini"]
   }
   return ["chat"]

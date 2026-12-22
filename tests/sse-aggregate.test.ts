@@ -90,6 +90,54 @@ describe("aggregateSseToResponse reasoning aliases", () => {
     expect("reasoning_content" in (message ?? {})).toBe(false)
   })
 
+  test("keeps typed content arrays instead of flattening parts to a string", async () => {
+    const [message] = await aggregate([
+      {
+        content: [
+          { type: "thinking", thinking: "step", signature: "sig-step" },
+          { type: "text", text: "hello" },
+          {
+            type: "image_url",
+            image_url: { url: "data:image/png;base64,AAAA" },
+          },
+        ],
+      },
+      { content: " world" },
+    ])
+    expect(message?.reasoning_content).toBe("step")
+    expect(message?.reasoning_details).toEqual([
+      { type: "reasoning.text", text: "step", signature: "sig-step" },
+    ])
+    expect(message?.content).toEqual([
+      { type: "text", text: "hello world" },
+      {
+        type: "image_url",
+        image_url: { url: "data:image/png;base64,AAAA" },
+      },
+    ])
+  })
+
+  test("keeps every reasoning_details block and its signature", async () => {
+    const [message] = await aggregate([
+      {
+        reasoning_details: [
+          { type: "reasoning.text", text: "first", signature: "sig-1" },
+          { type: "reasoning.text", text: "second", signature: "sig-2" },
+        ],
+      },
+      // A provider repeating the same signed block must not duplicate it.
+      {
+        reasoning_details: [
+          { type: "reasoning.text", text: "second", signature: "sig-2" },
+        ],
+      },
+    ])
+    expect(message?.reasoning_details).toEqual([
+      { type: "reasoning.text", text: "first", signature: "sig-1" },
+      { type: "reasoning.text", text: "second", signature: "sig-2" },
+    ])
+  })
+
   test("compacts holes from non-contiguous tool_call indexes", async () => {
     const response = await aggregateSseToResponse(
       toolCallStream([

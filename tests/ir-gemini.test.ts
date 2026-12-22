@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test"
 
 import { planTranslation } from "~/services/ir"
 import {
+  encodeChatRequest,
+  encodeChatResponse,
+  encodeChatStream,
   encodeMessagesRequest,
   encodeMessagesResponse,
   encodeMessagesStream,
@@ -18,7 +21,13 @@ import {
   decodeGeminiStream,
   encodeGeminiStream,
 } from "~/services/ir/codecs/gemini/stream"
-import type { ResultIR, StreamEvent } from "~/services/ir/types"
+import type {
+  IRPart,
+  RequestIR,
+  ResultIR,
+  StreamEvent,
+} from "~/services/ir/types"
+import { GeminiSignatureReplay } from "~/services/protocols/gemini-signature-replay"
 import { createTranslatedCall } from "~/services/protocols/wire-pairs"
 import type {
   GeminiGenerateContentRequest,
@@ -213,7 +222,11 @@ describe("gemini request codec", () => {
     ])
     expect(encodeGeminiRequest(ir).contents[0]?.parts).toEqual([
       {
-        functionCall: { name: "read", args: { path: "a" } },
+        functionCall: {
+          id: "call_gemini_sig",
+          name: "read",
+          args: { path: "a" },
+        },
         thoughtSignature: "gemini-call-sig-1",
       },
       { text: "answer", thoughtSignature: "gemini-text-sig-1" },
@@ -283,7 +296,7 @@ describe("gemini request codec", () => {
         ?.content?.parts,
     ).toEqual([
       {
-        functionCall: { name: "read", args: {} },
+        functionCall: { id: "call_result_sig", name: "read", args: {} },
         thoughtSignature: "gemini-result-call-sig-1",
       },
       { text: "done", thoughtSignature: "gemini-result-text-sig-1" },
@@ -291,7 +304,10 @@ describe("gemini request codec", () => {
     expect(
       encodeGeminiResult(decoded, { issuer: "gemini-b" }).candidates?.[0]
         ?.content?.parts,
-    ).toEqual([{ functionCall: { name: "read", args: {} } }, { text: "done" }])
+    ).toEqual([
+      { functionCall: { id: "call_result_sig", name: "read", args: {} } },
+      { text: "done" },
+    ])
     expect(
       planTranslation(
         {
@@ -514,19 +530,276 @@ describe("gemini request codec", () => {
     })
   })
 
-  test("encodes malformed tool arguments as an empty object", () => {
+  test("keeps a Gemini file part a file and carries its media signature", async () => {
+    const request: GeminiGenerateContentRequest = {
+      model: "gemini-3-pro",
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              inlineData: { mimeType: "application/pdf", data: "QUJD" },
+              thoughtSignature: "gemini-file-sig",
+            },
+          ],
+        },
+      ],
+    }
+    const ir = decodeGeminiRequest(request, { issuer: "gemini-a" })
+    expect(ir.turns[0]?.parts).toEqual([
+      {
+        type: "file",
+        source: { type: "base64", mediaType: "application/pdf", data: "QUJD" },
+        signature: {
+          value: "gemini-file-sig",
+          by: "gemini",
+          issuer: "gemini-a",
+        },
+      },
+    ])
+    // Files are a native Gemini carrier, so the preflight must accept them.
+    expect(
+      planTranslation(ir, { wire: "gemini", issuer: "gemini-a" }).accepted,
+    ).toBe(true)
+    expect(
+      encodeGeminiRequest(ir, { issuer: "gemini-a" }).contents[0]?.parts,
+    ).toEqual([
+      {
+        inlineData: { mimeType: "application/pdf", data: "QUJD" },
+        thoughtSignature: "gemini-file-sig",
+      },
+    ])
+    expect(
+      encodeGeminiRequest(ir, { issuer: "gemini-b" }).contents[0]?.parts,
+    ).toEqual([{ inlineData: { mimeType: "application/pdf", data: "QUJD" } }])
+    expect(
+      planTranslation(ir, { wire: "gemini", issuer: "gemini-b" }).losses
+        .records,
+    ).toContainEqual(
+      expect.objectContaining({
+        feature: "part_signature",
+        action: "drop",
+        reason: "part signature belongs to another issuer",
+      }),
+    )
+
+    const result: ResultIR = {
+      id: "r",
+      model: "m",
+      source: { wire: "gemini", issuer: "gemini-a" },
+      parts: ir.turns[0]!.parts,
+    }
+    expect(
+      encodeGeminiResult(result, { issuer: "gemini-a" }).candidates?.[0].content
+        ?.parts,
+    ).toEqual([
+      {
+        inlineData: { mimeType: "application/pdf", data: "QUJD" },
+        thoughtSignature: "gemini-file-sig",
+      },
+    ])
+    async function* frames() {
+      yield {
+        data: JSON.stringify(
+          encodeGeminiResult(result, { issuer: "gemini-a" }),
+        ),
+      }
+    }
+    const replayed: Array<IRPart> = []
+    for await (const event of decodeGeminiStream(frames(), "m", {
+      issuer: "gemini-a",
+    }))
+      if (event.type === "part_start" && event.part.type === "file")
+        replayed.push(event.part)
+    expect(replayed).toEqual(ir.turns[0]?.parts)
+  })
+
+  test("keeps tool-result media beside the functionResponse", () => {
+    const ir: RequestIR = {
+      model: "m",
+      source: { wire: "gemini" },
+      instructions: [],
+      turns: [
+        {
+          role: "assistant",
+          parts: [
+            { type: "tool_call", id: "call_1", name: "read", arguments: "{}" },
+          ],
+        },
+        {
+          role: "tool",
+          parts: [
+            {
+              type: "tool_result",
+              callId: "call_1",
+              content: [
+                { type: "text", text: '{"ok":true}' },
+                {
+                  type: "image",
+                  source: {
+                    type: "base64",
+                    mediaType: "image/png",
+                    data: "QQ==",
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const encoded = encodeGeminiRequest(ir)
+    const userParts = encoded.contents.find(
+      (content) => content.role === "user",
+    )?.parts
+    expect(userParts).toEqual([
+      {
+        functionResponse: {
+          id: "call_1",
+          name: "read",
+          response: { result: { ok: true } },
+        },
+      },
+      { inlineData: { mimeType: "image/png", data: "QQ==" } },
+    ])
+  })
+
+  test("a Chat client never receives a Gemini thought signature", async () => {
+    const response = {
+      responseId: "gemini_chat",
+      modelVersion: "gemini-3-pro",
+      candidates: [
+        {
+          content: {
+            role: "model",
+            parts: [
+              {
+                text: "why",
+                thought: true,
+                thoughtSignature: "gemini-thought",
+              },
+              { text: "answer", thoughtSignature: "gemini-text" },
+            ],
+          },
+          finishReason: "STOP",
+        },
+      ],
+    }
+    const decoded = decodeGeminiResult(
+      response as unknown as Parameters<typeof decodeGeminiResult>[0],
+      { issuer: "gemini-a" },
+    )
+    const chat = encodeChatResponse(decoded)
+    const message = chat.choices[0]?.message as unknown as Record<
+      string,
+      unknown
+    >
+    expect(message.signature).toBeUndefined()
+    expect(message.reasoning_content).toBe("why")
+    expect(JSON.stringify(chat)).not.toContain("gemini-thought")
+    expect(JSON.stringify(chat)).not.toContain("gemini-text")
+
+    async function* upstream() {
+      yield { data: JSON.stringify(response) }
+    }
+    const frames: Array<string> = []
+    for await (const frame of encodeChatStream(
+      decodeGeminiStream(upstream(), "m", { issuer: "gemini-a" }),
+    ))
+      frames.push(frame.data ?? "")
+    const deltas = frames
+      .filter((data) => data !== "[DONE]")
+      .flatMap(
+        (data) =>
+          (
+            JSON.parse(data) as { choices?: Array<{ delta?: unknown }> }
+          ).choices?.map((choice) => choice.delta) ?? [],
+      )
+    expect(deltas.some((delta) => "signature" in (delta as object))).toBe(false)
+    expect(JSON.stringify(deltas)).not.toContain("gemini-thought")
+  })
+
+  test("a Chat target request drops Gemini signatures but keeps readable reasoning", () => {
     const ir = decodeGeminiRequest({
       model: "m",
       contents: [
-        { role: "model", parts: [{ functionCall: { name: "t", args: {} } }] },
+        {
+          role: "model",
+          parts: [
+            { text: "why", thought: true, thoughtSignature: "gemini-thought" },
+            { text: "answer" },
+          ],
+        },
       ],
     })
-    const call = ir.turns[0].parts[0]
-    if (call.type === "tool_call") call.arguments = '{"truncated":'
-    const encoded = encodeGeminiRequest(ir, {})
-    expect(encoded.contents[0].parts[0]).toEqual({
-      functionCall: { name: "t", args: {} },
+    const chat = encodeChatRequest(ir, { preserveHistoricalReasoning: true })
+    expect(chat.messages[0]?.reasoning_content).toBe("why")
+    expect(chat.messages[0]?.signature).toBeUndefined()
+    expect(JSON.stringify(chat)).not.toContain("gemini-thought")
+  })
+})
+
+describe("GeminiSignatureReplay media", () => {
+  test("restores a Gemini media signature by media identity", () => {
+    const replay = new GeminiSignatureReplay("scope-media")
+    replay.observeResult({
+      id: "r",
+      model: "m",
+      source: { wire: "gemini", issuer: "gemini-a" },
+      parts: [
+        {
+          type: "image",
+          source: { type: "base64", mediaType: "image/png", data: "QQ==" },
+          signature: { value: "media-sig", by: "gemini", issuer: "gemini-a" },
+        },
+      ],
     })
+    const restored = replay.restoreRequest({
+      model: "m",
+      source: { wire: "messages" },
+      instructions: [],
+      turns: [
+        {
+          role: "assistant",
+          parts: [
+            {
+              type: "image",
+              source: { type: "base64", mediaType: "image/png", data: "QQ==" },
+            },
+          ],
+        },
+        {
+          role: "assistant",
+          parts: [
+            {
+              type: "image",
+              source: { type: "base64", mediaType: "image/png", data: "QR==" },
+            },
+          ],
+        },
+      ],
+    })
+    expect(restored.turns[0]?.parts[0]).toEqual({
+      type: "image",
+      source: { type: "base64", mediaType: "image/png", data: "QQ==" },
+      signature: { value: "media-sig", by: "gemini", issuer: "gemini-a" },
+    })
+    expect(restored.turns[1]?.parts[0]).not.toHaveProperty("signature")
+  })
+})
+
+test("encodes malformed tool arguments as an empty object", () => {
+  const ir = decodeGeminiRequest({
+    model: "m",
+    contents: [
+      { role: "model", parts: [{ functionCall: { name: "t", args: {} } }] },
+    ],
+  })
+  const call = ir.turns[0].parts[0]
+  if (call.type === "tool_call") call.arguments = '{"truncated":'
+  const encoded = encodeGeminiRequest(ir, {})
+  expect(encoded.contents[0].parts[0]).toEqual({
+    functionCall: { id: "t", name: "t", args: {} },
   })
 })
 
@@ -610,7 +883,7 @@ describe("gemini result codec", () => {
     expect(encoded.candidates?.[0].content?.parts).toEqual([
       { text: "trace", thought: true, thoughtSignature: "sig_z" },
       { text: "answer" },
-      { functionCall: { name: "t", args: { a: 1 } } },
+      { functionCall: { id: "t", name: "t", args: { a: 1 } } },
     ])
     expect(encoded.usageMetadata).toEqual({
       promptTokenCount: 4,
@@ -721,8 +994,8 @@ describe("gemini stream codec", () => {
       output.flatMap((frame) => frame.candidates[0].content.parts),
     ).toEqual([
       { text: "live" },
-      { functionCall: { name: "second", args: { n: 2 } } },
-      { functionCall: { name: "first", args: { q: "value" } } },
+      { functionCall: { id: "b", name: "second", args: { n: 2 } } },
+      { functionCall: { id: "a", name: "first", args: { q: "value" } } },
     ])
   })
 
@@ -1252,7 +1525,11 @@ test.each([false, true])(
       thoughtSignature: "gemini-replay-text-1",
     })
     expect(modelParts).toContainEqual({
-      functionCall: { name: "read", args: { path: "a" } },
+      functionCall: {
+        id: "call_gemini_replay",
+        name: "read",
+        args: { path: "a" },
+      },
       thoughtSignature: "gemini-replay-call-1",
     })
     await drain(await call(secondBody, `gemini-other-connection-${stream}`))
@@ -1270,7 +1547,11 @@ test.each([false, true])(
       text: "answer",
     })
     expect(otherParts).toContainEqual({
-      functionCall: { name: "read", args: { path: "a" } },
+      functionCall: {
+        id: "call_gemini_replay",
+        name: "read",
+        args: { path: "a" },
+      },
     })
     expect(JSON.stringify(otherParts)).not.toContain("thoughtSignature")
   },

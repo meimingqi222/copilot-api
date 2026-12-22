@@ -9,6 +9,10 @@ import {
   decodeResponsesRequest,
   encodeResponsesRequest,
 } from "~/services/ir/codecs/responses/request"
+import {
+  decodeGeminiRequest,
+  encodeGeminiRequest,
+} from "~/services/ir/codecs/gemini/request"
 
 const schema = {
   type: "object",
@@ -60,18 +64,26 @@ test("Chat schema metadata survives native Responses encoding and decoding", () 
   ).toEqual(encodeChatRequest(chat()).response_format)
 })
 
-test("Gemini preflight rejects structured output instead of silently dropping it", () => {
+test("Gemini carries schemas as responseMimeType plus responseSchema", () => {
   for (const request of [messages(), chat()]) {
-    const plan = planTranslation(request, { wire: "gemini" })
-    expect(plan.accepted).toBe(false)
-    expect(plan.losses.records).toContainEqual(
-      expect.objectContaining({
-        feature: "structured_output",
-        action: "reject",
-        path: "generation.textFormat",
-      }),
-    )
+    expect(planTranslation(request, { wire: "gemini" }).accepted).toBe(true)
+    const encoded = encodeGeminiRequest(request)
+    expect(encoded.generationConfig).toMatchObject({
+      responseMimeType: "application/json",
+      responseSchema: schema,
+    })
   }
+  const decoded = decodeGeminiRequest({
+    contents: [{ role: "user", parts: [{ text: "Give a person" }] }],
+    generationConfig: {
+      responseMimeType: "application/json",
+      responseSchema: schema,
+    },
+  })
+  expect(decoded.generation?.textFormat).toEqual({
+    type: "json_schema",
+    jsonSchema: schema,
+  })
 })
 
 test("JSON object mode is rejected by wires that cannot carry it", () => {
@@ -80,13 +92,22 @@ test("JSON object mode is rejected by wires that cannot carry it", () => {
     messages: [{ role: "user", content: "JSON please" }],
     response_format: { type: "json_object" },
   })
-  expect(planTranslation(request, { wire: "gemini" }).accepted).toBe(false)
   expect(planTranslation(request, { wire: "messages" }).accepted).toBe(false)
+  expect(planTranslation(request, { wire: "gemini" }).accepted).toBe(true)
   expect(planTranslation(request, { wire: "responses" }).accepted).toBe(true)
+  const gemini = encodeGeminiRequest(request)
+  expect(gemini.generationConfig?.responseMimeType).toBe("application/json")
+  expect(gemini.generationConfig?.responseSchema).toBeUndefined()
+  expect(
+    decodeGeminiRequest({
+      contents: [{ role: "user", parts: [{ text: "JSON please" }] }],
+      generationConfig: { responseMimeType: "application/json" },
+    }).generation?.textFormat,
+  ).toEqual({ type: "json_object" })
 })
 
 test("text output and schema-capable targets remain available", () => {
-  for (const wire of ["messages", "responses", "chat"] as const)
+  for (const wire of ["messages", "responses", "chat", "gemini"] as const)
     expect(planTranslation(messages(), { wire }).accepted).toBe(true)
   expect(
     planTranslation(

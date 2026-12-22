@@ -74,6 +74,10 @@ close that gap).
 - `tests/codebuddy-stream-sanitize.test.ts` — `sanitizes every choice in a multi-choice chunk`, `empty reasoning alias placeholders are stripped, real text kept`
 - `tests/sse-aggregate.test.ts` — `handles a very large tool_call index without allocating a sparse array`
 
+The sse-aggregate test file also gained typed content-part and multi-entry
+`reasoning_details` aggregation coverage on 2026-12-22; the CodeBuddy boundary
+assertions are unchanged.
+
 The verifier's anchor grammar cannot carry a space, so the test paths are
 cited bare and each exact test name is spelled out above and in the `Proved:`
 line.

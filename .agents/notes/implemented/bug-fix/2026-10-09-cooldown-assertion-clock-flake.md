@@ -46,3 +46,7 @@ i.e. the old assertion was racing the clock, and the new one is insensitive to i
 Regression target: `tests/provider-connections.test.ts`. The current test
 reads the written deadline, checks its remaining duration, then verifies quota
 recovery leaves that exact deadline unchanged.
+
+The same test file gained unrelated coverage on 2026-12-22 for
+OpenAI Responses-compatible embeddings and protocol-native default endpoints;
+the cooldown assertion is unchanged.

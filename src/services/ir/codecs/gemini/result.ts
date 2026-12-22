@@ -145,7 +145,8 @@ function toGeminiResultPart(
       ...(signature && { thoughtSignature: signature }),
     }
   }
-  if (part.type === "image") return toBase64Image(part)
+  if (part.type === "image" || part.type === "file")
+    return toBase64Image(part, options.issuer)
   if (part.type === "thinking") {
     const replayable =
       part.signature
@@ -171,7 +172,7 @@ function toGeminiResultPart(
       options.issuer,
     )
     return {
-      functionCall: { name: part.name, args },
+      functionCall: { id: part.id, name: part.name, args },
       ...(signature && { thoughtSignature: signature }),
     }
   }

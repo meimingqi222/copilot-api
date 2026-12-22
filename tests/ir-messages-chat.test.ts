@@ -253,6 +253,114 @@ describe("Messages and Chat IR codecs", () => {
     ])
     expect(() => decode({ type: "base64" })).toThrow("document")
   })
+  test("Chat request decode carries max_completion_tokens, base64 files and parallel tool calls", () => {
+    const request = decodeChatRequest({
+      model: "gpt-test",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "read this" },
+            {
+              type: "file",
+              file: {
+                filename: "doc.pdf",
+                file_data: "data:application/pdf;base64,QUJD",
+              },
+            },
+            { type: "future_part" },
+          ],
+        },
+      ],
+      max_completion_tokens: 321,
+      parallel_tool_calls: false,
+      prompt_cache_key: "session-1",
+    } as unknown as Parameters<typeof decodeChatRequest>[0])
+    expect(request.generation?.maxOutputTokens).toBe(321)
+    expect(request.generation?.parallelToolCalls).toBe(false)
+    expect(request.generation?.promptCacheKey).toBe("session-1")
+    expect(request.turns[0]?.parts).toEqual([
+      { type: "text", text: "read this" },
+      {
+        type: "file",
+        source: {
+          type: "base64",
+          mediaType: "application/pdf",
+          data: "QUJD",
+          name: "doc.pdf",
+        },
+      },
+    ])
+    expect(request.decodeLosses).toContainEqual(
+      expect.objectContaining({
+        feature: "future_part",
+        action: "drop",
+        reason: "content block has no equivalent on the target wire",
+      }),
+    )
+    const encoded = encodeChatRequest(request)
+    expect(encoded.max_tokens).toBe(321)
+    expect(encoded.parallel_tool_calls).toBe(false)
+    expect(encoded.prompt_cache_key).toBe("session-1")
+
+    const urlFile = decodeChatRequest({
+      model: "gpt-test",
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "file",
+              file: { file_data: "https://example.com/doc.pdf" },
+            },
+          ],
+        },
+      ],
+    } as unknown as Parameters<typeof decodeChatRequest>[0])
+    expect(urlFile.decodeLosses).toContainEqual(
+      expect.objectContaining({
+        feature: "file",
+        action: "drop",
+        reason: "Chat file part is not a base64 data URL",
+      }),
+    )
+  })
+
+  test("Messages decode records non-search server tools as decode losses", () => {
+    const decode = (tool: Record<string, unknown>) =>
+      decodeMessagesRequest({
+        model: "claude-sonnet-4",
+        max_tokens: 100,
+        messages: [{ role: "user", content: "hi" }],
+        tools: [tool],
+      } as unknown as AnthropicMessagesPayload)
+    expect(
+      decode({ type: "web_search_20250305", name: "web_search" }).decodeLosses,
+    ).toBeUndefined()
+    const webFetch = decode({
+      type: "web_fetch_20250910",
+      name: "web_fetch",
+      max_uses: 2,
+    })
+    expect(webFetch.decodeLosses).toEqual([
+      expect.objectContaining({
+        path: "tools[0]",
+        feature: "web_fetch_20250910_tool",
+        action: "drop",
+        reason: "hosted tool cannot be offered to a translated target",
+      }),
+    ])
+    expect(
+      planTranslation(webFetch, { wire: "messages" }).losses.records,
+    ).toContainEqual(
+      expect.objectContaining({
+        stage: "decode",
+        feature: "web_fetch_20250910_tool",
+        action: "drop",
+      }),
+    )
+  })
+
   test("forwards explicit Messages effort to Chat without a thinking block", () => {
     const payload: AnthropicMessagesPayload = {
       model: "step-5-preview",

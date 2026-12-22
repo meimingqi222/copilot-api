@@ -51,6 +51,39 @@ export function geminiThoughtIssuerMatches(
   )
 }
 
+function isImageMimeType(mimeType: string | undefined): boolean {
+  return (
+    typeof mimeType === "string" && mimeType.toLowerCase().startsWith("image/")
+  )
+}
+
+/**
+ * Media parts keep their kind: Gemini carries images, PDFs and audio through
+ * the same `inlineData`/`fileData`, and only the MIME type tells them apart.
+ */
+function mediaPart(
+  part: GeminiPart,
+  signature: IRPartSignature | undefined,
+): IRPart | undefined {
+  if (part.inlineData && part.inlineData.data) {
+    const source = {
+      type: "base64" as const,
+      mediaType: part.inlineData.mimeType,
+      data: part.inlineData.data,
+    }
+    return isImageMimeType(part.inlineData.mimeType) ?
+        { type: "image", source, ...(signature && { signature }) }
+      : { type: "file", source, ...(signature && { signature }) }
+  }
+  if (part.fileData?.fileUri) {
+    const source = { type: "url" as const, url: part.fileData.fileUri }
+    return isImageMimeType(part.fileData.mimeType) ?
+        { type: "image", source, ...(signature && { signature }) }
+      : { type: "file", source, ...(signature && { signature }) }
+  }
+  return undefined
+}
+
 /**
  * Decodes one Gemini wire part into IR.
  *
@@ -84,20 +117,8 @@ export function decodeGeminiPart(
         },
       ],
     }
-  if (part.inlineData && part.inlineData.data)
-    return {
-      type: "image",
-      source: {
-        type: "base64",
-        mediaType: part.inlineData.mimeType,
-        data: part.inlineData.data,
-      },
-    }
-  if (part.fileData?.fileUri)
-    return {
-      type: "image",
-      source: { type: "url", url: part.fileData.fileUri },
-    }
+  const media = mediaPart(part, partSignature(part.thoughtSignature, options))
+  if (media) return media
   if (typeof part.text !== "string") return undefined
   if (part.thought) {
     const signature = partSignature(part.thoughtSignature, options)

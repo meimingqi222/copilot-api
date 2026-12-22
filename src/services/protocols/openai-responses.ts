@@ -50,6 +50,7 @@ import {
 } from "./openai-responses-continuation"
 import { discoverJsonModels, discoveredModelMappings } from "./discover-models"
 import { createOpenAICompatibleChatCompletion } from "./openai-compatible-chat"
+import { openAICompatibleAdapter } from "./openai-compatible"
 import {
   replayResponsesReasoningText,
   replaysReasoningText,
@@ -89,6 +90,12 @@ export const openAIResponsesCompatibleAdapter: ProtocolAdapter = {
       providerLabel: "openai-responses-compatible",
       parseNonStream: (raw) => raw as unknown as ChatCompletionResponse,
     })
+  },
+
+  // Embeddings share the OpenAI HTTP wire; discovered `*embed*` ids map here
+  // and must be servable instead of failing with "does not support".
+  async createEmbeddings(params) {
+    return openAICompatibleAdapter.createEmbeddings!(params)
   },
 
   async createResponses({

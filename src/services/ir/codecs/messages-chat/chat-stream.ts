@@ -9,6 +9,7 @@ import { anthropicUsageToOpenAI } from "~/lib/usage-translation"
 import {
   imageFromChat,
   imageToChat,
+  chatReplayableSignature,
 } from "~/services/ir/codecs/messages-chat/request"
 import { chatReasoningBlocksFromDetails } from "~/services/ir/codecs/messages-chat/chat-reasoning"
 import { rememberSignatureOrigin } from "~/services/ir/opaque-provenance"
@@ -47,13 +48,7 @@ function chatThinkingStartDelta(part: IRThinkingPart): ChatDelta | undefined {
     part.sealed?.by === "chat" && part.source.wire === "chat" ?
       (part.sealed.payload as ChatCompletionReasoningDetail)
     : undefined
-  const signed =
-    (
-      part.signature
-      && (part.signedText === undefined || part.signedText === part.text)
-    ) ?
-      part.signature
-    : undefined
+  const signed = chatReplayableSignature(part)
   if (!part.text && !sealed && !signed) return undefined
   return {
     ...(part.text && { reasoning_content: part.text }),
@@ -424,6 +419,7 @@ export async function* encodeChatStream(
   let ended = false
   const tools = new Map<string, number>()
   const partTypes = new Map<string, string>()
+  const blockedSignatures = new Set<string>()
   let nextTool = 0
   let nextImage = 0
   const chunk = (
@@ -438,8 +434,14 @@ export async function* encodeChatStream(
   })
   try {
     for await (const event of stream) {
-      if (event.type === "part_start")
+      if (event.type === "part_start") {
         partTypes.set(event.partId, event.part.type)
+        if (
+          event.part.type === "thinking"
+          && event.part.source.wire === "gemini"
+        )
+          blockedSignatures.add(event.partId)
+      }
       if (event.type === "message_start") {
         id = event.id
         model = event.model
@@ -506,7 +508,11 @@ export async function* encodeChatStream(
           }
         else if (event.delta.type === "signature") {
           const partType = partTypes.get(event.partId)
-          if (partType === undefined || partType === "thinking")
+          if (
+            (partType === undefined || partType === "thinking")
+            && !blockedSignatures.has(event.partId)
+            && (event.delta.by === undefined || event.delta.by === "chat")
+          )
             yield {
               data: JSON.stringify(chunk({ signature: event.delta.text })),
             }
@@ -541,6 +547,7 @@ export async function* encodeChatStream(
         }
       } else if (event.type === "part_end") {
         partTypes.delete(event.partId)
+        blockedSignatures.delete(event.partId)
       } else if (event.type === "usage") {
         usage = mergeUsage(usage, event.usage)
       } else if (event.type === "message_end") {

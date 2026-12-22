@@ -4,6 +4,8 @@ import type {
   Message,
 } from "~/services/protocols/chat/types"
 import type {
+  DecodeLoss,
+  IRFilePart,
   IRImagePart,
   IRPart,
   IRSealedReasoning,
@@ -48,7 +50,24 @@ function validThinkingSignature(part: IRThinkingPart): string | undefined {
   if (!part.signature) return undefined
   if (part.signedText !== undefined && part.signedText !== part.text)
     return undefined
+  if (part.source.wire === "gemini") return undefined
   return part.signature
+}
+
+/**
+ * Signature a Chat target may carry. Gemini's `thoughtSignature` is only valid
+ * on the Gemini wire, so it is dropped here while readable reasoning remains;
+ * a signature issued by another upstream issuer is not replayed either.
+ */
+export function chatReplayableSignature(
+  part: IRThinkingPart,
+  issuer?: string,
+): string | undefined {
+  const signature = validThinkingSignature(part)
+  if (!signature) return undefined
+  if (part.source.issuer && issuer && part.source.issuer !== issuer)
+    return undefined
+  return signature
 }
 
 function chatReasoningDetailsFor(
@@ -61,7 +80,7 @@ function chatReasoningDetailsFor(
   const details: Array<Record<string, unknown>> = []
   const sealedDetails: Array<Record<string, unknown>> = []
   for (const part of thinking) {
-    const signed = validThinkingSignature(part)
+    const signed = chatReplayableSignature(part, options.issuer)
     if (
       part.sealed?.by === "chat"
       && part.source.wire === "chat"
@@ -116,11 +135,12 @@ export function imageToChat(
 
 function chatContentParts(
   content: Message["content"],
-): Array<IRTextPart | IRImagePart> {
+  context?: { losses: Array<DecodeLoss>; path: string },
+): Array<IRTextPart | IRImagePart | IRFilePart> {
   if (typeof content === "string") return [{ type: "text", text: content }]
   if (!content) return []
-  const parts: Array<IRTextPart | IRImagePart> = []
-  for (const part of content) {
+  const parts: Array<IRTextPart | IRImagePart | IRFilePart> = []
+  for (const [index, part] of content.entries()) {
     if (part.type === "text" || part.type === "output_text")
       parts.push({
         type: "text",
@@ -129,8 +149,43 @@ function chatContentParts(
       })
     else if (part.type === "image_url")
       parts.push(imageFromChat(part.image_url.url, part.image_url.detail))
+    else if (part.type === "file") {
+      const file = fileFromChat(part.file)
+      if (file) parts.push(file)
+      else
+        context?.losses.push({
+          path: `${context.path}[${index}]`,
+          feature: "file",
+          action: "drop",
+          reason: "Chat file part is not a base64 data URL",
+        })
+    } else
+      context?.losses.push({
+        path: `${context.path}[${index}]`,
+        feature: part.type,
+        action: "drop",
+        reason: "content block has no equivalent on the target wire",
+      })
   }
   return parts
+}
+
+/** Chat's base64 `file_data` URL becomes an IR file; other shapes cannot. */
+function fileFromChat(file: {
+  file_data: string
+  filename?: string
+}): IRFilePart | undefined {
+  const match = /^data:([^;,]+);base64,(.+)$/.exec(file.file_data)
+  if (!match) return undefined
+  return {
+    type: "file",
+    source: {
+      type: "base64",
+      mediaType: match[1]!,
+      data: match[2]!,
+      ...(file.filename && { name: file.filename }),
+    },
+  }
 }
 
 function chatToolConfig(
@@ -171,6 +226,20 @@ function chatToolConfig(
       : choice?.type === "none" ? "none"
       : choice ? "auto"
       : undefined,
+  }
+}
+
+/** Request-level generation fields Chat accepts verbatim from any source wire. */
+function chatGenerationFields(
+  generation: RequestIR["generation"],
+): Partial<ChatCompletionsPayload> {
+  return {
+    ...(generation?.parallelToolCalls !== undefined && {
+      parallel_tool_calls: generation.parallelToolCalls,
+    }),
+    ...(generation?.promptCacheKey && {
+      prompt_cache_key: generation.promptCacheKey,
+    }),
   }
 }
 
@@ -296,7 +365,7 @@ export function encodeChatRequest(
         turn.parts.flatMap((part): Array<ContentPart> => {
           if (part.type === "text") return [{ type: "text", text: part.text }]
           if (part.type === "thinking") {
-            const signed = validThinkingSignature(part)
+            const signed = chatReplayableSignature(part, options.issuer)
             if (!part.text && !signed) return []
             return [
               {
@@ -319,11 +388,11 @@ export function encodeChatRequest(
       .join("\n\n")
     const includeDetails = details.length > 1 || sealedDetails.length > 0
     const signedThinking = thinking.filter((part) =>
-      validThinkingSignature(part),
+      chatReplayableSignature(part, options.issuer),
     )
     const topSignature =
       signedThinking.length === 1 && details.length <= 1 ?
-        signedThinking[0]?.signature
+        chatReplayableSignature(signedThinking[0]!, options.issuer)
       : undefined
     messages.push({
       role: "assistant",
@@ -376,6 +445,7 @@ export function encodeChatRequest(
     top_p: generation?.topP,
     user: generation?.user,
     ...chatToolConfig(ir),
+    ...chatGenerationFields(generation),
     ...encodeChatTextFormat(generation?.textFormat),
     reasoning_effort:
       (
@@ -399,11 +469,13 @@ export function decodeChatRequest(
 ): RequestIR {
   const instructions: RequestIR["instructions"] = []
   const turns: Array<IRTurn> = []
-  for (const message of payload.messages) {
+  const losses: Array<DecodeLoss> = []
+  for (const [messageIndex, message] of payload.messages.entries()) {
+    const path = `messages[${messageIndex}].content`
     if (message.role === "system" || message.role === "developer") {
       instructions.push({
         role: message.role,
-        parts: chatContentParts(message.content).filter(
+        parts: chatContentParts(message.content, { losses, path }).filter(
           (part): part is IRTextPart => part.type === "text",
         ),
       })
@@ -414,13 +486,16 @@ export function decodeChatRequest(
           {
             type: "tool_result",
             callId: message.tool_call_id ?? "",
-            content: chatContentParts(message.content),
+            content: chatContentParts(message.content, { losses, path }),
           },
         ],
         source: { wire: "chat" },
       })
     } else {
-      const parts: Array<IRPart> = chatContentParts(message.content)
+      const parts: Array<IRPart> = chatContentParts(message.content, {
+        losses,
+        path,
+      })
       for (const image of message.images ?? [])
         parts.push(imageFromChat(image.image_url.url, image.image_url.detail))
       if (message.role === "assistant") {
@@ -499,6 +574,7 @@ export function decodeChatRequest(
     source: { wire: "chat" },
     instructions,
     turns,
+    ...(losses.length ? { decodeLosses: losses } : {}),
     ...(payload.tools && {
       tools: payload.tools.map((tool) => ({
         name: tool.function.name,
@@ -513,8 +589,12 @@ export function decodeChatRequest(
         : { type: "tool", name: payload.tool_choice.function.name },
     }),
     generation: {
-      maxOutputTokens: payload.max_tokens ?? undefined,
+      maxOutputTokens:
+        payload.max_tokens ?? payload.max_completion_tokens ?? undefined,
       textFormat: decodeChatTextFormat(payload.response_format),
+      ...(typeof payload.parallel_tool_calls === "boolean" && {
+        parallelToolCalls: payload.parallel_tool_calls,
+      }),
       serviceTier: readOpenAIServiceTier(payload.service_tier),
       temperature: payload.temperature ?? undefined,
       topP: payload.top_p ?? undefined,
