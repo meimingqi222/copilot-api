@@ -1,16 +1,13 @@
 import { Hono } from "hono"
 
-import { forwardError, HTTPError } from "~/lib/error"
-import { isAccountManagedConnection } from "~/lib/provider-connections"
+import { forwardError } from "~/lib/error"
 import { prepareRequestAdmission } from "~/lib/request-admission"
 import { runRedactedCall } from "~/lib/redaction/context"
 import { readJsonBody } from "~/lib/request-body"
 import { recordTraceError } from "~/lib/request-log"
 import { recordUsage } from "~/lib/usage"
-import {
-  createEmbeddings,
-  type EmbeddingRequest,
-} from "~/services/copilot/create-embeddings"
+import { dispatchEmbeddings } from "~/services/dispatch/embeddings"
+import type { EmbeddingRequest } from "~/services/protocols/chat/types"
 
 export const embeddingRoutes = new Hono()
 
@@ -21,18 +18,8 @@ embeddingRoutes.post("/", async (c) => {
       model: payload.model,
       endpoint: "embeddings",
     })
-    if (!isAccountManagedConnection(admission.connection)) {
-      throw new HTTPError(
-        "Embeddings API requires an account-managed connection",
-        new Response("Not Implemented", { status: 501 }),
-      )
-    }
     const result = await runRedactedCall(payload, c, (prepared) =>
-      createEmbeddings(prepared, {
-        connection: admission.connection,
-        credential: admission.credential,
-        signal: c.req.raw.signal,
-      }),
+      dispatchEmbeddings(prepared, admission, c.req.raw.signal, c),
     )
 
     // Set accountId for logging
