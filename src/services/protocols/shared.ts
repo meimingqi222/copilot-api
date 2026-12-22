@@ -312,9 +312,11 @@ export function resolveSseFirstByteTimeoutMs(): number {
   return parsed
 }
 
-interface SafeSseStreamOptions {
+interface SafeSseStreamOptions<T> {
   /** 覆盖首包超时（毫秒），测试用；不传则走环境变量/默认值。 */
   firstByteTimeoutMs?: number
+  /** Keep dispatch in charge until the stream can be safely handed off. */
+  ready?: (event: T) => boolean
 }
 
 /**
@@ -328,7 +330,7 @@ interface SafeSseStreamOptions {
 export async function safeSseStream<T>(
   response: Response,
   isError: (event: T) => HTTPError | null,
-  opts?: SafeSseStreamOptions,
+  opts?: SafeSseStreamOptions<T>,
 ): Promise<AsyncIterable<T>> {
   const cancelController = new AbortController()
   const raw = events(
@@ -336,13 +338,33 @@ export async function safeSseStream<T>(
     cancelController.signal,
   ) as unknown as AsyncIterable<T>
   const iterator = raw[Symbol.asyncIterator]()
+  const prefix: Array<IteratorYieldResult<T>> = []
+  const ready = opts?.ready
   const first = await nextWithFirstByteTimeout(
     iterator,
     opts?.firstByteTimeoutMs,
     cancelController,
+    ready
+      && (async () => {
+        // Bound the buffered control frames as well as the wait. A provider
+        // can keep sending metadata forever without producing an answer.
+        while (prefix.length < 32) {
+          const next = await iterator.next()
+          if (next.done) break
+          observeDiagnosticWire(next.value)
+          const error = isError(next.value)
+          if (error) throw error
+          if (ready(next.value)) return next
+          prefix.push(next)
+        }
+        throw new HTTPError(
+          "Upstream stream returned no usable output",
+          new Response(null, { status: 502 }),
+        )
+      }),
   )
   if (first.done) return raw
-  observeDiagnosticWire(first.value)
+  if (!ready) observeDiagnosticWire(first.value)
   observeUpstreamResponse(response)
 
   let closed = false
@@ -368,7 +390,7 @@ export async function safeSseStream<T>(
     }
   }
 
-  const error = isError(first.value)
+  const error = ready ? null : isError(first.value)
   if (error) {
     await closeUpstream()
     throw error
@@ -376,9 +398,11 @@ export async function safeSseStream<T>(
 
   return {
     [Symbol.asyncIterator](): AsyncIterator<T> {
+      let prefixIndex = 0
       let yieldedFirst = false
       return {
         async next(): Promise<IteratorResult<T>> {
+          if (prefixIndex < prefix.length) return prefix[prefixIndex++]
           if (!yieldedFirst) {
             yieldedFirst = true
             return first
@@ -414,11 +438,15 @@ async function nextWithFirstByteTimeout<T>(
   iterator: AsyncIterator<T>,
   overrideMs?: number,
   cancelController?: AbortController,
+  read?: () => Promise<IteratorResult<T>>,
 ): Promise<IteratorResult<T>> {
   const timeoutMs = overrideMs ?? resolveSseFirstByteTimeoutMs()
-  if (!(timeoutMs > 0)) return iterator.next()
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
+    if (!(timeoutMs > 0)) {
+      if (read) return await read()
+      return iterator.next()
+    }
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         reject(
@@ -429,7 +457,7 @@ async function nextWithFirstByteTimeout<T>(
         )
       }, timeoutMs)
     })
-    return await Promise.race([iterator.next(), timeout])
+    return await Promise.race([read ? read() : iterator.next(), timeout])
   } catch (error) {
     cancelController?.abort()
     // Release the body without blocking failover on it: `return()` on a
@@ -438,6 +466,9 @@ async function nextWithFirstByteTimeout<T>(
     // when the upstream closes it or the response is GC'd.
     void (async () => {
       try {
+        // A probe can reject while the parser is suspended at a frame.
+        // Resume it once so it sees the abort and cancels its reader.
+        if (read) await iterator.next()
         await iterator.return?.()
       } catch {
         // Preserve the timeout error while still releasing the response body.

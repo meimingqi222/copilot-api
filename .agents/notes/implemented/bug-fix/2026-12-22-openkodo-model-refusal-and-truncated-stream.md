@@ -38,6 +38,14 @@ client knows the answer is incomplete. A stream that ends after a finish
 reason is complete even without the terminator — some upstreams close the
 connection instead of sending it.
 
+For OpenKodo Chat streams, the adapter waits for meaningful output before
+handing the stream to the caller. Role-only and usage frames cannot commit an
+attempt. An empty end or an upstream error after those frames can still rotate
+to an eligible fallback, under the same startup deadline as a silent stream.
+Once output arrives, preserve the existing no-replay behavior. After a
+truncated OpenKodo stream, briefly cool that credential and model pair so a
+client retry can start on another provider. A disconnect does not cool it.
+
 ## Alternatives considered
 
 **Treat every 404 as a model refusal.** A 404 that is not about the model is
@@ -61,6 +69,11 @@ error rather than a short answer.
 - `tests/chat-stream-truncation.test.ts` — a cut stream ends with an error
   frame and no `[DONE]`, a finished stream ends with `[DONE]`, and a stream
   that ends after a finish reason is complete without the terminator.
+- `tests/chat-stream-truncation.test.ts::OpenKodo chat stream` — exercises the
+  public Chat route with two upstreams. Before the startup check, role-only
+  streams and a late startup error all stayed on OpenKodo. A partial answer
+  stays on its original upstream even with a healthy fallback, and a new
+  request uses the fallback rather than hitting the truncated model again.
 
 Proved: the live request log for 2026-12-22 shows 90 openkodo requests
 failed with `model_not_found` and 3 ended with `outcome: incomplete` and

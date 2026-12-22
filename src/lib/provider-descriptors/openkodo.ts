@@ -16,7 +16,7 @@ export const providerMetadata = defineProviderMetadata({
     name: "OpenKodo",
     icon: "key",
     authMode: "direct",
-    features: ["quota", "cooldown", "model_discovery"],
+    features: ["quota", "cooldown", "model_discovery", "model_scoped_quota"],
     presentation: {
       category: "popular",
       badgeKey: "accounts.badge.token",

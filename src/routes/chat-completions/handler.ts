@@ -42,7 +42,7 @@ import {
 import { applyMaxTokens, calculateTokens } from "./usage"
 
 // 重新导出以保持公共 API 不变（测试从 handler 导入 hasChatChunkOutput）
-export { hasChatChunkOutput } from "./streaming"
+export { hasChatChunkOutput } from "~/services/protocols/chat/output"
 
 export async function handleCompletion(c: Context) {
   const memoryTraceId = randomUUID()

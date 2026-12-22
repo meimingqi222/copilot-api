@@ -36,6 +36,7 @@ export async function createOpenAICompatibleChatCompletion(
   options: {
     providerLabel: string
     parseNonStream: (raw: Record<string, unknown>) => ChatCompletionResponse
+    streamReady?: (event: { data?: string }) => boolean
     /**
      * 替换默认的「POST /chat/completions」出站实现（代理、重发与排队由
      * 调用方的 send 自己负责，如 StepCode 的 /stepcode/v1/queue 准入）。
@@ -71,7 +72,9 @@ export async function createOpenAICompatibleChatCompletion(
   }
 
   if (payload.stream) {
-    const stream = await safeSseStream(response, detectOpenAIStreamError)
+    const stream = await safeSseStream(response, detectOpenAIStreamError, {
+      ready: options.streamReady,
+    })
     return {
       credentialId: credential.id,
       response: stream as unknown as AsyncIterable<CopilotStreamEvent>,

@@ -13,6 +13,15 @@ import {
 } from "~/lib/provider-connections"
 import { HTTPError, UpstreamModelUnavailableError } from "~/lib/error"
 import { recordModelCooldown } from "~/lib/model-cooldown"
+import { hasChatChunkOutput } from "~/services/protocols/chat/output"
+import type {
+  ChatCompletionChunk,
+  ChatCompletionResponse,
+  ChatCompletionsPayload,
+  CopilotStreamEvent,
+} from "~/services/protocols/chat/types"
+import type { AdapterParams } from "~/services/protocols/types"
+import { createOpenAICompatibleChatCompletion } from "~/services/protocols/openai-compatible-chat"
 import {
   discoverOpenKodoModels,
   OPENKODO_BASE,
@@ -107,6 +116,39 @@ function openKodoConcurrencyLimit(error: unknown): unknown {
   )
 }
 
+async function* restAfterTruncatedChat(
+  stream: AsyncIterable<CopilotStreamEvent>,
+  {
+    connection,
+    credential,
+    target,
+    signal,
+  }: AdapterParams<ChatCompletionsPayload>,
+): AsyncGenerator<CopilotStreamEvent> {
+  let terminal = false
+  for await (const event of stream) {
+    if (!terminal && event.data) {
+      terminal =
+        event.data === "[DONE]"
+        || (JSON.parse(event.data) as ChatCompletionChunk).choices?.some(
+          (choice) => Boolean(choice.finish_reason),
+        ) === true
+    }
+    yield event
+  }
+  // The client may already have a partial answer. Move its next retry away
+  // from this model instead of replaying the in-flight turn.
+  if (!terminal && !signal?.aborted) {
+    recordModelCooldown({
+      connectionId: connection.id,
+      credentialId: credential.id,
+      model: target.upstreamModelId,
+      untilMs: Date.now() + 60_000,
+      reason: "openkodo stream ended without a terminal frame",
+    })
+  }
+}
+
 export const openkodoNativeAdapter = createRewrittenAdapter({
   protocol: "openkodo-native",
 
@@ -115,7 +157,38 @@ export const openkodoNativeAdapter = createRewrittenAdapter({
 
   wires: ["chat", "responses", "messages"],
   adapters: () => ({
-    chat: openAICompatibleAdapter,
+    chat: {
+      protocol: "openai-compatible",
+      async createChatCompletions(params) {
+        if (!params.payload.stream)
+          return openAICompatibleAdapter.createChatCompletions!(params)
+        const result = await createOpenAICompatibleChatCompletion(params, {
+          providerLabel: "openkodo-native",
+          parseNonStream: (raw) => raw as unknown as ChatCompletionResponse,
+          streamReady({ data }) {
+            if (data === "[DONE]")
+              throw new HTTPError(
+                "OpenKodo stream returned no usable output",
+                new Response(null, { status: 502 }),
+              )
+            if (!data) return false
+            const chunk = JSON.parse(data) as ChatCompletionChunk
+            // Do not route around an explicit safety termination.
+            return (
+              chunk.choices?.some(
+                (choice) => choice.finish_reason === "content_filter",
+              ) || hasChatChunkOutput(chunk)
+            )
+          },
+        })
+        return Symbol.asyncIterator in result.response ?
+            {
+              ...result,
+              response: restAfterTruncatedChat(result.response, params),
+            }
+          : result
+      },
+    },
     responses: openAIResponsesCompatibleAdapter,
     messages: anthropicCompatibleAdapter,
   }),

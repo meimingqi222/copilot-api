@@ -67,6 +67,28 @@ describe("safeSseStream first-byte timeout", () => {
     expect((error as HTTPError).response.status).toBe(500)
   })
 
+  test("the startup deadline still applies after a control frame", async () => {
+    let close: (() => void) | undefined
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode('data: {"role":"assistant"}\n\n'),
+        )
+        close = () => controller.close()
+      },
+    })
+    try {
+      await expect(
+        safeSseStream(sseResponse(body), detectOpenAIStreamError, {
+          firstByteTimeoutMs: 30,
+          ready: () => false,
+        }),
+      ).rejects.toMatchObject({ response: { status: 504 } })
+    } finally {
+      close?.()
+    }
+  })
+
   test("forwards iterator return() to cancel the underlying upstream body on early break", async () => {
     let cancelled = false
     const encoder = new TextEncoder()
