@@ -124,8 +124,11 @@ the connectors and upstream capabilities may change independently.
 Optional content redaction replaces recognized credentials, home-directory prefixes
 and configured literal words before provider execution. Client responses and tool
 arguments are restored, including placeholders split across streaming chunks.
-For example, `/home/alice/project/src` becomes `{{HOME_…}}/project/src`: the
+For example, `/home/alice/project/src` becomes `/home/user0_…/project/src`: the
 project-relative path is preserved, and `alice` in ordinary prose is unchanged.
+When a username contains spaces, quote the path itself or list its exact home
+prefix in `homePrefixes`. In bare text without a path boundary, words after the
+first segment may be prose, so they are left unchanged.
 
 ```bash
 UPSTREAM_REDACTION='{"enabled":true,"words":["internal.example"],"homePrefixes":["/srv/private-user"]}' bun run start

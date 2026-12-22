@@ -19,7 +19,6 @@ import type { ProviderId } from "~/lib/provider-config"
 import { PROVIDER_METADATA } from "~/lib/provider-metadata"
 
 import {
-  buildConnectionModelAliases,
   connectionMatchesAliasRestriction,
   getExposedAliasEntries,
   type ModelAliasRestriction,
@@ -47,7 +46,11 @@ import {
   hasEnabledCredential,
 } from "~/lib/provider-connections/anonymous-credential"
 
-import { connectionModelEndpoints } from "./model-support"
+import {
+  connectionModelEndpoints,
+  matchesConnectionModel,
+  resolveEndpoints,
+} from "./model-support"
 import { type ResolvedModelRouting } from "./model-reference"
 import { isResting } from "./resting"
 
@@ -239,13 +242,8 @@ export function buildRouteTargets(
         continue
       }
       if (options.publicModelId) {
-        // 对 account-managed connection,使用 prefix 别名匹配;
-        // 对普通 connection,使用 publicId/aliases 匹配
-        const matched =
-          accountManaged ?
-            matchesConnectionModel(connection, model, options.publicModelId)
-          : matchesPublicModelId(model, options.publicModelId)
-        if (!matched) continue
+        if (!matchesConnectionModel(connection, model, options.publicModelId))
+          continue
       }
 
       for (const credential of credentials) {
@@ -385,77 +383,6 @@ function pushResolvedTargets(
       ...(isTranslated && { isTranslated: true }),
     })
   }
-}
-
-function matchesPublicModelId(model: ModelMapping, requested: string): boolean {
-  const normalized = requested.toLowerCase()
-  if (model.publicId.toLowerCase() === normalized) return true
-  if (model.aliases?.some((alias) => alias.toLowerCase() === normalized)) {
-    return true
-  }
-  if (
-    model.hiddenAliases?.some((alias) => alias.toLowerCase() === normalized)
-  ) {
-    return true
-  }
-  return false
-}
-
-/**
- * account-managed connection 的模型匹配(镜像原 matchesAccountModel):
- * 用 prefix 别名集合(nativeId / prefix/nativeId / provider-nativeId)匹配,
- * 外加模型自身的 aliases(与普通 connection 的 matchesPublicModelId 对齐,
- * 否则账号抽屉里配的别名会出现在 /v1/models 却路由不到)。
- */
-function matchesConnectionModel(
-  connection: ProviderConnection,
-  model: ModelMapping,
-  requestedId: string,
-): boolean {
-  const normalized = requestedId.toLowerCase()
-  const aliases = buildConnectionModelAliases(connection, model.publicId)
-  if (aliases.some((alias) => alias.toLowerCase() === normalized)) return true
-  return (
-    (model.aliases?.some((alias) => alias.toLowerCase() === normalized)
-      ?? false)
-    || (model.hiddenAliases?.some((alias) => alias.toLowerCase() === normalized)
-      ?? false)
-  )
-}
-
-/**
- * 根据请求的 endpoint 从模型支持的 endpoint 列表中解析出实际执行的 endpoint 列表。
- * 不支持时可 fallback 到语义等价的 endpoint；embeddings 不做 fallback。
- * 返回空数组表示该模型不支持此 endpoint，应跳过。
- * `translated` 表示候选走的是 fallback 分支（dispatch 层需做协议翻译），
- * 供 `selectRouteTarget` 在同级候选中优先选原生 endpoint。
- *
- * fallback 映射（ordered candidates，所有命中的端点均作为候选）：
- * - 每个客户端端点都能回退到其余三个端点：同名 wire 的 codec 已具备
- *   双向 decode/encode，`wire-pairs.ts` 的表驱动路径负责组装。
- * - chat ↔ messages ↔ responses 之间与某条路径有专属行为的组合（缓存断点、
- *   结构化流 twin、memory trace、SSE 帧形状）仍走原手写 wrapper；
- *   Gemini 方向统一走表驱动路径。
- * - embeddings/images/videos 不参与协议翻译。
- */
-function resolveEndpoints(
-  supported: Array<ModelEndpoint>,
-  requested: ModelEndpoint | undefined,
-): Array<{ endpoint: ModelEndpoint; translated: boolean }> {
-  if (!requested) {
-    return supported.map((endpoint) => ({ endpoint, translated: false }))
-  }
-  const fallbackCandidates: Partial<
-    Record<ModelEndpoint, Array<ModelEndpoint>>
-  > = {
-    responses: ["chat", "messages", "gemini"],
-    messages: ["chat", "responses", "gemini"],
-    chat: ["responses", "messages", "gemini"],
-    gemini: ["chat", "messages", "responses"],
-  }
-  return [requested, ...(fallbackCandidates[requested] ?? [])]
-    .filter((endpoint) => supported.includes(endpoint))
-    .map((endpoint) => ({ endpoint, translated: endpoint !== requested }))
 }
 
 /**

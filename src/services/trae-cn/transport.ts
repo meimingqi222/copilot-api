@@ -39,6 +39,8 @@ export function traeAskTries(): number {
 }
 
 export function traeAskWait(attempt: number): number {
+  if (process.env.TRAE_ASK_WAIT_MS?.trim())
+    return envInteger("TRAE_ASK_WAIT_MS", 0)
   const base = ASK_WAITS[Math.min(attempt - 1, ASK_WAITS.length - 1)] ?? 0
   return base + Math.floor(Math.random() * 200)
 }

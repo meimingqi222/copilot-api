@@ -21,7 +21,7 @@ import {
   summarizeCodexQuota,
   summarizeXaiQuota,
 } from "~/lib/quota/parsers"
-import { connectionModelSupportsEndpoint } from "~/lib/route-target/model-support"
+import { connectionModelEndpoints } from "~/lib/route-target/model-support"
 import {
   buildCodexAuthUrl,
   exchangeCodexCodeForTokens,
@@ -633,7 +633,7 @@ describe("Codex and xAI quota parsers", () => {
   })
 })
 
-describe("connectionModelSupportsEndpoint", () => {
+describe("connectionModelEndpoints", () => {
   test("advertises responses for OAuth Codex and xAI connections", () => {
     const makeConnection = (
       protocol: ProviderConnection["protocol"],
@@ -649,28 +649,16 @@ describe("connectionModelSupportsEndpoint", () => {
     })
 
     expect(
-      connectionModelSupportsEndpoint(
-        "gpt-5",
-        makeConnection("codex-native"),
-        "responses",
-      ),
-    ).toBe(true)
+      connectionModelEndpoints("gpt-5", makeConnection("codex-native")),
+    ).toContain("responses")
     expect(
-      connectionModelSupportsEndpoint(
-        "grok-3",
-        makeConnection("xai-native"),
-        "responses",
-      ),
-    ).toBe(true)
+      connectionModelEndpoints("grok-3", makeConnection("xai-native")),
+    ).toContain("responses")
     // Copilot's responses support comes from its model catalog, not a
     // provider-wide feature, so an unloaded catalog advertises nothing.
     expect(
-      connectionModelSupportsEndpoint(
-        "gpt-4o",
-        makeConnection("copilot-native"),
-        "responses",
-      ),
-    ).toBe(false)
+      connectionModelEndpoints("gpt-4o", makeConnection("copilot-native")),
+    ).not.toContain("responses")
   })
 })
 

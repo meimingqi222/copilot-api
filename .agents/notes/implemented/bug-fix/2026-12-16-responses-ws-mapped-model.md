@@ -17,12 +17,14 @@ while HTTP dispatch honored it.
 
 ## Decision
 
-`nativeModelIdFor` prefers the route target's `upstreamModelId` for every
-connection and keeps prefix parsing only as a fallback when no target id is
-passed. `createPreparedResponses` also passes the adapter/translation payload
-with that resolved upstream model, matching HTTP dispatch's `modelPayload`, so
-adapters reading either `target.upstreamModelId` or `payload.model` send the
-mapped id.
+`createPreparedResponses` hands the admission's `RouteTarget` to the shared
+`executeRouteTargetCall` (the same entry HTTP dispatch uses), which stamps
+`payload.model` with `resolveDispatchModel(target, adapter)` — the route
+target's `upstreamModelId`, or the adapter's own SKU resolution — matching
+HTTP dispatch's `modelPayload`. Adapters reading either
+`target.upstreamModelId` or `payload.model` therefore send the mapped id on
+WS turns too, and wire selection (native vs translated, fallback wire,
+compact guard) is identical on both transports.
 
 ## Alternatives considered
 
@@ -30,8 +32,8 @@ mapped id.
 served a different snapshot because the request named the public model; hiding
 it would leave the wrong model in use.
 
-**Fix only `nativeModelIdFor`.** Rejected: adapters that read `payload.model`
-still sent the public model on WS turns.
+**Fix only `target.upstreamModelId`.** Rejected: adapters that read
+`payload.model` still sent the public model on WS turns.
 
 ## Consequences
 

@@ -6,6 +6,7 @@ import type {
 } from "~/services/protocols/anthropic/types"
 import {
   collectClaudeCliMessages,
+  sessionOwner,
   streamClaudeCliMessages,
   type ClaudeCliRunContext,
 } from "~/services/claude/cli/bridge"
@@ -92,6 +93,65 @@ function detail(reply: AnthropicResponse): {
   const block = reply.content.find((item) => item.type === "text")
   if (!block || block.type !== "text") throw new Error("no text")
   return JSON.parse(block.text)
+}
+
+const RESTART_DIMENSIONS = [
+  "model",
+  "system",
+  "tools",
+  "history",
+  "credential",
+  "token",
+  "proxy",
+  "image",
+] as const
+type RestartDimension = (typeof RESTART_DIMENSIONS)[number]
+
+function applyRestartChange(
+  changed: RestartDimension,
+  nextContext: ClaudeCliRunContext,
+  next: AnthropicMessagesPayload,
+): void {
+  switch (changed) {
+    case "model":
+      nextContext.model = next.model = "claude-opus-4-6"
+      break
+    case "system":
+      next.system = "changed system"
+      break
+    case "tools":
+      next.tools = [{ name: "new_tool", input_schema: { type: "object" } }]
+      break
+    case "history":
+      next.messages[0] = { role: "user", content: "edited question" }
+      break
+    case "credential":
+      nextContext.credential = testCredential({ id: "other-credential" })
+      break
+    case "token":
+      nextContext.accessToken = "refreshed-token"
+      break
+    case "proxy":
+      nextContext.connection = testConnection({
+        proxyUrl: "http://127.0.0.1:9999",
+      })
+      break
+    case "image":
+      next.messages[0] = {
+        role: "user",
+        content: [
+          {
+            type: "image",
+            source: {
+              type: "base64",
+              media_type: "image/png",
+              data: "changed",
+            },
+          },
+        ],
+      }
+      break
+  }
 }
 
 test("a complete Claude Code prompt replaces rather than appends, and that mode scopes reuse", async () => {
@@ -330,68 +390,38 @@ describe("Claude CLI persistent sessions", () => {
     )
     expect(detail(third).turn).toBe(3)
   }, 20_000)
-  test.each([
-    "model",
-    "system",
-    "tools",
-    "history",
-    "credential",
-    "token",
-    "proxy",
-    "image",
-  ])(
+  // Two dimensions stay as real-process integration checks; the rest are
+  // covered at session-key level below, which is what decides process reuse.
+  test.each(["model", "proxy"] as const)(
     "starts a fresh process when %s changes",
     async (changed) => {
       const request = payload()
       const first = await collectClaudeCliMessages(context, request)
       const next = nextPayload(request, first)
       const nextContext = { ...context }
-      switch (changed) {
-        case "model":
-          nextContext.model = next.model = "claude-opus-4-6"
-          break
-        case "system":
-          next.system = "changed system"
-          break
-        case "tools":
-          next.tools = [{ name: "new_tool", input_schema: { type: "object" } }]
-          break
-        case "history":
-          next.messages[0] = { role: "user", content: "edited question" }
-          break
-        case "credential":
-          nextContext.credential = testCredential({ id: "other-credential" })
-          break
-        case "token":
-          nextContext.accessToken = "refreshed-token"
-          break
-        case "proxy":
-          nextContext.connection = testConnection({
-            proxyUrl: "http://127.0.0.1:9999",
-          })
-          break
-        case "image":
-          next.messages[0] = {
-            role: "user",
-            content: [
-              {
-                type: "image",
-                source: {
-                  type: "base64",
-                  media_type: "image/png",
-                  data: "changed",
-                },
-              },
-            ],
-          }
-          break
-      }
+      applyRestartChange(changed, nextContext, next)
       const second = await collectClaudeCliMessages(nextContext, next)
       expect(detail(second).pid).not.toBe(detail(first).pid)
       expect(detail(second).turn).toBe(1)
     },
     20_000,
   )
+  test("every restart dimension produces a distinct session key", () => {
+    const base = payload()
+    const baseKey = sessionKey(sessionOwner(context, base), base)
+    for (const changed of RESTART_DIMENSIONS) {
+      const nextContext = { ...context }
+      const next: AnthropicMessagesPayload = {
+        ...base,
+        messages: base.messages.map((message) => ({ ...message })),
+      }
+      applyRestartChange(changed, nextContext, next)
+      expect(
+        sessionKey(sessionOwner(nextContext, next), next),
+        changed,
+      ).not.toBe(baseKey)
+    }
+  })
   test("checks out an idle process only once for concurrent continuations", async () => {
     const request = payload()
     const first = await collectClaudeCliMessages(context, request)

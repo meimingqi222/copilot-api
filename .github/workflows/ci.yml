@@ -46,7 +46,7 @@ jobs:
         run: bun run knip
 
       - name: Run tests
-        run: bun test
+        run: bun test --parallel=4 --no-isolate
 
       - name: Build
         run: bun run build

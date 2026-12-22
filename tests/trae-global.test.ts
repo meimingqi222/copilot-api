@@ -1310,7 +1310,7 @@ describe("Trae CN request retries and stream silence deadlines", () => {
     })
 
   test("retries a gateway 502 and succeeds", async () => {
-    await withEnv({ TRAE_ASK_TRIES: "2" }, async () => {
+    await withEnv({ TRAE_ASK_TRIES: "2", TRAE_ASK_WAIT_MS: "0" }, async () => {
       const conn = connection("trae-cn")
       let calls = 0
       globalThis.fetch = (async () => {
@@ -1330,7 +1330,7 @@ describe("Trae CN request retries and stream silence deadlines", () => {
 
   test("retries a silent first event and succeeds", async () => {
     await withEnv(
-      { TRAE_ASK_TRIES: "2", TRAE_STREAM_HEAD_MS: "30" },
+      { TRAE_ASK_TRIES: "2", TRAE_STREAM_HEAD_MS: "30", TRAE_ASK_WAIT_MS: "0" },
       async () => {
         const conn = connection("trae-cn")
         let calls = 0

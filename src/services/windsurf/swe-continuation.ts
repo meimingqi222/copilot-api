@@ -7,12 +7,22 @@ type Usage = NonNullable<ChatStreamFrame["usage"]>
 // STOP_PATTERN also ends ordinary answers. Require an active tool loop and
 // an explicit, unfinished action announcement, not just trailing punctuation.
 const action =
-  /^(?:(?:收尾前|接下来|现在|最后|然后|再|我|先|快速|继续|转向|顺便|让我)*(?:扫一遍|看看|看一下|看\s|查一下|检查一下|验证一下|实测|运行一下|搜索一下|读取|执行一下|对比一下|排查一下)|(?:let me|i['’]ll|i will|now i['’]ll) (?:check|inspect|run|read|search|verify|test|scan)\b)/i
+  /^(?:(?:收尾前|接下来|现在|最后|然后|再|我|先|快速|继续|转向|顺便|让我)*(?:扫一遍|看看|看一下|看下|看\s|查一下|查下|检查一下|验证一下|实测|运行一下|跑一下|搜索一下|搜一下|找一下|定位一下|读取|读一下|执行一下|试一下|改一下|打开|对比一下|排查一下)|(?:let me|let['’]s|i['’]ll|i['’]m going to|i will|now i['’]ll|first,?\s+let me|next,?\s+i['’]ll) (?:check|inspect|run|read|search|verify|test|scan|open|grep|view|list|find|edit|update|fix|trace)\b)/i
+
+const approvalRequest =
+  /(?:需要你|请|待你|等待).{0,6}(?:确认|授权|批准|同意|指示|告知)|是否(?:继续|同意|允许|执行|删除|修改)|(?:please|need your|awaiting|waiting for)\s+(?:confirm|confirmation|approval|permission)|would you like me to|before i proceed/i
+
+const structuredList = /^\s*(?:[-*•]|\d+\.)\s/m
+
+export function isSweContinuationEnabled(): boolean {
+  const raw = process.env.WINDSURF_SWE_CONTINUATION?.trim().toLowerCase()
+  return raw !== "0" && raw !== "false" && raw !== "off"
+}
 
 export interface SweTurn {
   payload: ChatCompletionsPayload
   messagesPayload?: AnthropicMessagesPayload
-  previous?: { requestId: string; created: number; usage: Usage }
+  previous?: { requestId: string; created: number; usage?: Usage }
   next?: SweTurn
 }
 
@@ -22,42 +32,86 @@ export function planSweContinuation(
     requestId: string
     created: number
     text: string
+    reasoningText?: string
+    reasoningSignature?: string
     usage?: Usage
     finishReason: string
     stopPatternOnly: boolean
     sawEndStream: boolean
+    onSkip?: (reason: string) => void
   },
 ) {
   const { payload, messagesPayload } = turn
-  const { text, usage } = reply
+  const { text, usage, onSkip } = reply
+  const skip = (reason: string) => {
+    onSkip?.(reason)
+  }
+  if (!reply.sawEndStream) return skip("no_eos")
+  if (!reply.stopPatternOnly) return skip("not_stop_pattern")
+  if (reply.finishReason !== "stop") return skip("not_stop_finish")
+  if (payload.messages.at(-1)?.role !== "tool") return skip("not_tool_turn")
+  if (!payload.tools?.length) return skip("no_tools")
   if (
-    !reply.sawEndStream
-    || !reply.stopPatternOnly
-    || reply.finishReason !== "stop"
-    || payload.messages.at(-1)?.role !== "tool"
-    || !payload.tools?.length
-    || payload.tools.some((tool) =>
+    payload.tools.some((tool) =>
       tool.function.name.startsWith("__structured_output"),
     )
-    || (payload.tool_choice ?? "auto") !== "auto"
-    || (messagesPayload?.tool_choice?.type ?? "auto") !== "auto"
-    || payload.stop?.length
-    || messagesPayload?.stop_sequences?.length
-    || text.length > 300
-    || /[\r\n]/.test(text.trim())
-    || /确认|授权|批准|同意|permission|approval|confirm/i.test(text)
   )
-    return
-  const last = text
-    .trim()
+    return skip("structured_output")
+  if (
+    (payload.tool_choice ?? "auto") !== "auto"
+    || (messagesPayload?.tool_choice?.type ?? "auto") !== "auto"
+  )
+    return skip("tool_choice")
+  if (payload.stop?.length || messagesPayload?.stop_sequences?.length)
+    return skip("stop_sequence")
+  const trimmed = text.trim()
+  if (trimmed.length > 500) return skip("too_long")
+  const nonEmptyLines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (nonEmptyLines.length === 0) return skip("no_action_match")
+  if (nonEmptyLines.length > 4) return skip("too_many_lines")
+  if (trimmed.includes("```") || structuredList.test(trimmed))
+    return skip("structured_text")
+  if (approvalRequest.test(trimmed)) return skip("approval_guard")
+  const lastLine = nonEmptyLines.at(-1)!
+  const last = lastLine
     .split(/[。！？!?]/)
     .at(-1)!
     .trim()
-  if (!/[:：]$/.test(last) || !action.test(last)) return
+  if (!/[:：]$/.test(last)) return skip("no_colon")
+  if (!action.test(last)) return skip("no_action_match")
   const limit = payload.max_tokens ?? payload.max_completion_tokens ?? 64000
-  if (!usage?.completion_tokens || usage.completion_tokens >= limit) return
+  if (!usage?.completion_tokens || usage.completion_tokens >= limit)
+    return skip("budget_exhausted")
   const remaining = limit - usage.completion_tokens
-  const assistant = { role: "assistant", content: text } as const
+  const assistant = {
+    role: "assistant" as const,
+    content: text,
+    ...(reply.reasoningText && {
+      reasoning_text: reply.reasoningText,
+      ...(reply.reasoningSignature && {
+        reasoning_opaque: reply.reasoningSignature,
+      }),
+    }),
+  }
+  const messagesAssistant =
+    reply.reasoningText ?
+      {
+        role: "assistant" as const,
+        content: [
+          {
+            type: "thinking" as const,
+            thinking: reply.reasoningText,
+            ...(reply.reasoningSignature && {
+              signature: reply.reasoningSignature,
+            }),
+          },
+          { type: "text" as const, text },
+        ],
+      }
+    : { role: "assistant" as const, content: text }
   const resume = {
     role: "user",
     content:
@@ -68,17 +122,22 @@ export function planSweContinuation(
       ...payload,
       messages: [...payload.messages, assistant, resume],
       max_tokens: remaining,
+      max_completion_tokens: undefined,
     },
     messagesPayload: messagesPayload && {
       ...messagesPayload,
-      messages: [...messagesPayload.messages, assistant, resume],
+      messages: [...messagesPayload.messages, messagesAssistant, resume],
       max_tokens: remaining,
     },
     previous: { requestId: reply.requestId, created: reply.created, usage },
   }
 }
 
-export function sumSweUsage(first: Usage, second?: Usage): Usage {
+export function sumSweUsage(
+  first: Usage | undefined,
+  second?: Usage,
+): Usage | undefined {
+  if (!first) return second
   if (!second) return first
   return {
     prompt_tokens: first.prompt_tokens + second.prompt_tokens,

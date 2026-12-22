@@ -28,7 +28,7 @@ import {
   safeSseStream,
 } from "~/services/protocols/shared"
 
-export function hasVisionInput(payload: ResponsesPayload): boolean {
+function hasVisionInput(payload: ResponsesPayload): boolean {
   if (typeof payload.input === "string") {
     return false
   }

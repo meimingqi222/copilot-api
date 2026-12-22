@@ -60,7 +60,7 @@ roles against a loopback mock in both modes after clearing the active runs.
 
 - `tests/claude-cli-session.test.ts::a cold restart sends only the next turn, forks repeat requests and never crosses caller identity`
 - `tests/claude-cli-tui.test.ts::the interactive cold resume tails only new rows and sends only the new turn`
-- `tests/claude-cli-tui.test.ts::an interactive tool answer branches from its saved call after a restart`
+- `tests/claude-cli-tui-lifecycle.test.ts::an interactive tool answer branches from its saved call after a restart`
 
 The follow-up is exercised by `tests/claude-cli-session.test.ts::a complete Claude Code prompt replaces rather than appends, and that mode scopes reuse`,
 `tests/claude-cli-bridge.test.ts::Print acknowledges oversized JSON schema and safeguards before sending the user turn`

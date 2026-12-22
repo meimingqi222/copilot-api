@@ -15,7 +15,7 @@ const tap = (value: unknown) =>
   fs.appendFileSync(tapFile, JSON.stringify(value) + "\n")
 let toolsListed = false
 const listTools = async () => {
-  if (process.env.FAKE_TUI_SCENARIO === "slow-mcp") await Bun.sleep(250)
+  if (process.env.FAKE_TUI_SCENARIO === "slow-mcp") await Bun.sleep(100)
   const config = JSON.parse(fs.readFileSync(mcp, "utf8")) as {
     mcpServers: Record<string, { command: string; args: Array<string> }>
   }
@@ -86,7 +86,7 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
   process.stdin.setRawMode(true)
   let trusted = process.env.FAKE_TUI_SCENARIO !== "trust"
   let chrome = process.env.FAKE_TUI_SCENARIO === "chrome"
-  const chromeReady = Date.now() + 700
+  const chromeReady = Date.now() + 60
   let selected = false
   process.stdout.write(
     chrome ?
@@ -338,7 +338,7 @@ if (process.env.FAKE_TUI_SCENARIO === "undrawn") {
             } else process.stdout.write(`[Image #${image}]`)
           }
           if (process.env.FAKE_TUI_SCENARIO?.startsWith("images"))
-            setTimeout(acceptImage, 25)
+            setTimeout(acceptImage, 5)
           else acceptImage()
         } else {
           pasted += part

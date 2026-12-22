@@ -30,12 +30,18 @@ interface ClaudeTuiConfig {
 }
 
 const TUI_FAST = process.env.COPILOT_API_CLAUDE_TUI_FAST_POLL === "1"
-const TUI_READY_SETTLE_MS = TUI_FAST ? 30 : 300
-const TUI_READY_POLL_MS = TUI_FAST ? 20 : 100
-const TUI_SUBMIT_SETTLE_MS = TUI_FAST ? 25 : 150
-const TUI_ECHO_POLL_MS = TUI_FAST ? 15 : 50
+const TUI_READY_SETTLE_MS = TUI_FAST ? 15 : 300
+const TUI_READY_POLL_MS = TUI_FAST ? 10 : 100
+const TUI_SUBMIT_SETTLE_MS = TUI_FAST ? 15 : 150
+const TUI_ECHO_POLL_MS = TUI_FAST ? 5 : 50
 const TUI_STOP_WAIT_MS = TUI_FAST ? 300 : 3000
 const TUI_SCREEN_THROTTLE_MS = TUI_FAST ? 0 : 500
+const TUI_DIALOG_SETTLE_MS = TUI_FAST ? 30 : 300
+const TUI_DIALOG_KEY_RETRY_MS = TUI_FAST ? 80 : 1000
+const TUI_DIALOG_REPRESS_MS = TUI_FAST ? 60 : 700
+const TUI_EXIT_DRAIN_DEADLINE_MS = TUI_FAST ? 250 : 2000
+const TUI_EXIT_DRAIN_QUIET_MS = TUI_FAST ? 40 : 250
+const TUI_EXIT_DRAIN_POLL_MS = TUI_FAST ? 10 : 25
 
 const emit = (value: unknown): void => {
   process.stdout.write(JSON.stringify(value) + "\n")
@@ -303,14 +309,15 @@ class ClaudeTuiHelper {
   private async terminalEnded(close?: () => void): Promise<void> {
     // Process exit can precede the last PTY data and xterm's queued parsing.
     const exitedAt = Date.now()
-    const deadline = exitedAt + 2000
+    const deadline = exitedAt + TUI_EXIT_DRAIN_DEADLINE_MS
     while (!this.cancelled && Date.now() < deadline) {
       if (
         this.bytesRead
-        && Date.now() - Math.max(this.lastPaint, exitedAt) >= 250
+        && Date.now() - Math.max(this.lastPaint, exitedAt)
+          >= TUI_EXIT_DRAIN_QUIET_MS
       )
         break
-      await Bun.sleep(25)
+      await Bun.sleep(TUI_EXIT_DRAIN_POLL_MS)
     }
     await new Promise<void>((resolve) => this.screen.write("", resolve))
     close?.()
@@ -397,11 +404,11 @@ class ClaudeTuiHelper {
         const yes = matches.at(-1)?.index ?? -1
         if (yes > no) {
           yesSince ||= Date.now()
-          if (Date.now() - yesSince >= 300) {
+          if (Date.now() - yesSince >= TUI_DIALOG_SETTLE_MS) {
             this.terminal?.write("\r")
             yesSince = 0
           }
-        } else if (Date.now() - lastKey > 1000) {
+        } else if (Date.now() - lastKey > TUI_DIALOG_KEY_RETRY_MS) {
           this.terminal?.write("\x1b[B")
           lastKey = Date.now()
           yesSince = 0
@@ -420,14 +427,14 @@ class ClaudeTuiHelper {
           dialogSince = Date.now()
           presses = 0
         }
-        if (Date.now() - dialogSince >= 300) {
+        if (Date.now() - dialogSince >= TUI_DIALOG_SETTLE_MS) {
           if (presses++ >= 3)
             throw new Error(
               `Claude Code ${kind} dialog takes no answer; run Claude Code once in a terminal`,
             )
           this.terminal?.write(kind === "onboarding" ? "\r" : "\x1b")
           // Keep the grid: a rejected key may cause no redraw at all.
-          dialogSince = Date.now() + 700
+          dialogSince = Date.now() + TUI_DIALOG_REPRESS_MS
         }
       } else if (
         /❯[\s\u00a0]/.test(screen)

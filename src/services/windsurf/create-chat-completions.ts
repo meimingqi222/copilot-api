@@ -67,6 +67,7 @@ import {
 import { resolveWindsurfRuntimeSettings } from "./settings"
 import { createWindsurfStructuredOutput } from "~/services/windsurf/structured-output"
 import {
+  isSweContinuationEnabled,
   planSweContinuation,
   sumSweUsage,
   type SweTurn,
@@ -420,7 +421,8 @@ async function* streamToOpenAI(
     toolCallsDone: boolean
   } = { toolCallsDone: false }
   let sawStopReason = false
-  let stopPatternOnly = true
+  let sawStopPattern = false
+  let sawOtherStopReason = false
   let currentToolCallIndex = -1
   const toolIdToIndex = new Map<string, number>()
   const toolArguments = new Map<number, string>()
@@ -430,8 +432,10 @@ async function* streamToOpenAI(
   let decodedDeltaCount = 0
   let nextCheckpointBytes = 1024 * 1024
   const thinkingSignatures = new WindsurfThinkingSignatures()
-  let replyText = ""
-  let replyTextOverflow = false
+  const replyBuf = new BoundedText()
+  const reasoningBuf = new BoundedText()
+  const signatureBuf = new BoundedText()
+  const captureFirstSweReasoning = Boolean(sweTurn && !previous)
 
   // Hoisted: this is checked once per stream, not once per frame.
   const debugLogging = isDebugLoggingEnabled()
@@ -456,7 +460,8 @@ async function* streamToOpenAI(
 
     const parsed = parseChatStreamFrame(frame)
     if (parsed.stopReason !== undefined) {
-      stopPatternOnly &&= parsed.stopReason === 2
+      if (parsed.stopReason === 2) sawStopPattern = true
+      else sawOtherStopReason = true
       streamOpts?.diagnostics?.stop(parsed.stopReason)
     }
     decodedDeltaCount += parsed.deltas.length
@@ -490,9 +495,7 @@ async function* streamToOpenAI(
       thinkingSignatures.accept(delta.kind, "text" in delta ? delta.text : "")
       switch (delta.kind) {
         case "content": {
-          if (replyText.length + delta.text.length <= 1024 * 1024)
-            replyText += delta.text
-          else replyTextOverflow = true
+          replyBuf.append(delta.text)
           yield emitEvent(
             chunkFromText({
               requestId,
@@ -506,6 +509,7 @@ async function* streamToOpenAI(
           break
         }
         case "reasoning_text": {
+          if (captureFirstSweReasoning) reasoningBuf.append(delta.text)
           yield emitEvent(
             chunkFromText({
               requestId,
@@ -519,6 +523,7 @@ async function* streamToOpenAI(
           break
         }
         case "reasoning_signature": {
+          if (captureFirstSweReasoning) signatureBuf.append(delta.text)
           yield emitEvent(
             chunkFromText({
               requestId,
@@ -631,13 +636,6 @@ async function* streamToOpenAI(
   })
 
   thinkingSignatures.accept("end")
-  if (cacheDebug && sawEndStream)
-    thinkingSignatures.rememberReply(
-      cacheDebug.cascadeId,
-      cacheDebug.requestModel ?? model,
-      [...toolIdToIndex.keys()],
-      replyTextOverflow ? "" : replyText,
-    )
   updateMemoryTrace(memoryTraceId, "windsurf_stream_decoded", {
     upstreamFrameCount,
     upstreamFrameBytes,
@@ -662,20 +660,111 @@ async function* streamToOpenAI(
     planSweContinuation(sweTurn, {
       requestId,
       created,
-      text: replyText,
+      text: replyBuf.value(),
+      reasoningText: reasoningBuf.valueOrUndefined(),
+      reasoningSignature: signatureBuf.valueOrUndefined(),
       usage,
       finishReason,
-      stopPatternOnly,
+      stopPatternOnly: sawStopPattern && !sawOtherStopReason,
       sawEndStream,
+      onSkip:
+        debugLogging ?
+          (reason) =>
+            logger.debug("[windsurf] swe continuation skipped", {
+              req: requestId,
+              model,
+              reason,
+            })
+        : undefined,
     })
     if (sweTurn.next) return
   }
+  if (cacheDebug && sawEndStream)
+    thinkingSignatures.rememberReply(
+      cacheDebug.cascadeId,
+      cacheDebug.requestModel ?? model,
+      [...toolIdToIndex.keys()],
+      replyBuf.value(),
+    )
   const doneData = doneChunk({ requestId, model, finishReason, usage, created })
   yield emitEvent(doneData, {
     finishReason,
     ...(usage && { usage: toOpenAIChunkUsage(usage) }),
   })
   yield { data: "[DONE]" }
+}
+
+class BoundedText {
+  private text = ""
+  private overflow = false
+
+  append(chunk: string): void {
+    if (this.overflow) return
+    if (this.text.length + chunk.length <= 1024 * 1024) this.text += chunk
+    else this.overflow = true
+  }
+
+  value(): string {
+    return this.overflow ? "" : this.text
+  }
+
+  valueOrUndefined(): string | undefined {
+    return this.overflow || !this.text ? undefined : this.text
+  }
+}
+
+function maybeRewriteWindsurfContextError(opts: {
+  error: WindsurfUpstreamError
+  connection: ProviderConnection
+  publicModel: string
+  requestModel: string
+  estimatedTokens: number
+}): WindsurfUpstreamError {
+  const { error, connection, publicModel, requestModel, estimatedTokens } = opts
+  const mapping = connection.models?.find(
+    (entry) =>
+      entry.publicId === publicModel || entry.upstreamId === requestModel,
+  )
+  const window = Number(
+    mapping?.metadata?.contextWindow
+      ?? state.models?.data.find((entry) => entry.id === publicModel)
+        ?.capabilities.limits?.max_context_window_tokens
+      ?? 0,
+  )
+  if (window > 0 && estimatedTokens >= window / 2) {
+    return new WindsurfUpstreamError(
+      {
+        kind: "invalid_request",
+        code: "invalid_argument",
+        message: `input is too long for the model's context: about ${estimatedTokens} tokens or more, for ${requestModel}'s window of ${window}; compact the conversation. ${error.message}`,
+      },
+      error.rawFrame,
+    )
+  }
+  return error
+}
+
+function sweFallbackDoneEvent(
+  previous: NonNullable<SweTurn["previous"]>,
+  model: string,
+  collect: boolean,
+): WindsurfStreamEvent {
+  const usage = previous.usage
+  const data = doneChunk({
+    requestId: previous.requestId,
+    model,
+    finishReason: "stop",
+    usage,
+    created: previous.created,
+  })
+  if (!collect) return { data }
+  return {
+    data,
+    collected: {
+      finishReason: "stop",
+      ...(usage && { usage: toOpenAIChunkUsage(usage) }),
+    },
+  }
 }
 
 type WindsurfUsage = NonNullable<ChatStreamFrame["usage"]>
@@ -756,21 +845,7 @@ export function mergeWindsurfUsageFrames(
 
 // ── Entry point ────────────────────────────────────────────────────────────────
 
-export async function createWindsurfChatCompletionsOnce(
-  {
-    connection,
-    credential,
-    messagesPayload,
-  }: {
-    connection: ProviderConnection
-    credential: ApiCredential
-    messagesPayload?: AnthropicMessagesPayload
-  },
-  payload: ChatCompletionsPayload,
-  signal?: AbortSignal,
-  ctx?: RequestExecutionContext,
-): Promise<AsyncIterable<CopilotStreamEvent> | ChatCompletionResponse> {
-  // Messages may fall back to this Chat endpoint after native preflight fails.
+function assertNoRemoteImageUrls(payload: ChatCompletionsPayload): void {
   if (
     payload.messages.some(
       (message) =>
@@ -786,6 +861,24 @@ export async function createWindsurfChatCompletionsOnce(
       "Devin does not support URL images; send base64 image blocks instead.",
     )
   }
+}
+
+export async function createWindsurfChatCompletionsOnce(
+  {
+    connection,
+    credential,
+    messagesPayload,
+  }: {
+    connection: ProviderConnection
+    credential: ApiCredential
+    messagesPayload?: AnthropicMessagesPayload
+  },
+  payload: ChatCompletionsPayload,
+  signal?: AbortSignal,
+  ctx?: RequestExecutionContext,
+): Promise<AsyncIterable<CopilotStreamEvent> | ChatCompletionResponse> {
+  // Messages may fall back to this Chat endpoint after native preflight fails.
+  assertNoRemoteImageUrls(payload)
   if (
     payload.response_format?.type === "json_object"
     || payload.response_format?.type === "json_schema"
@@ -909,43 +1002,79 @@ export async function createWindsurfChatCompletionsOnce(
             let outcome = "cancelled"
             try {
               let sweTurn: SweTurn | undefined =
-                /^swe-\d/i.test(requestModel) ?
+                isSweContinuationEnabled() && /^swe-\d/i.test(requestModel) ?
                   { payload, messagesPayload }
                 : undefined
               for (;;) {
-                attempt = await createWindsurfAttempt({
-                  connection,
-                  payload: sweTurn?.payload ?? payload,
-                  messagesPayload: sweTurn?.messagesPayload ?? messagesPayload,
-                  sweTurn,
-                  unsigned,
-                  onEncoded: (metrics) => {
-                    encoded = metrics
-                    attemptTurnIndex ??= metrics.turnIndex
-                  },
-                  signal: attemptSignal,
-                  ctx,
-                  settings: { apiKey, baseUrl: settings.baseUrl },
-                  model,
-                  requestModel,
-                  diagnostics,
-                  turnIndex: sweTurn?.previous ? undefined : attemptTurnIndex,
-                  fetcher: fetchWithRetry,
-                  streamFactory: streamToOpenAI,
-                })
-                attemptTurnIndex ??= attempt.turnIndex
-                for await (const event of attempt.stream) {
-                  // SSE consumers may close the iterator as soon as DONE arrives.
-                  if (event.data === "[DONE]") outcome = "completed"
-                  yield event
+                let emittedContinuationEvent = false
+                try {
+                  attempt = await createWindsurfAttempt({
+                    connection,
+                    payload: sweTurn?.payload ?? payload,
+                    messagesPayload:
+                      sweTurn?.messagesPayload ?? messagesPayload,
+                    sweTurn,
+                    unsigned,
+                    onEncoded: (metrics) => {
+                      encoded = metrics
+                      attemptTurnIndex ??= metrics.turnIndex
+                    },
+                    signal: attemptSignal,
+                    ctx,
+                    settings: { apiKey, baseUrl: settings.baseUrl },
+                    model,
+                    requestModel,
+                    diagnostics,
+                    turnIndex: sweTurn?.previous ? undefined : attemptTurnIndex,
+                    fetcher: fetchWithRetry,
+                    streamFactory: streamToOpenAI,
+                  })
+                  attemptTurnIndex ??= attempt.turnIndex
+                  for await (const event of attempt.stream) {
+                    if (sweTurn?.previous) emittedContinuationEvent = true
+                    // SSE consumers may close the iterator as soon as DONE arrives.
+                    if (event.data === "[DONE]") outcome = "completed"
+                    yield event
+                  }
+                } catch (error) {
+                  if (
+                    sweTurn?.previous
+                    && !emittedContinuationEvent
+                    && !signal?.aborted
+                  ) {
+                    attempt?.dispose()
+                    diagnostics.log(
+                      "warn",
+                      "SWE continuation failed before output; finishing first turn",
+                      {
+                        error:
+                          error instanceof Error ?
+                            error.message
+                          : String(error),
+                      },
+                    )
+                    yield sweFallbackDoneEvent(
+                      sweTurn.previous,
+                      model,
+                      !payload.stream || ctx?.collectChatStreamTwin === true,
+                    )
+                    yield { data: "[DONE]" }
+                    outcome = "completed"
+                    break
+                  }
+                  throw error
                 }
                 if (!sweTurn?.next) break
                 attempt.dispose()
                 attemptSignal.throwIfAborted()
                 diagnostics.log("info", "resuming unfinished SWE tool turn")
+                diagnostics.log("info", "request finished", {
+                  outcome: "continued",
+                })
                 diagnostics = new WindsurfAttemptDiagnostics({
                   ...diagnosticContext,
-                  attempt: attemptNumber + 1,
+                  attempt: attemptNumber,
+                  continuation: 1,
                 })
                 sweTurn = sweTurn.next
               }
@@ -1018,27 +1147,13 @@ export async function createWindsurfChatCompletionsOnce(
             )
             continue
           }
-          const mapping = connection.models?.find(
-            (entry) =>
-              entry.publicId === payload.model
-              || entry.upstreamId === requestModel,
-          )
-          const window = Number(
-            mapping?.metadata?.contextWindow
-              ?? state.models?.data.find((entry) => entry.id === payload.model)
-                ?.capabilities.limits?.max_context_window_tokens
-              ?? 0,
-          )
-          if (window > 0 && encoded.estimatedTokens >= window / 2) {
-            throw new WindsurfUpstreamError(
-              {
-                kind: "invalid_request",
-                code: "invalid_argument",
-                message: `input is too long for the model's context: about ${encoded.estimatedTokens} tokens or more, for ${requestModel}'s window of ${window}; compact the conversation. ${error.message}`,
-              },
-              error.rawFrame,
-            )
-          }
+          throw maybeRewriteWindsurfContextError({
+            error,
+            connection,
+            publicModel: payload.model,
+            requestModel,
+            estimatedTokens: encoded.estimatedTokens,
+          })
         }
         if (
           error instanceof WindsurfFirstFrameTimeoutError

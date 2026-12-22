@@ -49,13 +49,15 @@ describe("stream incident persistence", () => {
         bytes: Buffer.byteLength(JSON.stringify(record)),
       },
     ])
-    expect((await fs.stat(directory)).mode & 0o777).toBe(0o700)
-    expect((await fs.stat(file)).mode & 0o777).toBe(0o600)
-    await fs.chmod(directory, 0o755)
-    await fs.chmod(file, 0o644)
-    await listStreamIncidents()
-    expect((await fs.stat(directory)).mode & 0o777).toBe(0o700)
-    expect((await fs.stat(file)).mode & 0o777).toBe(0o600)
+    if (process.platform !== "win32") {
+      expect((await fs.stat(directory)).mode & 0o777).toBe(0o700)
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o600)
+      await fs.chmod(directory, 0o755)
+      await fs.chmod(file, 0o644)
+      await listStreamIncidents()
+      expect((await fs.stat(directory)).mode & 0o777).toBe(0o700)
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o600)
+    }
     expect(await readStreamIncident("absent")).toBeUndefined()
   })
 
@@ -212,21 +214,37 @@ describe("stream incident persistence", () => {
     await fs.writeFile(join(directory, "invalid.name.json"), "keep")
     await fs.mkdir(join(directory, "nested.json"))
     await fs.writeFile(join(directory, "nested.json", "child"), "keep")
-    await fs.symlink(outside, join(directory, "link.json"))
+    let hasSymlink = true
+    try {
+      await fs.symlink(outside, join(directory, "link.json"))
+    } catch (error) {
+      if (
+        process.platform === "win32"
+        && (error as NodeJS.ErrnoException).code === "EPERM"
+      ) {
+        hasSymlink = false
+      } else {
+        throw error
+      }
+    }
     await fs.link(outside, join(directory, "hardlink.json"))
     expect(await listStreamIncidents()).toEqual([])
-    expect(await readStreamIncident("link")).toBeUndefined()
-    await expect(
-      saveStreamIncident({ requestId: "link", createdAt: Date.now() }),
-    ).rejects.toThrow()
+    if (hasSymlink) {
+      expect(await readStreamIncident("link")).toBeUndefined()
+      await expect(
+        saveStreamIncident({ requestId: "link", createdAt: Date.now() }),
+      ).rejects.toThrow()
+    }
     expect(await fs.readFile(outside, "utf8")).toBe("keep")
-    expect((await fs.readdir(directory)).sort()).toEqual([
-      "foreign.txt",
-      "hardlink.json",
-      "invalid.name.json",
-      "link.json",
-      "nested.json",
-    ])
+    expect((await fs.readdir(directory)).sort()).toEqual(
+      [
+        "foreign.txt",
+        "hardlink.json",
+        "invalid.name.json",
+        ...(hasSymlink ? ["link.json"] : []),
+        "nested.json",
+      ].sort(),
+    )
     await saveStreamIncident({
       requestId: "valid-after-failure",
       createdAt: Date.now(),
@@ -237,7 +255,11 @@ describe("stream incident persistence", () => {
     await fs.mkdir(PATHS.LOG_DIR, { recursive: true })
     const outside = join(root, "outside")
     await fs.mkdir(outside)
-    await fs.symlink(outside, directory)
+    await fs.symlink(
+      outside,
+      directory,
+      process.platform === "win32" ? "junction" : undefined,
+    )
     await expect(
       saveStreamIncident({ requestId: "safe", createdAt: Date.now() }),
     ).rejects.toThrow("symlink")

@@ -194,7 +194,7 @@ GET correct but prevent the disk assertion from exercising persistence.
 
 Verification:
 
-- `tests/claude-cli-tui.test.ts::transcript fallback preserves separate signed thinking rows and suppresses late tapped duplicates`
+- `tests/claude-cli-tui-controls.test.ts::transcript fallback preserves separate signed thinking rows and suppresses late tapped duplicates`
   also delivers an old tap after the first result has settled, then completes a
   second turn through the production stream translator and collector. Only the
   second answer may appear in that result.
@@ -206,17 +206,17 @@ without PTY timing or sleeps. Natural-red output is retained in
 its malformed response, so this proves the implementation defect and matching
 failure mechanism, not that this was the only possible cause of that CI run.
 
-- `tests/claude-cli-tui.test.ts::interactive %s are pasted as files in order and removed after acceptance`
+- `tests/claude-cli-tui-controls.test.ts::interactive %s are pasted as files in order and removed after acceptance`
   covers partial-number redraws, 19 interleaved images over two turns, exact
   byte/order delivery, file cleanup and same-process reuse.
 - `tests/claude-cli-tui.test.ts::the first interactive prompt waits for the MCP tool list`
   runs the production MCP helper with a delayed list request.
-- `tests/claude-cli-tui.test.ts::interactive effort changes with %s from %s keep the selected mode`
+- `tests/claude-cli-tui-controls.test.ts::interactive effort changes with %s from %s keep the selected mode`
   covers same-process updates, restoring the default and no-tap restarts.
-- `tests/claude-cli-tui.test.ts::tap tees only main SSE and leaves the actual request and response bytes intact`
+- `tests/claude-cli-tui-controls.test.ts::tap tees only main SSE and leaves the actual request and response bytes intact`
   checks actual outgoing effort for JSON-string and Request bodies, preserves
   safeguards/format, and controls background requests and removed overrides.
-- `tests/claude-cli-tui.test.ts::a silent interactive turn fails with 502`
+- `tests/claude-cli-tui-controls.test.ts::a silent interactive turn fails with 502`
   checks both streaming and non-streaming admission and run cleanup.
 
 Proved: Before the fixes, the real PTY fixture's partial image-number redraw
@@ -229,13 +229,13 @@ real PTYs and the production bridge with a fake Claude executable, not paid
 Claude inference; they reproduce the terminal mechanism, not a live account's
 version-specific rendering.
 
-- `tests/claude-cli-tui.test.ts::interactive reply limits keep the newest observation when old streams end %s`
+- `tests/claude-cli-tui-controls.test.ts::interactive reply limits keep the newest observation when old streams end %s`
   checks both stream completion orders and newer synthetic errors.
-- `tests/claude-cli-tui.test.ts::transcript replies defer tapped limits until the complete message ends`
+- `tests/claude-cli-tui-controls.test.ts::transcript replies defer tapped limits until the complete message ends`
   protects transcript fallback from mid-message allowance delivery.
-- `tests/claude-cli-tui.test.ts::a successful interactive response updates the credential allowance (stream=%s)`
+- `tests/claude-cli-tui-controls.test.ts::a successful interactive response updates the credential allowance (stream=%s)`
   exercises the PTY, event translation and typed credential quota together.
-- `tests/claude-cli-tui.test.ts::interactive startup diagnostics explain %s without exposing process arguments`
+- `tests/claude-cli-tui-lifecycle.test.ts::interactive startup diagnostics explain %s without exposing process arguments`
   checks refusal of unsafe consent, final output and a simulated waiting
   Keychain subprocess. It never invokes the real Keychain or reads credentials.
   macOS must identify the Keychain read; Linux must report waiting program names
