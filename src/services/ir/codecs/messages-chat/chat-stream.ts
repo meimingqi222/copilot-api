@@ -10,7 +10,15 @@ import {
   imageFromChat,
   imageToChat,
 } from "~/services/ir/codecs/messages-chat/request"
-import type { IRStop, IRUsage, StreamEvent } from "~/services/ir/types"
+import { chatReasoningBlocksFromDetails } from "~/services/ir/codecs/messages-chat/chat-reasoning"
+import { rememberSignatureOrigin } from "~/services/ir/opaque-provenance"
+import type {
+  IRSealedReasoning,
+  IRStop,
+  IRThinkingPart,
+  IRUsage,
+  StreamEvent,
+} from "~/services/ir/types"
 import {
   mergeUsage,
   decodeUsageMetadata,
@@ -18,10 +26,41 @@ import {
 } from "~/services/ir/usage"
 import type {
   ChatCompletionChunk,
+  ChatCompletionReasoningDetail,
+  ContentPart,
   CopilotStreamEvent,
 } from "~/services/protocols/chat/types"
 
 type ChatDelta = ChatCompletionChunk["choices"][number]["delta"]
+type ChatImagePart = Extract<ContentPart, { type: "image_url" }>
+type ChatReasoningPart = Extract<
+  ContentPart,
+  { type: "reasoning" | "thinking" }
+>
+
+function isReasoningContentPart(part: ContentPart): part is ChatReasoningPart {
+  return part.type === "reasoning" || part.type === "thinking"
+}
+
+function chatThinkingStartDelta(part: IRThinkingPart): ChatDelta | undefined {
+  const sealed =
+    part.sealed?.by === "chat" && part.source.wire === "chat" ?
+      (part.sealed.payload as ChatCompletionReasoningDetail)
+    : undefined
+  const signed =
+    (
+      part.signature
+      && (part.signedText === undefined || part.signedText === part.text)
+    ) ?
+      part.signature
+    : undefined
+  if (!part.text && !sealed && !signed) return undefined
+  return {
+    ...(part.text && { reasoning_content: part.text }),
+    ...(sealed && { reasoning_details: [sealed] }),
+    ...(signed && { signature: signed }),
+  }
+}
 
 interface CollectedChatDelta {
   content?: string
@@ -107,10 +146,18 @@ function toChatStop(
 /** Converts OpenAI SSE chunks to incremental semantic events. */
 export async function* decodeChatStream(
   stream: AsyncIterable<CopilotStreamEvent>,
+  options: { issuer?: string } = {},
 ): AsyncIterable<StreamEvent> {
   let started = false
   let index = 0
-  let open: { id: string; index: number; type: "text" | "thinking" } | undefined
+  let open:
+    | {
+        id: string
+        index: number
+        type: "text" | "thinking"
+        signed?: boolean
+      }
+    | undefined
   let stop: IRStop | undefined
   let streamId: string | undefined
   let streamModel: string | undefined
@@ -124,6 +171,176 @@ export async function* decodeChatStream(
     }
     open = undefined
     return event
+  }
+  function* openPart(type: "text" | "thinking"): Generator<StreamEvent> {
+    if (open?.type === type) return
+    const previous = close()
+    if (previous) yield previous
+    open = { id: `${type}_${index}`, index: index++, type }
+    yield {
+      type: "part_start",
+      partId: open.id,
+      index: open.index,
+      part:
+        type === "thinking" ?
+          { type: "thinking", text: "", source: { wire: "chat" } }
+        : { type: "text", text: "" },
+    }
+  }
+  function* thinkingDelta(
+    text?: string,
+    signature?: string,
+  ): Generator<StreamEvent> {
+    if (text) {
+      // A signature closes the block it signs; the next text starts a new
+      // block so its own signature cannot be paired with the earlier text.
+      if (open?.type === "thinking" && open.signed) {
+        const previous = close()
+        if (previous) yield previous
+      }
+      yield* openPart("thinking")
+      yield {
+        type: "part_delta",
+        partId: open!.id,
+        index: open!.index,
+        delta: { type: "thinking", text },
+      }
+    }
+    if (signature) {
+      // A late signature after visible text cannot reopen a closed block.
+      if (open?.type === "text") return
+      yield* openPart("thinking")
+      // Signature fields are stream deltas (Windsurf sends fragments such as
+      // "sig-a" then "-end"), so keep appending to the open signed block.
+      yield {
+        type: "part_delta",
+        partId: open!.id,
+        index: open!.index,
+        delta: { type: "signature", text: signature },
+      }
+      open!.signed = true
+    }
+  }
+  function* sealedThinking(sealed: IRSealedReasoning): Generator<StreamEvent> {
+    const previous = close()
+    if (previous) yield previous
+    const sealedIndex = index++
+    const partId = `thinking_${sealedIndex}`
+    yield {
+      type: "part_start",
+      partId,
+      index: sealedIndex,
+      part: {
+        type: "thinking",
+        text: "",
+        sealed,
+        source: {
+          wire: "chat",
+          ...(sealed.issuer && { issuer: sealed.issuer }),
+        },
+      },
+    }
+    yield { type: "part_end", partId, index: sealedIndex }
+  }
+  function* textDelta(text: string): Generator<StreamEvent> {
+    if (!text) return
+    yield* openPart("text")
+    yield {
+      type: "part_delta",
+      partId: open!.id,
+      index: open!.index,
+      delta: { type: "text", text },
+    }
+  }
+  function* imagePart(image: ChatImagePart): Generator<StreamEvent> {
+    const previous = close()
+    if (previous) yield previous
+    const imageIndex = index++
+    const partId = `image_${imageIndex}`
+    yield {
+      type: "part_start",
+      index: imageIndex,
+      partId,
+      part: imageFromChat(image.image_url.url, image.image_url.detail),
+    }
+    yield { type: "part_end", index: imageIndex, partId }
+  }
+  function* choiceEvents(
+    choice: ChatCompletionChunk["choices"][number],
+  ): Generator<StreamEvent> {
+    const delta = choice.delta
+    for (const image of delta.images ?? []) yield* imagePart(image)
+    const blocks = chatReasoningBlocksFromDetails(
+      delta.reasoning_details,
+      extractReasoningTextAlias(delta),
+      extractSignatureAlias(delta),
+      { ...options, signatureOnly: true },
+    )
+    const contentParts =
+      Array.isArray(delta.content) ? delta.content : undefined
+    if (contentParts?.some(isReasoningContentPart) && blocks.length === 0) {
+      // Mistral streams typed content chunks in order, including a chunk
+      // that closes a ThinkChunk and opens the first TextChunk together.
+      for (const part of contentParts) {
+        if (isReasoningContentPart(part)) {
+          if (part.signature)
+            rememberSignatureOrigin(part.signature, "chat", options.issuer)
+          yield* thinkingDelta(extractReasoningBlockText(part), part.signature)
+        } else if (part.type === "text" || part.type === "output_text") {
+          yield* textDelta(part.text)
+        } else if (part.type === "image_url") {
+          yield* imagePart(part)
+        }
+      }
+    } else {
+      for (const block of blocks) {
+        if (block.sealed) {
+          yield* sealedThinking(block.sealed)
+          continue
+        }
+        if (block.signature)
+          rememberSignatureOrigin(block.signature, "chat", options.issuer)
+        yield* thinkingDelta(block.text, block.signature)
+      }
+      if (typeof delta.content === "string") {
+        yield* textDelta(delta.content)
+      } else if (contentParts) {
+        for (const part of contentParts) {
+          if (part.type === "text" || part.type === "output_text")
+            yield* textDelta(part.text)
+          else if (part.type === "image_url") yield* imagePart(part)
+        }
+      }
+    }
+    for (const call of delta.tool_calls ?? []) {
+      if (!tools.has(call.index) && (call.id || call.function?.name)) {
+        const previous = close()
+        if (previous) yield previous
+        const id = `tool_${index}`
+        const toolIndex = index++
+        tools.set(call.index, { id, index: toolIndex })
+        yield {
+          type: "part_start",
+          partId: id,
+          index: toolIndex,
+          part: {
+            type: "tool_call",
+            id: sanitizeId(call.id ?? `call_${call.index}`),
+            name: call.function?.name ?? "unknown_function",
+            arguments: "",
+          },
+        }
+      }
+      const tool = tools.get(call.index)
+      if (tool && call.function?.arguments)
+        yield {
+          type: "part_delta",
+          partId: tool.id,
+          index: tool.index,
+          delta: { type: "tool_arguments", text: call.function.arguments },
+        }
+    }
+    stop = chatStop(choice.finish_reason) ?? stop
   }
   for await (const raw of stream) {
     if (raw.data === "[DONE]") break
@@ -154,7 +371,10 @@ export async function* decodeChatStream(
         id: chunk.id,
         model: chunk.model,
         createdAt: chunk.created,
-        source: { wire: "chat" },
+        source: {
+          wire: "chat",
+          ...(options.issuer && { issuer: options.issuer }),
+        },
       }
     }
     if (raw.event === "ping") {
@@ -180,119 +400,7 @@ export async function* decodeChatStream(
             chunk.usage.completion_tokens_details?.reasoning_tokens,
         },
       }
-    for (const choice of chunk.choices) {
-      const delta = choice.delta
-      const images = [
-        ...(delta.images ?? []),
-        ...(Array.isArray(delta.content) ?
-          delta.content.filter((part) => part.type === "image_url")
-        : []),
-      ]
-      for (const image of images) {
-        const previous = close()
-        if (previous) yield previous
-        const imageIndex = index++
-        const partId = `image_${imageIndex}`
-        yield {
-          type: "part_start",
-          index: imageIndex,
-          partId,
-          part: imageFromChat(image.image_url.url, image.image_url.detail),
-        }
-        yield { type: "part_end", index: imageIndex, partId }
-      }
-      const reasoning =
-        extractReasoningTextAlias(delta)
-        || delta.reasoning_details?.map(extractReasoningBlockText).find(Boolean)
-      if (reasoning) {
-        if (open?.type !== "thinking") {
-          const previous = close()
-          if (previous) yield previous
-          open = { id: `thinking_${index}`, index: index++, type: "thinking" }
-          yield {
-            type: "part_start",
-            partId: open.id,
-            index: open.index,
-            part: { type: "thinking", text: "", source: { wire: "chat" } },
-          }
-        }
-        yield {
-          type: "part_delta",
-          partId: open.id,
-          index: open.index,
-          delta: { type: "thinking", text: reasoning },
-        }
-      }
-      const signature =
-        extractSignatureAlias(delta)
-        || delta.reasoning_details
-          ?.map((detail) => detail.signature)
-          .find(Boolean)
-      if (signature && open?.type === "thinking")
-        yield {
-          type: "part_delta",
-          partId: open.id,
-          index: open.index,
-          delta: { type: "signature", text: signature },
-        }
-      const content =
-        typeof delta.content === "string" ?
-          delta.content
-        : delta.content
-            ?.filter(
-              (part) => part.type === "text" || part.type === "output_text",
-            )
-            .map((part) => part.text)
-            .join("")
-      if (content) {
-        if (open?.type !== "text") {
-          const previous = close()
-          if (previous) yield previous
-          open = { id: `text_${index}`, index: index++, type: "text" }
-          yield {
-            type: "part_start",
-            partId: open.id,
-            index: open.index,
-            part: { type: "text", text: "" },
-          }
-        }
-        yield {
-          type: "part_delta",
-          partId: open.id,
-          index: open.index,
-          delta: { type: "text", text: content },
-        }
-      }
-      for (const call of delta.tool_calls ?? []) {
-        if (!tools.has(call.index) && (call.id || call.function?.name)) {
-          const previous = close()
-          if (previous) yield previous
-          const id = `tool_${index}`
-          const toolIndex = index++
-          tools.set(call.index, { id, index: toolIndex })
-          yield {
-            type: "part_start",
-            partId: id,
-            index: toolIndex,
-            part: {
-              type: "tool_call",
-              id: sanitizeId(call.id ?? `call_${call.index}`),
-              name: call.function?.name ?? "unknown_function",
-              arguments: "",
-            },
-          }
-        }
-        const tool = tools.get(call.index)
-        if (tool && call.function?.arguments)
-          yield {
-            type: "part_delta",
-            partId: tool.id,
-            index: tool.index,
-            delta: { type: "tool_arguments", text: call.function.arguments },
-          }
-      }
-      stop = chatStop(choice.finish_reason) ?? stop
-    }
+    for (const choice of chunk.choices) yield* choiceEvents(choice)
   }
   const previous = close()
   if (previous) yield previous
@@ -315,6 +423,7 @@ export async function* encodeChatStream(
   let usage: IRUsage | undefined
   let ended = false
   const tools = new Map<string, number>()
+  const partTypes = new Map<string, string>()
   let nextTool = 0
   let nextImage = 0
   const chunk = (
@@ -329,6 +438,8 @@ export async function* encodeChatStream(
   })
   try {
     for await (const event of stream) {
+      if (event.type === "part_start")
+        partTypes.set(event.partId, event.part.type)
       if (event.type === "message_start") {
         id = event.id
         model = event.model
@@ -381,11 +492,9 @@ export async function* encodeChatStream(
       } else if (
         event.type === "part_start"
         && event.part.type === "thinking"
-        && event.part.text
       ) {
-        yield {
-          data: JSON.stringify(chunk({ reasoning_content: event.part.text })),
-        }
+        const delta = chatThinkingStartDelta(event.part)
+        if (delta) yield { data: JSON.stringify(chunk(delta)) }
       } else if (event.type === "part_delta") {
         if (event.delta.type === "text")
           yield { data: JSON.stringify(chunk({ content: event.delta.text })) }
@@ -395,9 +504,26 @@ export async function* encodeChatStream(
               chunk({ reasoning_content: event.delta.text }),
             ),
           }
-        else if (event.delta.type === "signature")
-          yield { data: JSON.stringify(chunk({ signature: event.delta.text })) }
-        else {
+        else if (event.delta.type === "signature") {
+          const partType = partTypes.get(event.partId)
+          if (partType === undefined || partType === "thinking")
+            yield {
+              data: JSON.stringify(chunk({ signature: event.delta.text })),
+            }
+        } else if (
+          event.delta.type === "sealed"
+          && event.delta.sealed.by === "chat"
+        )
+          yield {
+            data: JSON.stringify(
+              chunk({
+                reasoning_details: [
+                  event.delta.sealed.payload as ChatCompletionReasoningDetail,
+                ],
+              }),
+            ),
+          }
+        else if (event.delta.type === "tool_arguments") {
           const toolIndex = tools.get(event.partId)
           if (toolIndex !== undefined)
             yield {
@@ -413,6 +539,8 @@ export async function* encodeChatStream(
               ),
             }
         }
+      } else if (event.type === "part_end") {
+        partTypes.delete(event.partId)
       } else if (event.type === "usage") {
         usage = mergeUsage(usage, event.usage)
       } else if (event.type === "message_end") {

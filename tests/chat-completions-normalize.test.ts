@@ -70,6 +70,30 @@ describe("normalizeChunk", () => {
     expect(out.choices[0].delta.reasoning_text).toBeUndefined()
   })
 
+  test("extracts typed content thinking parts in a stream chunk", () => {
+    const out = normalizeChunk(
+      chunk({
+        content: [
+          {
+            type: "thinking",
+            thinking: [
+              { type: "text", text: "deep " },
+              { type: "text", text: "thought" },
+            ],
+            signature: "sig-m",
+          },
+          { type: "text", text: "answer" },
+        ],
+      }),
+    )
+    const delta = out.choices[0].delta
+    expect(delta.reasoning_content).toBe("deep thought")
+    expect(delta.content).toBe("answer")
+    expect(delta.reasoning_details).toEqual([
+      { type: "reasoning.text", text: "deep thought", signature: "sig-m" },
+    ])
+  })
+
   test("adds nothing when no alias carries text", () => {
     const out = normalizeChunk(chunk({ content: "plain" }))
     expect(out.choices[0].delta.reasoning_content).toBeUndefined()
@@ -136,6 +160,30 @@ describe("normalizeResponse", () => {
     ).choices[0].message
     expect(thinkingOnly.content).toBeNull()
     expect(thinkingOnly.reasoning_content).toBe("only thought")
+  })
+
+  test("normalizes Mistral ThinkChunk content parts", () => {
+    const out = normalizeResponse(
+      response({
+        content: [
+          {
+            type: "thinking",
+            thinking: [
+              { type: "text", text: "deep " },
+              { type: "text", text: "thought" },
+            ],
+            signature: "sig-m",
+          },
+          { type: "text", text: "answer" },
+        ],
+      }),
+    )
+    const message = out.choices[0].message
+    expect(message.content).toBe("answer")
+    expect(message.reasoning_content).toBe("deep thought")
+    expect(message.reasoning_details).toEqual([
+      { type: "reasoning.text", text: "deep thought", signature: "sig-m" },
+    ])
   })
 
   test("an empty reasoning_content does not shadow a populated alias", () => {

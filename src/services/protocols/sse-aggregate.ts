@@ -283,8 +283,25 @@ export async function aggregateTranslatedStream(
         || (delta.type === "thinking" && part?.type === "thinking")
       ) {
         part.text += delta.text
-      } else if (delta.type === "signature" && part?.type === "thinking") {
-        part.signature = (part.signature ?? "") + delta.text
+      } else if (delta.type === "signature") {
+        if (part?.type === "thinking") {
+          part.signature = (part.signature ?? "") + delta.text
+          if (delta.issuer && !part.source.issuer)
+            part.source = { ...part.source, issuer: delta.issuer }
+        } else if (
+          (part?.type === "text" || part?.type === "tool_call")
+          && delta.by
+        ) {
+          const previous = part.signature
+          const issuer = delta.issuer ?? previous?.issuer
+          part.signature = {
+            value: (previous?.value ?? "") + delta.text,
+            by: previous?.by ?? delta.by,
+            ...(issuer && { issuer }),
+          }
+        }
+      } else if (delta.type === "sealed" && part?.type === "thinking") {
+        part.sealed = delta.sealed
       } else if (delta.type === "tool_arguments") {
         if (part?.type === "tool_call") part.arguments += delta.text
         else if (part?.type === "server_tool_use") part.input += delta.text

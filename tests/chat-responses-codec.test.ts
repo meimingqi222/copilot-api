@@ -129,11 +129,9 @@ describe("chat → responses streaming reasoning", () => {
   })
 
   test("picks up delta.reasoning_details when no top-level alias is set", async () => {
-    // OpenRouter-style upstreams put the reasoning only here. The IR chat
-    // stream decoder reads this field, so the chain of thought is no longer
-    // dropped for those upstreams. Note: per frame it takes the first
-    // non-empty detail rather than joining them, so this frame yields
-    // "step " alone (the deleted translator concatenated "step " + "one").
+    // OpenRouter-style upstreams put the reasoning only here. Each entry is
+    // an independent block, so every non-empty detail streams its own delta
+    // instead of silently keeping only the first one.
     const chunk: ChatCompletionChunk = {
       id: "cmpl-3",
       object: "chat.completion.chunk",
@@ -165,8 +163,7 @@ describe("chat → responses streaming reasoning", () => {
     const reasoningEvents = events.filter(
       (e) => e.type === "response.reasoning_summary_text.delta",
     )
-    expect(reasoningEvents).toHaveLength(1)
-    expect(reasoningEvents[0]).toMatchObject({ delta: "step " })
+    expect(reasoningEvents.map((e) => e.delta)).toEqual(["step ", "one"])
   })
 
   test("an empty top-level alias does not shadow delta.reasoning_details", async () => {

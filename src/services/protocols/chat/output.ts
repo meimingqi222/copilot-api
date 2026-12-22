@@ -10,6 +10,8 @@ export function hasChatChunkOutput(chunk: ChatCompletionChunk): boolean {
       || hasNonEmptyChatValue(delta["reasoning"])
       || hasNonEmptyChatValue(delta["reasoning_content"])
       || hasNonEmptyChatValue(delta["reasoning_text"])
+      || hasNonEmptyChatValue(delta["reasoning_details"])
+      || hasNonEmptyChatValue(delta["thinking"])
       || hasNonEmptyChatValue(delta["refusal"])
       || hasToolCallOutput(delta["tool_calls"])
       || hasFunctionCallOutput(delta["function_call"])
@@ -22,14 +24,19 @@ export function hasChatChunkOutput(chunk: ChatCompletionChunk): boolean {
 
 function hasNonEmptyChatValue(value: unknown): boolean {
   if (typeof value === "string") return value.length > 0
-  if (!Array.isArray(value)) return false
-  return value.some((part) => {
-    if (!part || typeof part !== "object") return false
-    const record = part as Record<string, unknown>
-    return (
-      hasNonEmptyChatValue(record.text) || hasNonEmptyChatValue(record.content)
-    )
-  })
+  if (Array.isArray(value)) {
+    return value.some((part) => hasNonEmptyChatValue(part))
+  }
+  if (!value || typeof value !== "object") return false
+  const record = value as Record<string, unknown>
+  return (
+    hasNonEmptyChatValue(record.text)
+    || hasNonEmptyChatValue(record.content)
+    || hasNonEmptyChatValue(record.thinking)
+    || hasNonEmptyChatValue(record.reasoning)
+    || hasNonEmptyChatValue(record.summary)
+    || hasNonEmptyChatValue(record.data)
+  )
 }
 
 function hasToolCallOutput(value: unknown): boolean {

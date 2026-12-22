@@ -6,11 +6,13 @@ import type {
 import type {
   IRImagePart,
   IRPart,
+  IRSealedReasoning,
   IRTextPart,
   IRThinkingPart,
   IRTurn,
   RequestIR,
 } from "~/services/ir/types"
+import type { ChatCompletionReasoningDetail } from "~/services/protocols/chat/types"
 
 import { sanitizeId } from "~/lib/id-sanitizer"
 import { readOpenAIServiceTier } from "~/lib/service-tier"
@@ -24,6 +26,60 @@ import {
   decodeChatTextFormat,
   encodeChatTextFormat,
 } from "~/services/ir/codecs/messages-chat/text-format"
+import { chatReasoningBlocksFromDetails } from "~/services/ir/codecs/messages-chat/chat-reasoning"
+import {
+  lookupSignatureOrigin,
+  sealedReplayable,
+} from "~/services/ir/opaque-provenance"
+
+function thinkingSourceFor(
+  signature: string | undefined,
+  fallbackIssuer?: string,
+) {
+  const origin = lookupSignatureOrigin(signature)
+  const issuer = origin?.issuer ?? fallbackIssuer
+  return {
+    wire: origin?.wire ?? ("chat" as const),
+    ...(issuer && { issuer }),
+  }
+}
+
+function validThinkingSignature(part: IRThinkingPart): string | undefined {
+  if (!part.signature) return undefined
+  if (part.signedText !== undefined && part.signedText !== part.text)
+    return undefined
+  return part.signature
+}
+
+function chatReasoningDetailsFor(
+  thinking: Array<IRThinkingPart>,
+  options: { issuer?: string },
+): {
+  details: Array<Record<string, unknown>>
+  sealedDetails: Array<Record<string, unknown>>
+} {
+  const details: Array<Record<string, unknown>> = []
+  const sealedDetails: Array<Record<string, unknown>> = []
+  for (const part of thinking) {
+    const signed = validThinkingSignature(part)
+    if (
+      part.sealed?.by === "chat"
+      && part.source.wire === "chat"
+      && sealedReplayable(part.sealed, "chat", options.issuer)
+    ) {
+      details.push(part.sealed.payload)
+      sealedDetails.push(part.sealed.payload)
+    }
+    if (!part.text && !signed) continue
+    const detail = {
+      type: "reasoning.text",
+      text: part.text,
+      ...(signed && { signature: signed }),
+    }
+    details.push(detail)
+  }
+  return { details, sealedDetails }
+}
 
 export function imageFromChat(
   url: string,
@@ -124,6 +180,7 @@ export function encodeChatRequest(
     preserveHistoricalReasoning?: boolean
     preserveReasoningOrder?: boolean
     stream?: boolean
+    issuer?: string
   } = {},
 ): ChatCompletionsPayload {
   const messages: Array<Message> = []
@@ -223,7 +280,11 @@ export function encodeChatRequest(
       options.preserveHistoricalReasoning ?
         turn.parts.filter(
           (part): part is IRThinkingPart =>
-            part.type === "thinking" && Boolean(part.text),
+            part.type === "thinking"
+            && (Boolean(part.text)
+              || Boolean(part.signature)
+              || (part.sealed?.by === "chat"
+                && sealedReplayable(part.sealed, "chat", options.issuer))),
         )
       : []
     const toolCalls = turn.parts.filter((part) => part.type === "tool_call")
@@ -234,38 +295,54 @@ export function encodeChatRequest(
       options.preserveReasoningOrder && thinking.length > 0 ?
         turn.parts.flatMap((part): Array<ContentPart> => {
           if (part.type === "text") return [{ type: "text", text: part.text }]
-          if (part.type === "thinking")
+          if (part.type === "thinking") {
+            const signed = validThinkingSignature(part)
+            if (!part.text && !signed) return []
             return [
               {
                 type: "reasoning",
                 text: part.text,
-                ...(part.signature && part.signedText === part.text ?
-                  { signature: part.signature }
-                : {}),
+                ...(signed && { signature: signed }),
               },
             ]
+          }
           return []
         })
       : []
+    const { details, sealedDetails } = chatReasoningDetailsFor(
+      thinking,
+      options,
+    )
+    const reasoningContent = thinking
+      .map((part) => part.text)
+      .filter(Boolean)
+      .join("\n\n")
+    const includeDetails = details.length > 1 || sealedDetails.length > 0
+    const signedThinking = thinking.filter((part) =>
+      validThinkingSignature(part),
+    )
+    const topSignature =
+      signedThinking.length === 1 && details.length <= 1 ?
+        signedThinking[0]?.signature
+      : undefined
     messages.push({
       role: "assistant",
       content: ordered.length > 0 ? ordered : text || null,
       ...(images.length > 0 && { images }),
       // Ordered blocks replace aggregate aliases, which could otherwise
       // resurrect an invalid signature after the signed text was changed.
-      ...(thinking.length > 0
-        && ordered.length === 0 && {
-          reasoning_content: thinking.map((part) => part.text).join("\n\n"),
-          ...(thinking.length > 1 && {
-            reasoning_details: thinking.map((part) => ({
-              type: "reasoning.text",
-              text: part.text,
-              ...(part.signature && { signature: part.signature }),
-            })),
+      ...(ordered.length === 0
+        && (reasoningContent || includeDetails || topSignature) && {
+          ...(reasoningContent && { reasoning_content: reasoningContent }),
+          ...(includeDetails && {
+            reasoning_details: details as Array<ChatCompletionReasoningDetail>,
           }),
-          ...(thinking.find((part) => part.signature)?.signature && {
-            signature: thinking.find((part) => part.signature)?.signature,
-          }),
+          ...(topSignature && { signature: topSignature }),
+        }),
+      ...(ordered.length > 0
+        && sealedDetails.length > 0 && {
+          reasoning_details:
+            sealedDetails as Array<ChatCompletionReasoningDetail>,
         }),
       ...(toolCalls.length > 0 && {
         tool_calls: toolCalls.map((part) => ({
@@ -316,7 +393,10 @@ export function chatRequestsWebSearch(
   return payload.plugins?.some((plugin) => plugin.id === "web") ?? false
 }
 
-export function decodeChatRequest(payload: ChatCompletionsPayload): RequestIR {
+export function decodeChatRequest(
+  payload: ChatCompletionsPayload,
+  options: { issuer?: string } = {},
+): RequestIR {
   const instructions: RequestIR["instructions"] = []
   const turns: Array<IRTurn> = []
   for (const message of payload.messages) {
@@ -345,57 +425,63 @@ export function decodeChatRequest(payload: ChatCompletionsPayload): RequestIR {
         parts.push(imageFromChat(image.image_url.url, image.image_url.detail))
       if (message.role === "assistant") {
         const alias = extractReasoningTextAlias(message)
-        const details =
-          message.reasoning_details?.filter((detail) =>
-            extractReasoningBlockText(detail),
-          ) ?? []
-        if (
-          details.length > 0
-          && (!alias
-            || details.every((detail) =>
-              alias.includes(extractReasoningBlockText(detail) ?? ""),
-            ))
-        ) {
-          parts.unshift(
-            ...details.map((detail) => ({
-              type: "thinking" as const,
-              text: extractReasoningBlockText(detail) ?? "",
-              ...(detail.signature && {
-                signature: detail.signature,
-                signedText: extractReasoningBlockText(detail),
-              }),
-              source: { wire: "chat" as const },
-            })),
-          )
-        } else if (alias) {
-          const signature = extractSignatureAlias(message)
-          parts.unshift({
-            type: "thinking",
-            text: alias,
-            ...(signature && { signature, signedText: alias }),
-            source: { wire: "chat" },
-          })
-        }
-        for (const part of message.content ?? []) {
-          if (typeof part === "string") break
-          if (part.type !== "reasoning" && part.type !== "thinking") continue
-          const text = extractReasoningBlockText(part)
-          if (
-            text
-            && !parts.some(
-              (entry) => entry.type === "thinking" && entry.text === text,
-            )
-          )
-            parts.unshift({
+        const blocks = chatReasoningBlocksFromDetails(
+          message.reasoning_details,
+          alias,
+          extractSignatureAlias(message),
+        )
+        const detailParts: Array<IRThinkingPart> = blocks.flatMap(
+          (block): Array<IRThinkingPart> => {
+            if (block.sealed) {
+              const sealed: IRSealedReasoning =
+                options.issuer && !block.sealed.issuer ?
+                  { ...block.sealed, issuer: options.issuer }
+                : block.sealed
+              return [
+                {
+                  type: "thinking",
+                  text: "",
+                  sealed,
+                  source: {
+                    wire: "chat",
+                    ...(sealed.issuer && { issuer: sealed.issuer }),
+                  },
+                },
+              ]
+            }
+            if (!block.text && !block.signature) return []
+            const text = block.text ?? ""
+            return [
+              {
+                type: "thinking",
+                text,
+                ...(block.signature && {
+                  signature: block.signature,
+                  signedText: text,
+                }),
+                source: thinkingSourceFor(block.signature, options.issuer),
+              },
+            ]
+          },
+        )
+        const contentReasoning: Array<IRThinkingPart> = []
+        if (Array.isArray(message.content)) {
+          for (const part of message.content) {
+            if (part.type !== "reasoning" && part.type !== "thinking") continue
+            const text = extractReasoningBlockText(part) ?? ""
+            const signature = part.signature
+            if (!text && !signature) continue
+            if (text && detailParts.some((entry) => entry.text === text))
+              continue
+            contentReasoning.push({
               type: "thinking",
               text,
-              ...(part.signature && {
-                signature: part.signature,
-                signedText: text,
-              }),
-              source: { wire: "chat" },
+              ...(signature && { signature, signedText: text }),
+              source: thinkingSourceFor(signature, options.issuer),
             })
+          }
         }
+        parts.unshift(...contentReasoning, ...detailParts)
         parts.push(
           ...(message.tool_calls ?? []).map((call) => ({
             type: "tool_call" as const,

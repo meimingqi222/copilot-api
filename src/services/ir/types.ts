@@ -32,6 +32,18 @@ export interface IRTextPart {
   text: string
   id?: string
   cacheControl?: IRCacheControl
+  /** Wire-issued signature attached to this text part (Gemini thoughtSignature). */
+  signature?: IRPartSignature
+}
+
+/**
+ * A signature attached to a non-thinking part. Only the issuing wire may
+ * replay it; a relocation through another wire keeps the original issuer.
+ */
+export interface IRPartSignature {
+  value: string
+  by: IRWire
+  issuer?: string
 }
 
 type IRImageSource =
@@ -55,6 +67,21 @@ interface IRFilePart {
   id?: string
 }
 
+/** Wires that can carry an opaque sealed reasoning block verbatim. */
+type IRSealedReasoningWire = "chat" | "messages" | "responses"
+
+/**
+ * Wire-native opaque reasoning that must be replayed to its issuer as written.
+ * `payload` is the exact block shape of `by`'s wire (Messages
+ * `redacted_thinking`, the full Responses reasoning item, or an OpenRouter
+ * `reasoning.encrypted` detail). Only `by`'s encoder may write it back.
+ */
+export interface IRSealedReasoning {
+  by: IRSealedReasoningWire
+  issuer?: string
+  payload: Record<string, unknown>
+}
+
 /** A signature is replayable only with unchanged text to its issuer. */
 export interface IRThinkingPart {
   type: "thinking"
@@ -62,7 +89,8 @@ export interface IRThinkingPart {
   id?: string
   signature?: string
   signedText?: string
-  encryptedContent?: string
+  /** Opaque sealed block from the wire recorded in `sealed.by`. */
+  sealed?: IRSealedReasoning
   source: IRSource
 }
 
@@ -75,6 +103,8 @@ export interface IRToolCallPart {
   originalName?: string
   /** The Responses item the call goes back to the client as (see {@link IRTool.responsesType}). */
   responsesType?: IRResponsesToolType
+  /** Wire-issued signature attached to this function call (Gemini thoughtSignature). */
+  signature?: IRPartSignature
 }
 
 export type IRToolResultContent = IRTextPart | IRImagePart | IRFilePart
@@ -285,7 +315,8 @@ export interface ResultIR {
 export type IRPartDelta =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
-  | { type: "signature"; text: string }
+  | { type: "signature"; text: string; by?: IRWire; issuer?: string }
+  | { type: "sealed"; sealed: IRSealedReasoning }
   | { type: "tool_arguments"; text: string }
 
 /** A stream is consumed incrementally; `index` identifies a content block. */

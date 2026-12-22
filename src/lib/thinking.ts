@@ -74,15 +74,25 @@ export function extractReasoningTextAlias(source: {
  *
  * Distinct from `extractReasoningTextAlias`, which reads the *message*-level
  * fields. `text` leads because that is what every emitter in this repo writes
- * and what the OpenRouter `reasoning_details` convention uses; `reasoning` and
- * `thinking` are the fallbacks other proxies emit.
+ * and what the OpenRouter `reasoning_details` convention uses; `reasoning`,
+ * `thinking`, and `summary` are the fallbacks other proxies emit. Mistral's
+ * `ThinkChunk` carries its text as an array of TextChunk objects in
+ * `thinking`, so a string is not the only valid shape there.
  */
 export function extractReasoningBlockText(source: {
   text?: string | null
   reasoning?: string | null
-  thinking?: string | null
+  thinking?: string | Array<{ text?: string | null }> | null
+  summary?: string | null
 }): string | undefined {
-  return source.text || source.reasoning || source.thinking || undefined
+  const thinking =
+    typeof source.thinking === "string" ? source.thinking
+    : Array.isArray(source.thinking) ?
+      source.thinking.map((part) => part.text ?? "").join("")
+    : ""
+  return (
+    source.text || source.reasoning || thinking || source.summary || undefined
+  )
 }
 
 /** Structural view of a chat content part; avoids a lib→services type import. */
@@ -90,7 +100,8 @@ interface ReasoningPartLike {
   type: string
   text?: string
   reasoning?: string
-  thinking?: string
+  thinking?: string | Array<{ text?: string }>
+  summary?: string
 }
 
 /**

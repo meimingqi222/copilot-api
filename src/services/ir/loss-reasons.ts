@@ -33,8 +33,12 @@ export const LOSS_REASONS = {
     "unsigned_thinking_dropped",
   "Responses cannot replay historical thinking from another wire":
     "foreign_reasoning_dropped",
-  "opaque reasoning cannot be replayed to another issuer":
-    "encrypted_reasoning_issuer_mismatch",
+  "sealed reasoning belongs to another wire": "sealed_reasoning_wire_mismatch",
+  "sealed reasoning belongs to another issuer":
+    "sealed_reasoning_issuer_mismatch",
+  "target cannot replay sealed reasoning as readable text":
+    "sealed_reasoning_dropped",
+  "part signature belongs to another issuer": "part_signature_issuer_mismatch",
   "target has no explicit cache breakpoint": "cache_breakpoint_unsupported",
   "target places its own cache breakpoints": "target_managed_cache",
   "flatten namespace with a reversible request-level mapping":

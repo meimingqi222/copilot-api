@@ -40,12 +40,17 @@ export interface ChatCompletionChunk {
   }
 }
 
-interface ChatCompletionReasoningDetail {
+export interface ChatCompletionReasoningDetail {
   type?: string
   text?: string
   reasoning?: string
-  thinking?: string
+  thinking?: string | Array<{ type?: string; text?: string }>
+  summary?: string
+  data?: string
   signature?: string
+  format?: string
+  index?: number
+  id?: string
 }
 
 interface Delta {
@@ -292,7 +297,9 @@ interface ReasoningContentPart {
   type: "reasoning" | "thinking"
   text?: string
   reasoning?: string
-  thinking?: string
+  /** Mistral's ThinkChunk nests its TextChunk list here. */
+  thinking?: string | Array<{ type?: string; text?: string }>
+  summary?: string
   signature?: string
 }
 

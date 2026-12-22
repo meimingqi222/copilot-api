@@ -189,7 +189,7 @@ describe("Messages and Chat IR codecs", () => {
     },
   )
 
-  test("opaque thinking and unknown content never become empty tool calls or results", () => {
+  test("opaque thinking stays a sealed Messages block and unknown content never becomes empty tool calls or results", () => {
     const request = decodeMessagesRequest({
       model: "test",
       max_tokens: 100,
@@ -216,14 +216,18 @@ describe("Messages and Chat IR codecs", () => {
     expect(planTranslation(request, { wire: "chat" }).losses.records).toEqual([
       expect.objectContaining({
         stage: "decode",
-        feature: "redacted_thinking",
-        action: "drop",
-      }),
-      expect.objectContaining({
-        stage: "decode",
         feature: "future_optional",
         action: "drop",
       }),
+      expect.objectContaining({
+        stage: "preflight",
+        feature: "sealed_reasoning",
+        action: "drop",
+      }),
+    ])
+    expect(encodeMessagesRequest(request).messages[0]?.content).toEqual([
+      { type: "redacted_thinking", data: "private-ciphertext" },
+      { type: "text", text: "answer" },
     ])
     expect(JSON.stringify(request.decodeLosses)).not.toContain("private-")
   })
@@ -987,6 +991,551 @@ describe("Messages and Chat IR codecs", () => {
       { name: "read", input: { path: "a" } },
       { name: "count", input: { limit: 7 } },
     ])
+  })
+
+  test("streams Mistral typed thinking chunks in order with their signature", async () => {
+    const chunks: Array<ChatCompletionChunk> = [
+      {
+        id: "chat_1",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "mistral-large-4-0",
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: "assistant",
+              content: [
+                {
+                  type: "thinking",
+                  thinking: [{ type: "text", text: "deep " }],
+                },
+              ],
+            },
+            finish_reason: null,
+            logprobs: null,
+          },
+        ],
+      },
+      {
+        id: "chat_1",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "mistral-large-4-0",
+        choices: [
+          {
+            index: 0,
+            delta: {
+              content: [
+                {
+                  type: "thinking",
+                  thinking: [{ type: "text", text: "thought" }],
+                  signature: "sig-m",
+                },
+                { type: "text", text: "answer" },
+              ],
+            },
+            finish_reason: null,
+            logprobs: null,
+          },
+        ],
+      },
+      {
+        id: "chat_1",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "mistral-large-4-0",
+        choices: [
+          {
+            index: 0,
+            delta: { content: "!" },
+            finish_reason: "stop",
+            logprobs: null,
+          },
+        ],
+      },
+    ]
+    async function* source() {
+      for (const chunk of chunks) yield { data: JSON.stringify(chunk) }
+      yield { data: "[DONE]" }
+    }
+    const thinkingParts: Array<{ text: string; signature: string }> = []
+    const text: Array<string> = []
+    let current: { text: string; signature: string } | undefined
+    for await (const event of decodeChatStream(source())) {
+      if (event.type === "part_start" && event.part.type === "thinking")
+        current = { text: "", signature: "" }
+      else if (
+        event.type === "part_delta"
+        && event.delta.type === "thinking"
+        && current
+      )
+        current.text += event.delta.text
+      else if (
+        event.type === "part_delta"
+        && event.delta.type === "signature"
+        && current
+      )
+        current.signature += event.delta.text
+      else if (event.type === "part_delta" && event.delta.type === "text")
+        text.push(event.delta.text)
+      else if (event.type === "part_end" && current) {
+        thinkingParts.push(current)
+        current = undefined
+      }
+    }
+    expect(thinkingParts).toEqual([
+      { text: "deep thought", signature: "sig-m" },
+    ])
+    expect(text.join("")).toBe("answer!")
+  })
+
+  test("streams each signed reasoning_details block with its own signature", async () => {
+    const chunks: Array<ChatCompletionChunk> = [
+      {
+        id: "chat_1",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "claude",
+        choices: [
+          {
+            index: 0,
+            delta: {
+              reasoning_details: [
+                { type: "reasoning.text", text: "first", signature: "sig-1" },
+                { type: "reasoning.text", text: "second", signature: "sig-2" },
+              ],
+            },
+            finish_reason: null,
+            logprobs: null,
+          },
+        ],
+      },
+      {
+        id: "chat_1",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "claude",
+        choices: [
+          {
+            index: 0,
+            delta: { content: "answer" },
+            finish_reason: "stop",
+            logprobs: null,
+          },
+        ],
+      },
+    ]
+    async function* source() {
+      for (const chunk of chunks) yield { data: JSON.stringify(chunk) }
+      yield { data: "[DONE]" }
+    }
+    const thinkingParts: Array<{ text: string; signature: string }> = []
+    let current: { text: string; signature: string } | undefined
+    for await (const event of decodeChatStream(source())) {
+      if (event.type === "part_start" && event.part.type === "thinking")
+        current = { text: "", signature: "" }
+      else if (
+        event.type === "part_delta"
+        && event.delta.type === "thinking"
+        && current
+      )
+        current.text += event.delta.text
+      else if (
+        event.type === "part_delta"
+        && event.delta.type === "signature"
+        && current
+      )
+        current.signature += event.delta.text
+      else if (event.type === "part_end" && current) {
+        thinkingParts.push(current)
+        current = undefined
+      }
+    }
+    expect(thinkingParts).toEqual([
+      { text: "first", signature: "sig-1" },
+      { text: "second", signature: "sig-2" },
+    ])
+  })
+
+  test("decodes Mistral ThinkChunk content parts in a whole Chat response", () => {
+    const response = {
+      id: "chat_1",
+      object: "chat.completion",
+      created: 1,
+      model: "mistral-large-4-0",
+      choices: [
+        {
+          index: 0,
+          finish_reason: "stop",
+          logprobs: null,
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "thinking",
+                thinking: [
+                  { type: "text", text: "deep " },
+                  { type: "text", text: "thought" },
+                ],
+                signature: "sig-m",
+              },
+              { type: "text", text: "answer" },
+            ],
+          },
+        },
+      ],
+    } as unknown as ChatCompletionResponse
+    expect(decodeChatResponse(response).parts).toEqual([
+      {
+        type: "thinking",
+        text: "deep thought",
+        signature: "sig-m",
+        signedText: "deep thought",
+        source: { wire: "chat" },
+      },
+      { type: "text", text: "answer" },
+    ])
+  })
+
+  test("preserves opaque Messages blocks without fabricating tool calls", async () => {
+    const response = {
+      id: "msg_1",
+      type: "message",
+      role: "assistant",
+      model: "claude",
+      stop_reason: "end_turn",
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 2 },
+      content: [
+        { type: "thinking", thinking: "hmm", signature: "sig" },
+        { type: "redacted_thinking", data: "cipher" },
+        { type: "future_optional", data: "x" },
+        { type: "text", text: "hi" },
+      ],
+    } as unknown as AnthropicResponse
+    const decoded = decodeMessagesResponse(response)
+    expect(decoded.parts).toEqual([
+      {
+        type: "thinking",
+        text: "hmm",
+        signature: "sig",
+        signedText: "hmm",
+        source: { wire: "messages" },
+      },
+      {
+        type: "thinking",
+        text: "",
+        sealed: {
+          by: "messages",
+          payload: { type: "redacted_thinking", data: "cipher" },
+        },
+        source: { wire: "messages" },
+      },
+      { type: "text", text: "hi" },
+    ])
+    expect(encodeMessagesResponse(decoded).content).toEqual([
+      { type: "thinking", thinking: "hmm", signature: "sig" },
+      { type: "redacted_thinking", data: "cipher" },
+      { type: "text", text: "hi" },
+    ])
+
+    const raw = [
+      {
+        type: "message_start",
+        message: {
+          id: "msg_1",
+          model: "claude",
+          usage: { input_tokens: 1, output_tokens: 0 },
+        },
+      },
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "redacted_thinking", data: "cipher" },
+      },
+      { type: "content_block_stop", index: 0 },
+      {
+        type: "content_block_start",
+        index: 1,
+        content_block: { type: "future_optional", data: "x" },
+      },
+      { type: "content_block_stop", index: 1 },
+      {
+        type: "content_block_start",
+        index: 2,
+        content_block: { type: "text", text: "" },
+      },
+      {
+        type: "content_block_delta",
+        index: 2,
+        delta: { type: "text_delta", text: "hi" },
+      },
+      { type: "content_block_stop", index: 2 },
+      { type: "message_stop" },
+    ]
+    async function* source() {
+      for (const item of raw) yield { data: JSON.stringify(item) }
+    }
+    const parts: Array<unknown> = []
+    for await (const event of decodeMessagesStream(source())) {
+      if (event.type === "part_start") parts.push(event.part)
+      if (event.type === "part_delta" && event.delta.type === "text")
+        parts.push(event.delta.text)
+    }
+    expect(parts).toEqual([
+      {
+        type: "thinking",
+        text: "",
+        sealed: {
+          by: "messages",
+          payload: { type: "redacted_thinking", data: "cipher" },
+        },
+        source: { wire: "messages" },
+      },
+      { type: "text", text: "" },
+      "hi",
+    ])
+  })
+
+  test("round-trips Messages redacted_thinking only to the Messages wire and issuer", async () => {
+    const response = {
+      id: "msg_redacted",
+      type: "message",
+      role: "assistant",
+      model: "claude",
+      stop_reason: "end_turn",
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 2 },
+      content: [
+        { type: "redacted_thinking", data: "messages-cipher-1" },
+        { type: "text", text: "visible" },
+      ],
+    } as unknown as AnthropicResponse
+    const decoded = decodeMessagesResponse(response, { issuer: "messages-a" })
+    expect(decoded.parts[0]).toEqual({
+      type: "thinking",
+      text: "",
+      sealed: {
+        by: "messages",
+        issuer: "messages-a",
+        payload: { type: "redacted_thinking", data: "messages-cipher-1" },
+      },
+      source: { wire: "messages", issuer: "messages-a" },
+    })
+    const request = decodeMessagesRequest({
+      model: "claude",
+      max_tokens: 256,
+      messages: [
+        { role: "user", content: "next" },
+        {
+          role: "assistant",
+          content: [
+            { type: "redacted_thinking", data: "messages-cipher-1" },
+            { type: "text", text: "visible" },
+          ],
+        },
+      ],
+    } as AnthropicMessagesPayload)
+    expect(request.turns[1]?.parts).toEqual(decoded.parts)
+    expect(
+      encodeMessagesRequest(request, { issuer: "messages-a" }).messages[1]
+        ?.content,
+    ).toEqual([
+      { type: "redacted_thinking", data: "messages-cipher-1" },
+      { type: "text", text: "visible" },
+    ])
+    expect(
+      encodeMessagesRequest(request, { issuer: "messages-b" }).messages[1]
+        ?.content,
+    ).toEqual([{ type: "text", text: "visible" }])
+    expect(
+      planTranslation(request, { wire: "messages", issuer: "messages-b" })
+        .losses.records,
+    ).toContainEqual(
+      expect.objectContaining({
+        feature: "sealed_reasoning",
+        action: "drop",
+        reason: "sealed reasoning belongs to another issuer",
+      }),
+    )
+    expect(
+      planTranslation(request, { wire: "chat", issuer: "chat-b" }).losses
+        .records,
+    ).toContainEqual(
+      expect.objectContaining({
+        feature: "sealed_reasoning",
+        action: "drop",
+        reason: "sealed reasoning belongs to another wire",
+      }),
+    )
+  })
+
+  test("round-trips Chat encrypted reasoning only to the Chat wire and issuer", async () => {
+    const sealedDetail = {
+      type: "reasoning.encrypted",
+      data: "chat-sealed-cipher-1",
+    }
+    const response = {
+      id: "chat_encrypted",
+      object: "chat.completion",
+      created: 1,
+      model: "chat-model",
+      choices: [
+        {
+          index: 0,
+          finish_reason: "stop",
+          logprobs: null,
+          message: {
+            role: "assistant",
+            content: "answer",
+            reasoning_details: [sealedDetail],
+          },
+        },
+      ],
+    } as unknown as ChatCompletionResponse
+    const decoded = decodeChatResponse(response, { issuer: "chat-a" })
+    expect(decoded.parts).toEqual([
+      {
+        type: "thinking",
+        text: "",
+        sealed: {
+          by: "chat",
+          issuer: "chat-a",
+          payload: sealedDetail,
+        },
+        source: { wire: "chat", issuer: "chat-a" },
+      },
+      { type: "text", text: "answer" },
+    ])
+    expect(encodeMessagesResponse(decoded).content).toEqual([
+      { type: "text", text: "answer" },
+    ])
+    const chat = encodeChatResponse(decoded)
+    expect(chat.choices[0]?.message.reasoning_details).toEqual([sealedDetail])
+    expect(chat.choices[0]?.message).not.toHaveProperty("reasoning_content")
+    const request = decodeChatRequest({
+      model: "chat-model",
+      messages: [chat.choices[0]!.message],
+    })
+    expect(request.turns[0]?.parts[0]).toEqual(decoded.parts[0])
+    expect(
+      encodeChatRequest(request, {
+        issuer: "chat-a",
+        preserveHistoricalReasoning: true,
+      }).messages[0]?.reasoning_details,
+    ).toEqual([sealedDetail])
+    expect(
+      encodeChatRequest(request, {
+        issuer: "chat-b",
+        preserveHistoricalReasoning: true,
+      }).messages[0],
+    ).not.toHaveProperty("reasoning_details")
+    expect(
+      planTranslation(request, { wire: "chat", issuer: "chat-b" }).losses
+        .records,
+    ).toContainEqual(
+      expect.objectContaining({
+        feature: "sealed_reasoning",
+        action: "drop",
+        reason: "sealed reasoning belongs to another issuer",
+      }),
+    )
+  })
+
+  test("streams Chat encrypted reasoning sealed and hides it from Messages clients", async () => {
+    const sealedDetail = {
+      type: "reasoning.encrypted",
+      data: "chat-stream-cipher-1",
+    }
+    const chunks = [
+      {
+        id: "chat_sealed",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "chat-model",
+        choices: [
+          {
+            index: 0,
+            delta: { reasoning_details: [sealedDetail] },
+            finish_reason: null,
+            logprobs: null,
+          },
+        ],
+      },
+      {
+        id: "chat_sealed",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "chat-model",
+        choices: [
+          {
+            index: 0,
+            delta: { content: "answer" },
+            finish_reason: "stop",
+            logprobs: null,
+          },
+        ],
+      },
+    ] as unknown as Array<ChatCompletionChunk>
+    async function* source() {
+      for (const chunk of chunks) yield { data: JSON.stringify(chunk) }
+      yield { data: "[DONE]" }
+    }
+    const events = []
+    for await (const event of decodeChatStream(source(), {
+      issuer: "chat-stream-a",
+    }))
+      events.push(event)
+    expect(
+      events.find(
+        (event) =>
+          event.type === "part_start" && event.part.type === "thinking",
+      ),
+    ).toMatchObject({
+      part: {
+        type: "thinking",
+        text: "",
+        sealed: {
+          by: "chat",
+          issuer: "chat-stream-a",
+          payload: sealedDetail,
+        },
+      },
+    })
+    const chatFrames = []
+    for await (const frame of encodeChatStream(
+      (async function* () {
+        yield* events
+      })(),
+    ))
+      chatFrames.push(frame)
+    expect(
+      chatFrames.flatMap((frame) => {
+        if (frame.data === "[DONE]") return []
+        const parsed = JSON.parse(frame.data ?? "{}") as {
+          choices?: Array<{
+            delta?: { reasoning_details?: Array<unknown> }
+          }>
+        }
+        return parsed.choices?.[0]?.delta?.reasoning_details ?? []
+      }),
+    ).toEqual([sealedDetail])
+    const messages = []
+    for await (const frame of encodeMessagesStream(
+      (async function* () {
+        yield* events
+      })(),
+    ))
+      messages.push(frame)
+    expect(
+      messages
+        .filter((frame) => frame.type === "content_block_start")
+        .map(
+          (frame) =>
+            (frame.content_block as { type?: string } | undefined)?.type,
+        ),
+    ).toEqual(["text"])
   })
 
   test("streams Messages tool call to Chat chunks with stable tool index", async () => {

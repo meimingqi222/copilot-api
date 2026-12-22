@@ -26,6 +26,12 @@ import {
   extractSignatureAlias,
 } from "~/lib/thinking"
 import {
+  rememberSealedOrigin,
+  rememberSignatureOrigin,
+  withSealedIssuer,
+} from "~/services/ir/opaque-provenance"
+import { chatReasoningBlocksFromDetails } from "~/services/ir/codecs/messages-chat/chat-reasoning"
+import {
   anthropicUsageToOpenAI,
   openAIUsageToAnthropic,
 } from "~/lib/usage-translation"
@@ -87,8 +93,13 @@ function messagesStopReason(stop?: IRStop): AnthropicResponse["stop_reason"] {
 
 function reasoningFromChat(
   message: ChatCompletionResponse["choices"][number]["message"],
+  options: { issuer?: string } = {},
 ): Array<IRThinkingPart> {
   const parts: Array<IRThinkingPart> = []
+  const source = {
+    wire: "chat" as const,
+    ...(options.issuer && { issuer: options.issuer }),
+  }
   const append = (text: string | undefined, signature?: string): void => {
     if (
       !text
@@ -97,11 +108,12 @@ function reasoningFromChat(
       )
     )
       return
+    if (signature) rememberSignatureOrigin(signature, "chat", options.issuer)
     parts.push({
       type: "thinking",
       text,
       ...(signature && { signature, signedText: text }),
-      source: { wire: "chat" },
+      source,
     })
   }
   const content = message.content
@@ -114,28 +126,39 @@ function reasoningFromChat(
         )
     }
   const alias = extractReasoningTextAlias(message)
-  const details = (message.reasoning_details ?? [])
-    .map((detail) => ({
-      text: extractReasoningBlockText(detail),
-      signature: detail.signature,
-    }))
-    .filter((detail) => detail.text)
-  if (
-    parts.length === 0
-    && details.length > 0
-    && (details.map((detail) => detail.text).join("") === alias
-      || details.map((detail) => detail.text).join("\n\n") === alias)
-  ) {
-    for (const detail of details) append(detail.text, detail.signature)
-  } else {
-    if (alias && parts.map((part) => part.text).join("") !== alias)
-      append(alias, extractSignatureAlias(message))
-    for (const detail of details) append(detail.text, detail.signature)
+  const blocks = chatReasoningBlocksFromDetails(
+    message.reasoning_details,
+    alias,
+    extractSignatureAlias(message),
+    options,
+  )
+  const contentText = parts.map((part) => part.text).join("")
+  for (const block of blocks) {
+    if (block.sealed) {
+      parts.push({ type: "thinking", text: "", sealed: block.sealed, source })
+      continue
+    }
+    if (!block.text) {
+      if (block.signature)
+        parts.push({
+          type: "thinking",
+          text: "",
+          signature: block.signature,
+          signedText: "",
+          source,
+        })
+      continue
+    }
+    if (parts.length > 0 && contentText === block.text) continue
+    append(block.text, block.signature)
   }
   return parts
 }
 
-export function decodeChatResponse(response: ChatCompletionResponse): ResultIR {
+export function decodeChatResponse(
+  response: ChatCompletionResponse,
+  options: { issuer?: string } = {},
+): ResultIR {
   const choice = response.choices[0]
   if (!choice)
     throw new Error(
@@ -143,7 +166,7 @@ export function decodeChatResponse(response: ChatCompletionResponse): ResultIR {
     )
   const message = choice.message
   const parts: Array<IRPart> = []
-  const reasoning = reasoningFromChat(message)
+  const reasoning = reasoningFromChat(message, options)
   if (typeof message.content === "string") {
     parts.push(...reasoning, { type: "text", text: message.content })
   } else if (Array.isArray(message.content)) {
@@ -177,7 +200,10 @@ export function decodeChatResponse(response: ChatCompletionResponse): ResultIR {
   return {
     id: response.id,
     model: response.model,
-    source: { wire: "chat" },
+    source: {
+      wire: "chat",
+      ...(options.issuer && { issuer: options.issuer }),
+    },
     parts,
     stop: stopFromChat(choice.finish_reason),
     createdAt: response.created,
@@ -215,7 +241,21 @@ function parseToolInput(value: string): Record<string, unknown> {
 export function encodeMessagesResponse(ir: ResultIR): AnthropicResponse {
   const content: AnthropicResponse["content"] = []
   for (const part of ir.parts) {
-    if (part.type === "thinking")
+    if (part.type === "thinking") {
+      if (
+        part.sealed?.by === "messages"
+        && part.source.wire === "messages"
+        && part.sealed.payload.type === "redacted_thinking"
+        && typeof part.sealed.payload.data === "string"
+        && part.sealed.payload.data
+      ) {
+        content.push({
+          type: "redacted_thinking",
+          data: part.sealed.payload.data,
+        })
+        continue
+      }
+      if (part.sealed && !part.text && !part.signature) continue
       content.push({
         type: "thinking",
         thinking: part.text,
@@ -223,7 +263,7 @@ export function encodeMessagesResponse(ir: ResultIR): AnthropicResponse {
           && part.signedText === part.text
           && part.signature && { signature: part.signature }),
       })
-    else if (part.type === "text")
+    } else if (part.type === "text")
       content.push({ type: "text", text: part.text })
     else if (part.type === "image") {
       throw new LocalPayloadUnsupportedError(MESSAGES_IMAGE_OUTPUT_ERROR)
@@ -270,51 +310,85 @@ export function encodeMessagesResponse(ir: ResultIR): AnthropicResponse {
   }
 }
 
-export function decodeMessagesResponse(response: AnthropicResponse): ResultIR {
-  const parts: Array<IRPart> = response.content.map((block) => {
-    if (block.type === "text") return { type: "text", text: block.text }
-    if (block.type === "thinking")
-      return {
-        type: "thinking",
-        text: block.thinking,
-        ...(block.signature && {
-          signature: block.signature,
-          signedText: block.thinking,
-        }),
-        source: { wire: "messages" },
+export function decodeMessagesResponse(
+  response: AnthropicResponse,
+  options: { issuer?: string } = {},
+): ResultIR {
+  const source = {
+    wire: "messages" as const,
+    ...(options.issuer && { issuer: options.issuer }),
+  }
+  const parts: Array<IRPart> = response.content.flatMap(
+    (block): Array<IRPart> => {
+      if (block.type === "text") return [{ type: "text", text: block.text }]
+      if (block.type === "thinking") {
+        if (block.signature)
+          rememberSignatureOrigin(block.signature, "messages", options.issuer)
+        return [
+          {
+            type: "thinking",
+            text: block.thinking,
+            ...(block.signature && {
+              signature: block.signature,
+              signedText: block.thinking,
+            }),
+            source,
+          },
+        ]
       }
-    if (block.type === "server_tool_use")
-      return {
-        type: "server_tool_use",
-        id: block.id,
-        name: block.name,
-        input: JSON.stringify(block.input),
+      if (block.type === "redacted_thinking") {
+        if (typeof block.data !== "string" || !block.data) return []
+        const sealed = withSealedIssuer({
+          by: "messages",
+          ...(options.issuer && { issuer: options.issuer }),
+          payload: { ...block },
+        })
+        rememberSealedOrigin(sealed)
+        return [{ type: "thinking", text: "", sealed, source }]
       }
-    if (block.type === "web_search_tool_result")
-      return {
-        type: "web_search_result",
-        toolUseId: block.tool_use_id,
-        results: block.content.map((result) => ({
-          url: result.url,
-          ...(result.title && { title: result.title }),
-          ...(result.page_age && { pageAge: result.page_age }),
-          ...(result.encrypted_content && {
-            encryptedContent: result.encrypted_content,
-          }),
-        })),
-      }
-    return {
-      type: "tool_call",
-      id: block.id,
-      name: block.name,
-      arguments: JSON.stringify(block.input),
-    }
-  })
+      if (block.type === "server_tool_use")
+        return [
+          {
+            type: "server_tool_use",
+            id: block.id,
+            name: block.name,
+            input: JSON.stringify(block.input),
+          },
+        ]
+      if (block.type === "web_search_tool_result")
+        return [
+          {
+            type: "web_search_result",
+            toolUseId: block.tool_use_id,
+            results: block.content.map((result) => ({
+              url: result.url,
+              ...(result.title && { title: result.title }),
+              ...(result.page_age && { pageAge: result.page_age }),
+              ...(result.encrypted_content && {
+                encryptedContent: result.encrypted_content,
+              }),
+            })),
+          },
+        ]
+      if (block.type === "tool_use")
+        return [
+          {
+            type: "tool_call",
+            id: block.id,
+            name: block.name,
+            arguments: JSON.stringify(block.input),
+          },
+        ]
+      // Opaque or newer blocks (redacted_thinking, future types) have no IR
+      // equivalent; drop them instead of fabricating an invalid tool_call.
+      return []
+    },
+  )
   const usage = response.usage
   return {
     id: response.id,
     model: response.model,
-    source: { wire: "messages" },
+    source,
     parts,
     stop: stopFromMessages(response.stop_reason),
     usage: {
@@ -344,22 +418,64 @@ export function encodeChatResponse(ir: ResultIR): ChatCompletionResponse {
   const hasThinkingAfterText = ir.parts.some(
     (part, index) =>
       part.type === "thinking"
+      && (part.text || part.signature)
       && ir.parts.slice(0, index).some((previous) => previous.type === "text"),
   )
   const ordered: Array<ContentPart> = ir.parts.flatMap(
     (part): Array<ContentPart> => {
       if (part.type === "text") return [{ type: "text", text: part.text }]
-      if (part.type === "thinking")
+      if (part.type === "thinking") {
+        if (!part.text && !part.signature) return []
         return [
           {
             type: "reasoning",
             text: part.text,
-            ...(part.signature && { signature: part.signature }),
+            ...(part.signature
+              && (part.signedText === undefined
+                || part.signedText === part.text) && {
+                signature: part.signature,
+              }),
           },
         ]
+      }
       return []
     },
   )
+  const reasoningDetails: Array<Record<string, unknown>> = []
+  for (const part of thinking) {
+    const signed =
+      part.signature
+      && (part.signedText === undefined || part.signedText === part.text)
+    if (part.sealed?.by === "chat" && part.source.wire === "chat") {
+      reasoningDetails.push(part.sealed.payload)
+      if (part.text || signed)
+        reasoningDetails.push({
+          type: "reasoning.text",
+          text: part.text,
+          ...(signed && { signature: part.signature }),
+        })
+      continue
+    }
+    if (!part.text && !signed) continue
+    reasoningDetails.push({
+      type: "reasoning.text",
+      text: part.text,
+      ...(signed && { signature: part.signature }),
+    })
+  }
+  const reasoningContent = thinking.map((part) => part.text).join("")
+  const includeDetails =
+    reasoningDetails.length > 1
+    || thinking.some((part) => part.sealed?.by === "chat")
+  const signedThinking = thinking.filter(
+    (part) =>
+      part.signature
+      && (part.signedText === undefined || part.signedText === part.text),
+  )
+  const topSignature =
+    signedThinking.length === 1 && reasoningDetails.length <= 1 ?
+      signedThinking[0]?.signature
+    : undefined
   const usage = anthropicUsageToOpenAI({
     ...encodeUsageMetadata(ir.usage),
     input_tokens: Math.max(
@@ -388,20 +504,12 @@ export function encodeChatResponse(ir: ResultIR): ChatCompletionResponse {
           role: "assistant",
           content: hasThinkingAfterText ? ordered : text || null,
           ...(images.length > 0 && { images }),
-          ...(thinking.length > 0 && {
-            reasoning_content: thinking.map((part) => part.text).join(""),
-            ...(thinking.length > 1 && {
-              reasoning_details: thinking.map((part) => ({
-                type: "reasoning.text",
-                text: part.text,
-                ...(part.signature && { signature: part.signature }),
-              })),
-            }),
-            ...(thinking.length === 1
-              && thinking[0]?.signature && {
-                signature: thinking[0].signature,
-              }),
+          ...(reasoningContent && { reasoning_content: reasoningContent }),
+          ...(includeDetails && {
+            reasoning_details:
+              reasoningDetails as ChatCompletionResponse["choices"][number]["message"]["reasoning_details"],
           }),
+          ...(topSignature && { signature: topSignature }),
           ...(ir.parts.some((part) => part.type === "tool_call") && {
             tool_calls: ir.parts
               .filter((part) => part.type === "tool_call")

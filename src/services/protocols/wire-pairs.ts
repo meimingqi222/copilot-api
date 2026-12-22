@@ -107,6 +107,7 @@ import {
 } from "~/lib/request-scope"
 import { hashKeyPart } from "~/lib/cache/persistent-map"
 import { ResponsesToolReplay } from "~/services/protocols/responses-tool-replay"
+import { GeminiSignatureReplay } from "~/services/protocols/gemini-signature-replay"
 import {
   buildStatelessRequestInput,
   getStatelessTranscript,
@@ -133,6 +134,8 @@ interface RequestEncodeContext {
 interface ResultDecodeContext {
   model: string
   request?: RequestIR
+  /** Connection that produced the upstream reply (or receives the request). */
+  issuer?: string
 }
 
 interface StreamEncodeContext extends ResultDecodeContext {
@@ -177,12 +180,17 @@ const chatSpec: WireSpec = {
       stream: ctx.stream,
       preserveHistoricalReasoning: ctx.preserveHistoricalReasoning,
       preserveReasoningOrder: ctx.preserveReasoningOrder,
+      issuer: ctx.issuer,
     }),
-  decodeResult: (response) =>
-    decodeChatResponse(response as Parameters<typeof decodeChatResponse>[0]),
+  decodeResult: (response, ctx) =>
+    decodeChatResponse(response as Parameters<typeof decodeChatResponse>[0], {
+      issuer: ctx.issuer,
+    }),
   encodeResult: (result) => encodeChatResponse(result),
-  decodeStream: (stream) =>
-    decodeChatStream(stream as Parameters<typeof decodeChatStream>[0]),
+  decodeStream: (stream, ctx) =>
+    decodeChatStream(stream as Parameters<typeof decodeChatStream>[0], {
+      issuer: ctx.issuer,
+    }),
   encodeStream: (stream) => encodeChatStream(stream),
 }
 
@@ -199,12 +207,16 @@ const messagesSpec: WireSpec = {
       replayReasoningText: ctx.replayReasoningText,
       preserveReasoningEffort: ctx.preserveReasoningEffort,
     }),
-  decodeResult: (response) =>
+  decodeResult: (response, ctx) =>
     decodeMessagesResponse(
       response as Parameters<typeof decodeMessagesResponse>[0],
+      { issuer: ctx.issuer },
     ),
   encodeResult: (result) => encodeMessagesResponse(result),
-  decodeStream: (stream) => decodeMessagesStream(stream),
+  decodeStream: (stream, ctx) =>
+    decodeMessagesStream(stream, {
+      issuer: ctx.issuer,
+    }),
   // The messages route and its sibling wrappers consume SSE frames, not raw
   // Anthropic events.
   encodeStream: async function* (stream, ctx) {
@@ -225,18 +237,21 @@ const responsesSpec: WireSpec = {
   encodeRequest: (ir, ctx) => ({
     ...encodeResponsesRequest(ir, {
       replayReasoningText: ctx.replayReasoningText,
+      issuer: ctx.issuer,
     }),
     ...(ctx.stream !== undefined && { stream: ctx.stream }),
   }),
-  decodeResult: (response) =>
+  decodeResult: (response, ctx) =>
     decodeResponsesResult(
       response as Parameters<typeof decodeResponsesResult>[0],
+      { issuer: ctx.issuer },
     ),
   encodeResult: (result, ctx) => encodeResponsesResult(result, ctx.request),
   decodeStream: (stream, ctx) =>
     decodeResponsesStream(
       stream as Parameters<typeof decodeResponsesStream>[0],
       ctx.model,
+      { issuer: ctx.issuer },
     ),
   encodeStream: (stream, ctx) => encodeResponsesStream(stream, ctx.request),
 }
@@ -245,12 +260,18 @@ const geminiSpec: WireSpec = {
   isResult: isPlainResult,
   decodeRequest: (payload) =>
     decodeGeminiRequest(payload as Parameters<typeof decodeGeminiRequest>[0]),
-  encodeRequest: (ir, ctx) => encodeGeminiRequest(ir, { stream: ctx.stream }),
-  decodeResult: (response) =>
-    decodeGeminiResult(response as Parameters<typeof decodeGeminiResult>[0]),
-  encodeResult: (result) => encodeGeminiResult(result),
-  decodeStream: (stream, ctx) => decodeGeminiStream(stream, ctx.model),
-  encodeStream: (stream, ctx) => encodeGeminiStream(stream, ctx.model),
+  encodeRequest: (ir, ctx) =>
+    encodeGeminiRequest(ir, { stream: ctx.stream, issuer: ctx.issuer }),
+  decodeResult: (response, ctx) =>
+    decodeGeminiResult(response as Parameters<typeof decodeGeminiResult>[0], {
+      issuer: ctx.issuer,
+    }),
+  encodeResult: (result, ctx) =>
+    encodeGeminiResult(result, { issuer: ctx.issuer }),
+  decodeStream: (stream, ctx) =>
+    decodeGeminiStream(stream, ctx.model, { issuer: ctx.issuer }),
+  encodeStream: (stream, ctx) =>
+    encodeGeminiStream(stream, ctx.model, { issuer: ctx.issuer }),
 }
 
 const WIRE_SPECS: Readonly<Record<IRWire, WireSpec>> = {
@@ -552,6 +573,17 @@ async function translateCall(
   const translationStarted = performance.now()
   const sourceSpec = WIRE_SPECS[source]
   const targetSpec = WIRE_SPECS[target]
+  const geminiSignatures =
+    target === "gemini" ?
+      new GeminiSignatureReplay(
+        translationReplayScope({
+          ctx: params.ctx,
+          connection,
+          credential: params.credential,
+          upstreamModelId: routeTarget.upstreamModelId,
+        }),
+      )
+    : undefined
   const decodedRequest = sourceSpec.decodeRequest(targetPayload)
   const promptedJsonObject =
     source === "chat"
@@ -560,7 +592,7 @@ async function translateCall(
     && decodedRequest.generation?.textFormat?.type === "json_object"
   // Upstreams without a native JSON mode: prompt for the shape, then validate the
   // resulting object before sending anything to the client.
-  const requestIR: RequestIR =
+  let requestIR: RequestIR =
     promptedJsonObject ?
       {
         ...decodedRequest,
@@ -579,6 +611,7 @@ async function translateCall(
         generation: { ...decodedRequest.generation, textFormat: undefined },
       }
     : decodedRequest
+  if (geminiSignatures) requestIR = geminiSignatures.restoreRequest(requestIR)
   if (
     source === "responses"
     && target !== "responses"
@@ -703,17 +736,18 @@ async function translateCall(
   let targetRequest =
     transformTargetRequest ? transformTargetRequest(encoded) : encoded
   const replay =
-    source === "chat" && target === "responses" && !replayReasoningText ?
+    (
+      (source === "chat" || source === "messages")
+      && target === "responses"
+      && !replayReasoningText
+    ) ?
       new ResponsesToolReplay(
-        JSON.stringify([
-          transcriptScopeOwner(params.ctx),
-          connection.id,
-          connection.protocol,
-          connection.baseUrl,
-          params.credential.id,
-          hashKeyPart(params.credential.value),
-          routeTarget.upstreamModelId,
-        ]),
+        translationReplayScope({
+          ctx: params.ctx,
+          connection,
+          credential: params.credential,
+          upstreamModelId: routeTarget.upstreamModelId,
+        }),
       )
     : undefined
   if (replay)
@@ -736,6 +770,7 @@ async function translateCall(
     const context = {
       model: routeTarget.upstreamModelId,
       request: requestIR,
+      issuer: connection.id,
     }
     const decoded =
       isResult ?
@@ -745,10 +780,16 @@ async function translateCall(
       : await aggregateTranslatedStream(
           measureTranslatedStream(
             upstreamResponse as AsyncIterable<SseLike>,
-            (upstream) => targetSpec.decodeStream(upstream, context),
+            (upstream) => {
+              const decodedStream = targetSpec.decodeStream(upstream, context)
+              return geminiSignatures ?
+                  geminiSignatures.observeStream(decodedStream)
+                : decodedStream
+            },
             params.ctx?.c,
           ),
         )
+    if (geminiSignatures) geminiSignatures.observeResult(decoded)
     onPhase?.("result_decoded", { request: requestIR })
     const response = measureLocalWork("responseTranslationMs", () => {
       if (promptedJsonObject) {
@@ -758,6 +799,7 @@ async function translateCall(
       return sourceSpec.encodeResult(decoded, {
         model: routeTarget.upstreamModelId,
         request: requestIR,
+        issuer: connection.id,
       })
     })
     onPhase?.("complete", { request: requestIR })
@@ -769,21 +811,44 @@ async function translateCall(
       replay ?
         replay.stream(result.response as AsyncIterable<SseLike>)
       : (result.response as AsyncIterable<SseLike>),
-      (upstream) =>
-        sourceSpec.encodeStream(
-          targetSpec.decodeStream(upstream, {
-            model: routeTarget.upstreamModelId,
-            request: requestIR,
-          }),
+      (upstream) => {
+        const decodedStream = targetSpec.decodeStream(upstream, {
+          model: routeTarget.upstreamModelId,
+          request: requestIR,
+          issuer: connection.id,
+        })
+        return sourceSpec.encodeStream(
+          geminiSignatures ?
+            geminiSignatures.observeStream(decodedStream)
+          : decodedStream,
           {
             model: routeTarget.upstreamModelId,
             request: requestIR,
             estimatedInputTokens: estimateIrTokens(requestIR),
+            issuer: connection.id,
           },
-        ),
+        )
+      },
       params.ctx?.c,
     ),
   }
+}
+
+function translationReplayScope(input: {
+  ctx?: TranslatedCallParams["ctx"]
+  connection: ProviderConnection
+  credential: ApiCredential
+  upstreamModelId: string
+}): string {
+  return JSON.stringify([
+    transcriptScopeOwner(input.ctx),
+    input.connection.id,
+    input.connection.protocol,
+    input.connection.baseUrl,
+    input.credential.id,
+    hashKeyPart(input.credential.value),
+    input.upstreamModelId,
+  ])
 }
 
 /**

@@ -9,7 +9,11 @@ import type { IRPart, IRStop, IRUsage, ResultIR } from "~/services/ir/types"
 import { sanitizeId } from "~/lib/id-sanitizer"
 import { decodeUsageMetadata, encodeUsageMetadata } from "~/services/ir/usage"
 
-import { decodeGeminiPart } from "./part"
+import {
+  decodeGeminiPart,
+  geminiThoughtIssuerMatches,
+  replayableGeminiPartSignature,
+} from "./part"
 import { toBase64Image } from "~/services/ir/codecs/gemini/request"
 
 export function stopFromGemini(
@@ -93,18 +97,25 @@ export function geminiUsageMetadata(
 
 export function decodeGeminiResult(
   response: GeminiGenerateContentResponse,
+  options: { issuer?: string } = {},
 ): ResultIR {
   const candidate = response.candidates?.[0]
   const parts: Array<IRPart> = []
   for (const part of candidate?.content?.parts ?? []) {
-    const decoded = decodeGeminiPart(part)
+    const decoded = decodeGeminiPart(part, {
+      issuer: options.issuer,
+      remember: true,
+    })
     if (decoded) parts.push(decoded)
   }
   const blocked = response.promptFeedback?.blockReason
   return {
     id: sanitizeId(response.responseId ?? "gemini-response"),
     model: response.modelVersion ?? "",
-    source: { wire: "gemini" },
+    source: {
+      wire: "gemini",
+      ...(options.issuer && { issuer: options.issuer }),
+    },
     parts,
     stop:
       candidate ?
@@ -120,19 +131,32 @@ export function decodeGeminiResult(
   }
 }
 
-function toGeminiResultPart(part: IRPart): GeminiPart | undefined {
-  if (part.type === "text") return { text: part.text }
+function toGeminiResultPart(
+  part: IRPart,
+  options: { issuer?: string } = {},
+): GeminiPart | undefined {
+  if (part.type === "text") {
+    const signature = replayableGeminiPartSignature(
+      part.signature,
+      options.issuer,
+    )
+    return {
+      text: part.text,
+      ...(signature && { thoughtSignature: signature }),
+    }
+  }
   if (part.type === "image") return toBase64Image(part)
-  if (part.type === "thinking")
+  if (part.type === "thinking") {
+    const replayable =
+      part.signature
+      && part.signedText === part.text
+      && geminiThoughtIssuerMatches(part, options.issuer)
     return {
       text: part.text,
       thought: true,
-      ...(part.signature
-        && part.source?.wire === "gemini"
-        && part.signedText === part.text && {
-          thoughtSignature: part.signature,
-        }),
+      ...(replayable && { thoughtSignature: part.signature }),
     }
+  }
   if (part.type === "tool_call") {
     let args: Record<string, unknown> = {}
     try {
@@ -142,16 +166,24 @@ function toGeminiResultPart(part: IRPart): GeminiPart | undefined {
     } catch {
       /* Truncated tool JSON cannot be represented; send an empty object. */
     }
-    return { functionCall: { name: part.name, args } }
+    const signature = replayableGeminiPartSignature(
+      part.signature,
+      options.issuer,
+    )
+    return {
+      functionCall: { name: part.name, args },
+      ...(signature && { thoughtSignature: signature }),
+    }
   }
   return undefined
 }
 
 export function encodeGeminiResult(
   result: ResultIR,
+  options: { issuer?: string } = {},
 ): GeminiGenerateContentResponse {
   const parts = result.parts
-    .map(toGeminiResultPart)
+    .map((part) => toGeminiResultPart(part, options))
     .filter((part): part is GeminiPart => part !== undefined)
   return {
     candidates: [

@@ -115,6 +115,12 @@ interface AnthropicThinkingBlock {
   signature?: string
 }
 
+/** Opaque safety-redacted reasoning; replayed verbatim to Messages. */
+interface AnthropicRedactedThinkingBlock {
+  type: "redacted_thinking"
+  data: string
+}
+
 /**
  * A tool Anthropic ran server-side (e.g. `web_search`). The client does not
  * execute it; the results arrive in a following `web_search_tool_result`
@@ -161,6 +167,7 @@ export type AnthropicAssistantContentBlock =
   | AnthropicImageBlock
   | AnthropicToolUseBlock
   | AnthropicThinkingBlock
+  | AnthropicRedactedThinkingBlock
   | AnthropicServerToolUseBlock
 
 export interface AnthropicUserMessage {
@@ -234,6 +241,7 @@ interface AnthropicContentBlockStartEvent {
         input: Record<string, unknown>
       })
     | { type: "thinking"; thinking: string }
+    | AnthropicRedactedThinkingBlock
     | (Omit<AnthropicServerToolUseBlock, "input"> & {
         input: Record<string, unknown>
       })

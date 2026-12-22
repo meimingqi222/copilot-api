@@ -19,6 +19,7 @@ import type {
 
 import { decodeMessagesContent } from "~/services/ir/codecs/messages-chat/messages-content"
 import { webSearchResultBlock } from "~/services/ir/codecs/messages-chat/web-search"
+import { sealedReplayable } from "~/services/ir/opaque-provenance"
 
 import { sanitizeId } from "~/lib/id-sanitizer"
 import { readAnthropicServiceTier } from "~/lib/service-tier"
@@ -76,6 +77,7 @@ function imageToMessages(part: IRImagePart): AnthropicImageBlock | undefined {
 
 export function decodeMessagesRequest(
   payload: AnthropicMessagesPayload,
+  options: { issuer?: string } = {},
 ): RequestIR {
   const instructions =
     payload.system === undefined ?
@@ -100,6 +102,7 @@ export function decodeMessagesRequest(
       role: message.role,
       path: `messages[${index}].content`,
       losses,
+      ...(options.issuer && { issuer: options.issuer }),
     }),
     source: { wire: "messages" },
   }))
@@ -320,6 +323,20 @@ function thinkingToMessages(
   part: IRThinkingPart,
   options: { issuer?: string; replayReasoningText?: boolean },
 ): AnthropicAssistantContentBlock | undefined {
+  if (
+    part.sealed?.by === "messages"
+    && part.source.wire === "messages"
+    && !options.replayReasoningText
+    && sealedReplayable(part.sealed, "messages", options.issuer)
+  ) {
+    const payload = part.sealed.payload
+    if (
+      payload.type === "redacted_thinking"
+      && typeof payload.data === "string"
+      && payload.data
+    )
+      return { type: "redacted_thinking", data: payload.data }
+  }
   if (options.replayReasoningText) {
     return part.text ? { type: "thinking", thinking: part.text } : undefined
   }

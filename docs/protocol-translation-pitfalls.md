@@ -293,6 +293,11 @@ Windsurf 只有一个 `system_prompt` 字段，必须合并 Chat 的 system 和 
 
 ### 3.12 工具流生命周期、拒绝正文和签名来源
 
+- Chat 流式解码按 content 数组顺序读取 `{type:"thinking"|"reasoning"}` parts
+  （含 Mistral 的 `thinking: TextChunk[]` 形态与逐块签名），并在同一 chunk 的
+  `reasoning_details` 数组逐条保留带签名的块；顶层别名与 details 回显同一段
+  文本时不重复拼接。流式 `normalizeChunk` 与 `normalizeResponse` 使用同一套
+  content-part 提取规则。
 - Chat assistant 的空字符串／纯空白正文不能生成 Messages 空 text block；
   有工具调用时只保留工具，整轮为空才放非空占位符。只有 `reasoning_details`
   而没有顶层 reasoning 别名时，仍须逐块保留带签名的原文。
@@ -305,6 +310,20 @@ Windsurf 只有一个 `system_prompt` 字段，必须合并 Chat 的 system 和 
   MAX_TOKENS 和安全拒绝仍保留原有优先级。
 - Responses 的 refusal 正文在响应、历史重放和流式中都要保留。
   refusal.done 是完整快照，只补尚未发送的后缀，不能重复 delta 中的正文。
+- Chat `reasoning_details` 中不透明密文（`reasoning.encrypted` 或只有
+  `data`、没有可读文本与签名的条目）不能降成正文或伪造可读思考。Messages
+  `redacted_thinking`、Responses reasoning 项的 `encrypted_content` 与它共用
+  IR 的 `IRThinkingPart.sealed`（记录 `by`/`issuer`/原始 payload）。sealed 块
+  只回放到相同 wire 且同一 issuer；跨 wire/issuer 在预检记录 `sealed_reasoning`
+  的 `drop`，编码器同样跳过，不能把密文塞进别家字段或可读摘要。响应和流式
+  都逐块保留；只发给不承载该密文的客户端时，可读部分照常输出。
+- Gemini 的 `thoughtSignature` 不仅出现在 thought part：`functionCall` 和 text
+  part 也携带签名。非 thinking part 的签名进入 `IRPartSignature`（含来源 wire
+  /issuer），thinking 仍由 `source.wire` 与 `signedText` 约束。签名只对原 wire
+  和原 issuer 回放，Anthropic 签名、Chat 签名与 Gemini `thoughtSignature`
+  互不兑换。Chat/Messages/Responses 客户端没有这些 part 签名字段时，
+  `GeminiSignatureReplay` 按调用者、连接、凭证与上游模型隔离，在下一轮用
+  工具调用 ID 或完全一致的文本恢复签名；改文本、换连接/凭证/模型都不恢复。
 - Gemini google_search 的布尔意图足以在 Responses 中声明 web_search，
   不能要求一定存在 webSearchOptions 才发送搜索工具。
 - Anthropic signature 与 Gemini thoughtSignature 不可互换，响应和流式同样遵守
@@ -325,8 +344,9 @@ Responses 的 `custom` 工具通过单个 `input` 字符串参数映射为函数
 历史调用和 tool_choice 必须使用相同名字。
 
 配置更新应用到当前 effort；agent 消息按 user 输入保留。中途 developer 指令
-保留位置，转换为 user 的 system-reminder。不可解密的压缩摘要、redacted thinking
-和未知可选块通过 decode loss 记录；压缩触发请求与必选工具不能静默降级。
+保留位置，转换为 user 的 system-reminder。不可解密的压缩摘要与未知可选块继续
+通过 decode loss/丢弃记录；Messages 的 `redacted_thinking` 是 sealed reasoning
+（见 §3.12），保留原块而不是落成 tool_call。压缩触发请求与必选工具不能静默降级。
 
 Messages 的 PDF `document`（包括 tool_result 内）进入 IR 文件类型，不能误当图片。
 支持文件的 Responses 目标保留内容；不支持文件的 Chat 目标在预检阶段拒绝。
@@ -335,16 +355,22 @@ user 消息中的工具结果转换为独立 Responses 项，周围文字的顺�
 回归：`tests/ir-responses.test.ts`、`tests/ir-messages-chat.test.ts`。
 决策：`.agents/notes/implemented/architecture/2026-11-01-coding-client-ir-compatibility.md`。
 
-### 3.14 Chat 客户端访问 Responses 上游时保留原生推理状态
+### 3.14 Chat/Messages 客户端访问 Responses 上游时保留原生推理状态
 
-Chat 的 `reasoning_content` 不能代替 Responses 上游的原始 reasoning item。
-仅删除历史推理正文回填，还不能保证 Grok 等模型的工具循环具有推理连续性。
+Chat 的 `reasoning_content` 或 Messages 的无签名 thinking 不能代替 Responses
+上游的原始 reasoning item。仅删除历史推理正文回填，还不能保证 Grok 等模型的
+工具循环具有推理连续性。
 
-`wire-pairs.ts` 在 Chat → 非 DeepSeek-readable Responses 路径请求
+`wire-pairs.ts` 在 Chat/Messages → 非 DeepSeek-readable Responses 路径请求
 `reasoning.encrypted_content`，通过 `responses-tool-replay.ts` 保存上游原始
 reasoning/function-call 快照，并以不超过 64 字符的工具 ID 引用跨过标准 Chat
-客户端。下一轮依据引用恢复原 ID、原始参数和对应推理的位置；并行工具不重复
-插入同一段推理。流式和非流式使用同一回放契约，不要求客户端另传 session header。
+（`tool_calls[].id`）或 Messages（`tool_use.id`）客户端。下一轮依据引用恢复
+原 ID、原始参数和对应推理的位置；并行工具不重复插入同一段推理。流式和非流式
+使用同一回放契约，不要求客户端另传 session header。Responses 推理项的
+`encrypted_content` 在 IR 中是 sealed reasoning，重建回原始 item（保留 ID
+与原始字段）只对同一 Responses wire 且同一 issuer 生效；跨 issuer 预检记录
+`sealed_reasoning` 的 `drop`。Chat/Messages 客户端拿不到密文时，仍由工具调用
+ID 的原始快照路径恢复。
 
 缓存按调用者、连接、协议、base URL、凭证 ID/凭证值摘要和实际上游模型隔离，
 使用已有持久 TTL map，格式为 `responses-tool-replay-v1`。最多保存 256 个批次，
@@ -371,7 +397,10 @@ IR 不经 Chat 枢纽，两个方向各自直连，没有专属行为，因此�
    来源的 thinking 编为原生 reasoning 回放。Chat、Messages、Gemini 来源的历史
    thinking 不转成 assistant `output_text`，也不伪造 summary 或
    `encrypted_content`；预检记录 `drop` + `foreign_reasoning_dropped`。
-   正常正文、工具声明及调用/结果配对保留，直接 Chat 上游的推理字段不受影响。
+   Chat/Messages 客户端经工具调用 ID 引用上一轮 Responses 原生 reasoning 的
+   `ResponsesToolReplay` 回放不在此列：它恢复的是上游原始 item，不是把外来
+   thinking 伪装成原生输出。正常正文、工具声明及调用/结果配对保留，直接 Chat
+   上游的推理字段不受影响。
    新响应的 thinking 仍由结果/流编码器作为推理输出；Responses summary 转
    Messages 时不伪造 Anthropic 签名。旧会话已经保存成正文的推理不会自动还原，
    不要靠删除标记或输出去重冒充修复，复测使用干净会话。
@@ -404,9 +433,12 @@ Gemini 是新公共协议，不是某个既有 wire 的方言，因此它在
 - **流式由方法名决定**：`POST /v1beta/models/{model}:generateContent` 与
   `:streamGenerateContent` 是同一 body 的两个方法。路由在 dispatch 前把
   `stream` 写进 payload，下游 codec/adapter 只读该字段。
-- **签名用途不同**：Gemini 用 `thoughtSignature` 标记 thought part，只能回放给
-  Gemini（`feature.source.wire !== "gemini"` 时预检 `drop`）。反向也成立：
-  Anthropic 签名不能当作 `thoughtSignature` 发出去。
+- **签名用途不同**：Gemini 用 `thoughtSignature` 标记 thought part，也可出现在
+  `functionCall` 与 text part 上，只能回放给同一 Gemini wire 和 issuer
+  （`IRPartSignature` / thinking `source.wire !== "gemini"` 时预检 `drop`）。
+  反向也成立：Anthropic/Chat/Responses 签名不能当作 `thoughtSignature` 发出去。
+  流式签名增量同样按 by/issuer 校验；跨协议客户端通过工具 ID 或精确文本恢复的
+  路径见 §3.12 的 `GeminiSignatureReplay`。
 - **工具结果位置不同**：Gemini 用 `functionResponse` part 而非独立 tool 角色，
   且工具结果图片不可表达（`toolResultImages: false`）→ 当前轮 `reject`。
 - **`google_search` 只表达意图**：接地检索的结果以 `groundingMetadata` 返回，

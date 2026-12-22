@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 
 import type {
   CopilotStreamEventLike,
@@ -7,6 +8,7 @@ import type {
 } from "~/services/protocols/responses/types"
 import type {
   IRPart,
+  IRSealedReasoning,
   IRUsage,
   RequestIR,
   ResultIR,
@@ -28,8 +30,49 @@ import {
 } from "./result"
 
 import { asRecord, asString } from "~/lib/json-shape"
+import {
+  rememberSealedOrigin,
+  withSealedIssuer,
+} from "~/services/ir/opaque-provenance"
 
 type WireRecord = Record<string, unknown>
+
+const RESPONSES_REASONING_DELTA_TYPES = new Set([
+  "response.reasoning_summary_text.delta",
+  "response.reasoning_text.delta",
+])
+
+const RESPONSES_DELTA_TYPES = new Set([
+  "response.output_text.delta",
+  "response.refusal.delta",
+  "response.refusal.done",
+  "response.reasoning_summary_text.delta",
+  "response.reasoning_text.delta",
+  "response.function_call_arguments.delta",
+])
+
+function sealedReasoningFromItem(
+  item: WireRecord | undefined,
+  source: ResultIR["source"],
+): IRSealedReasoning | undefined {
+  if (!item || !asString(item.encrypted_content)) return undefined
+  const sealed = withSealedIssuer({
+    by: "responses",
+    ...(source.issuer && { issuer: source.issuer }),
+    payload: { ...item },
+  })
+  rememberSealedOrigin(sealed)
+  return sealed
+}
+
+function sameSealed(
+  left: IRSealedReasoning | undefined,
+  right: IRSealedReasoning | undefined,
+): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  return left.by === right.by && isDeepStrictEqual(left.payload, right.payload)
+}
 
 interface StreamPart {
   id: string
@@ -102,7 +145,15 @@ function decodeAddedPart(
   source: ResultIR["source"],
 ): IRPart | undefined {
   if (item.type === "message") return { type: "text", text: "" }
-  if (item.type === "reasoning") return { type: "thinking", text: "", source }
+  if (item.type === "reasoning") {
+    const sealed = sealedReasoningFromItem(item, source)
+    return {
+      type: "thinking",
+      text: "",
+      source,
+      ...(sealed && { sealed }),
+    }
+  }
   if (item.type !== "function_call") return undefined
   const namespace = asString(item.namespace)
   const name = asString(item.name) ?? "unknown_function"
@@ -120,6 +171,7 @@ function* terminalMissingEvents(
   populated: ReadonlySet<number>,
   startIndex: number,
   imageIndices: ReadonlyMap<string, number>,
+  source: ResultIR["source"],
 ): Iterable<StreamEvent> {
   let nextIndex = startIndex
   for (const [outputIndex, item] of (response.output ?? []).entries()) {
@@ -130,7 +182,10 @@ function* terminalMissingEvents(
         && populated.has(imageIndices.get(item.id) ?? -1))
     )
       continue
-    const missing = decodeResponsesResult({ ...response, output: [item] })
+    const missing = decodeResponsesResult(
+      { ...response, output: [item] },
+      { issuer: source.issuer },
+    )
     for (const part of missing.parts) {
       const index = nextIndex++
       const partId = `terminal_${index}`
@@ -250,6 +305,16 @@ function* finishResponsePart(
   if (current.part.type === "thinking") {
     current.itemId ??= asString(item?.id)
     if (current.itemId) reasoningIndices.set(current.itemId, index)
+    const sealed = sealedReasoningFromItem(item, current.part.source)
+    if (sealed && !sameSealed(current.part.sealed, sealed)) {
+      current.part = { ...current.part, sealed }
+      yield {
+        type: "part_delta",
+        partId: current.id,
+        index,
+        delta: { type: "sealed", sealed },
+      }
+    }
     // An empty done is not authoritative; completion may carry the full thought.
     if (!item || !getResponsesReasoningText(item)) return
     yield* completeReasoningText(current, index, item)
@@ -288,12 +353,23 @@ function* completeTerminalParts(
           reasoningIndices,
           completedReasoning,
         ) ?? index
-      yield* completeReasoningText(
-        completedReasoning.get(key),
-        key,
-        asRecord(item),
-        true,
-      )
+      const completed = completedReasoning.get(key)
+      if (item.type === "reasoning" && completed?.part.type === "thinking") {
+        const sealed = sealedReasoningFromItem(
+          asRecord(item),
+          completed.part.source,
+        )
+        if (sealed && !sameSealed(completed.part.sealed, sealed)) {
+          completed.part = { ...completed.part, sealed }
+          yield {
+            type: "part_delta",
+            partId: completed.id,
+            index: key,
+            delta: { type: "sealed", sealed },
+          }
+        }
+      }
+      yield* completeReasoningText(completed, key, asRecord(item), true)
       if (started.get(key)?.part.type === "thinking") {
         yield* finishResponsePart(
           started,
@@ -384,9 +460,15 @@ function* completeOutputItem(
     if (
       !started.has(index)
       && !completedReasoning.has(index)
-      && getResponsesReasoningText(item)
+      && (getResponsesReasoningText(item) || asString(item.encrypted_content))
     ) {
-      const part: IRPart = { type: "thinking", text: "", source }
+      const sealed = sealedReasoningFromItem(item, source)
+      const part: IRPart = {
+        type: "thinking",
+        text: "",
+        source,
+        ...(sealed && { sealed }),
+      }
       const partId = asString(item.id) ?? `thinking_${index}`
       started.set(index, { id: partId, part, itemId: asString(item.id) })
       yield { type: "part_start", partId, index, part }
@@ -408,8 +490,13 @@ function* completeOutputItem(
 export async function* decodeResponsesStream(
   stream: AsyncIterable<CopilotStreamEventLike>,
   model: string,
+  options: { issuer?: string } = {},
 ): AsyncIterable<StreamEvent> {
-  const source = { wire: "responses" as const, model }
+  const source = {
+    wire: "responses" as const,
+    model,
+    ...(options.issuer && { issuer: options.issuer }),
+  }
   const started = new Map<number, StreamPart>()
   const completedReasoning = new Map<number, StreamPart>()
   // Retain completed IDs too: repeated unindexed done must resolve to the same part.
@@ -422,6 +509,65 @@ export async function* decodeResponsesStream(
   let nextIndex = 0
   let nextReasoningIndex = -1
   let responseId = ""
+  function* handleDelta(
+    wire: WireRecord,
+    type: string,
+    reasoningDelta: boolean,
+  ): Generator<StreamEvent> {
+    const index =
+      (reasoningDelta ?
+        findReasoningIndex(wire, started, reasoningIndices)
+      : undefined)
+      ?? number(wire.output_index)
+      ?? (reasoningDelta ? nextReasoningIndex-- : 0)
+    nextIndex = Math.max(nextIndex, index + 1)
+    let current = started.get(index)
+    if (
+      !current
+      && [
+        "response.output_text.delta",
+        "response.refusal.delta",
+        "response.refusal.done",
+      ].includes(type)
+    ) {
+      const partId = `text_${index}`
+      const part: IRPart = { type: "text", text: "" }
+      current = { id: partId, part }
+      started.set(index, current)
+      yield { type: "part_start", partId, index, part }
+    }
+    if (!current && reasoningDelta) {
+      const partId = `thinking_${index}`
+      const part: IRPart = { type: "thinking", text: "", source }
+      current = { id: partId, part }
+      started.set(index, current)
+      yield { type: "part_start", partId, index, part }
+    }
+    if (!current) return
+    if (reasoningDelta && !current.itemId) {
+      current.itemId = asString(wire.item_id)
+      if (current.itemId) reasoningIndices.set(current.itemId, index)
+    }
+    const refusal =
+      type === "response.refusal.delta" || type === "response.refusal.done"
+    const delta = refusal ? refusalDelta(wire, refusals) : asString(wire.delta)
+    if (refusal) refused = true
+    if (!delta) return
+    if (!reasoningDelta) populated.add(index)
+    const deltaEvent: StreamEvent & { type: "part_delta" } = {
+      type: "part_delta",
+      partId: current.id,
+      index,
+      delta:
+        type === "response.function_call_arguments.delta" ?
+          { type: "tool_arguments", text: delta }
+        : reasoningDelta ? { type: "thinking", text: delta }
+        : { type: "text", text: delta },
+    }
+    if (current.part.type !== "text")
+      current.part = updatePart(current.part, deltaEvent)
+    yield deltaEvent
+  }
   for await (const raw of stream) {
     if (raw.data === "[DONE]") break
     const wire = parse(raw.data)
@@ -483,76 +629,9 @@ export async function* decodeResponsesStream(
       yield { type: "part_start", partId, index, part }
       continue
     }
-    const reasoningDelta = [
-      "response.reasoning_summary_text.delta",
-      "response.reasoning_text.delta",
-    ].includes(type)
-    if (
-      [
-        "response.output_text.delta",
-        "response.refusal.delta",
-        "response.refusal.done",
-        "response.reasoning_summary_text.delta",
-        "response.reasoning_text.delta",
-        "response.function_call_arguments.delta",
-      ].includes(type)
-    ) {
-      const index =
-        (reasoningDelta ?
-          findReasoningIndex(wire, started, reasoningIndices)
-        : undefined)
-        ?? number(wire.output_index)
-        ?? (reasoningDelta ? nextReasoningIndex-- : 0)
-      nextIndex = Math.max(nextIndex, index + 1)
-      let current = started.get(index)
-      if (
-        !current
-        && [
-          "response.output_text.delta",
-          "response.refusal.delta",
-          "response.refusal.done",
-        ].includes(type)
-      ) {
-        const partId = `text_${index}`
-        const part: IRPart = { type: "text", text: "" }
-        current = { id: partId, part }
-        started.set(index, current)
-        yield { type: "part_start", partId, index, part }
-      }
-      if (!current && reasoningDelta) {
-        const partId = `thinking_${index}`
-        const part: IRPart = { type: "thinking", text: "", source }
-        current = { id: partId, part }
-        started.set(index, current)
-        yield { type: "part_start", partId, index, part }
-      }
-      if (!current) continue
-      if (reasoningDelta && !current.itemId) {
-        current.itemId = asString(wire.item_id)
-        if (current.itemId) reasoningIndices.set(current.itemId, index)
-      }
-      const refusal =
-        type === "response.refusal.delta" || type === "response.refusal.done"
-      const delta =
-        refusal ? refusalDelta(wire, refusals) : asString(wire.delta)
-      if (refusal) {
-        refused = true
-      }
-      if (!delta) continue
-      if (!reasoningDelta) populated.add(index)
-      const deltaEvent: StreamEvent & { type: "part_delta" } = {
-        type: "part_delta",
-        partId: current.id,
-        index,
-        delta:
-          type === "response.function_call_arguments.delta" ?
-            { type: "tool_arguments", text: delta }
-          : reasoningDelta ? { type: "thinking", text: delta }
-          : { type: "text", text: delta },
-      }
-      if (current.part.type !== "text")
-        current.part = updatePart(current.part, deltaEvent)
-      yield deltaEvent
+    const reasoningDelta = RESPONSES_REASONING_DELTA_TYPES.has(type)
+    if (RESPONSES_DELTA_TYPES.has(type)) {
+      yield* handleDelta(wire, type, reasoningDelta)
       continue
     }
     if (type === "response.function_call_arguments.done") {
@@ -592,6 +671,7 @@ export async function* decodeResponsesStream(
           populated,
           nextIndex,
           imageIndices,
+          source,
         )
         if (result.usage) yield { type: "usage", usage: result.usage }
         yield {
@@ -629,6 +709,8 @@ function updatePart(
     return { ...part, text: part.text + delta.delta.text }
   if (part.type === "thinking" && delta.delta.type === "thinking")
     return { ...part, text: part.text + delta.delta.text }
+  if (part.type === "thinking" && delta.delta.type === "sealed")
+    return { ...part, sealed: delta.delta.sealed }
   if (part.type === "tool_call" && delta.delta.type === "tool_arguments")
     return { ...part, arguments: part.arguments + delta.delta.text }
   return part
@@ -671,6 +753,90 @@ function addedItem(part: IRPart, partId: string): WireRecord | undefined {
   }
 }
 
+interface ResponsesSearchCallState {
+  pending?: { index: number; partId: string }
+}
+
+function responsesFlushPendingSearchCall(
+  parts: Map<number, IRPart>,
+  responseId: string,
+  search: ResponsesSearchCallState,
+): CopilotStreamEventLike | undefined {
+  const pending = search.pending
+  if (!pending) return undefined
+  search.pending = undefined
+  const part = parts.get(pending.index)
+  if (part?.type !== "server_tool_use") return undefined
+  return event("response.output_item.done", {
+    response_id: responseId,
+    output_index: pending.index,
+    item: webSearchCallItem(part, pending.partId),
+  })
+}
+
+function* responsesPartStartEvents(input: {
+  current: Extract<StreamEvent, { type: "part_start" }>
+  request?: RequestIR | ResponsesPayload
+  parts: Map<number, IRPart>
+  responseId: string
+  search: ResponsesSearchCallState
+}): Generator<CopilotStreamEventLike> {
+  const { current, request, parts, responseId, search } = input
+  // A search's sources arrive as a separate `web_search_result` part right
+  // after the call, but Responses reports both in one item — so the call's
+  // `output_item.done` is deferred until the result has been merged in.
+  const pendingDone = responsesFlushPendingSearchCall(parts, responseId, search)
+  if (pendingDone) yield pendingDone
+  const part = restoreResponsesToolNamespace(current.part, request)
+  if (
+    part.type === "thinking"
+    && part.sealed
+    && part.sealed.by !== "responses"
+    && !part.text
+    && !part.signature
+  )
+    return
+  parts.set(
+    current.index,
+    part.type === "image" ? { ...part, id: part.id ?? current.partId } : part,
+  )
+  if (part.type === "server_tool_use") {
+    yield event("response.output_item.added", {
+      response_id: responseId,
+      output_index: current.index,
+      item: webSearchCallItem(part, current.partId),
+    })
+    search.pending = { index: current.index, partId: current.partId }
+    return
+  }
+  if (part.type === "web_search_result") {
+    // Merged into the stashed call when its `done` event flushes.
+    const pending = search.pending
+    const stashed = pending ? parts.get(pending.index) : undefined
+    if (
+      stashed
+      && pending
+      && stashed.type === "server_tool_use"
+      && stashed.id === part.toolUseId
+    ) {
+      parts.set(pending.index, {
+        ...stashed,
+        input: JSON.stringify(
+          webSearchCallItem(stashed, pending.partId, part.results).action,
+        ),
+      })
+    }
+    return
+  }
+  const item = addedItem(part, current.partId)
+  if (item)
+    yield event("response.output_item.added", {
+      response_id: responseId,
+      output_index: current.index,
+      item,
+    })
+}
+
 /** Encode IR events incrementally, retaining the final Responses snapshot. */
 export async function* encodeResponsesStream(
   stream: AsyncIterable<StreamEvent>,
@@ -687,7 +853,7 @@ export async function* encodeResponsesStream(
   let createdAt: number | undefined
   let usage: IRUsage | undefined
   let started = false
-  let pendingSearchCall: { index: number; partId: string } | undefined
+  const search: ResponsesSearchCallState = {}
   const customInputDelta = (
     index: number,
     partId: string,
@@ -702,19 +868,6 @@ export async function* encodeResponsesStream(
       output_index: index,
       item_id: partId,
       delta: input.slice(sent.length),
-    })
-  }
-  /** Emits the deferred `output_item.done` for a search call, if one is held. */
-  const flushPendingSearchCall = (): CopilotStreamEventLike | undefined => {
-    if (!pendingSearchCall) return undefined
-    const { index, partId } = pendingSearchCall
-    pendingSearchCall = undefined
-    const part = parts.get(index)
-    if (part?.type !== "server_tool_use") return undefined
-    return event("response.output_item.done", {
-      response_id: responseId,
-      output_index: index,
-      item: webSearchCallItem(part, partId),
     })
   }
   const start = (): CopilotStreamEventLike =>
@@ -784,57 +937,13 @@ export async function* encodeResponsesStream(
         continue
       }
       if (current.type === "part_start") {
-        // A search's sources arrive as a separate `web_search_result` part right
-        // after the call, but Responses reports both in one item — so the call's
-        // `output_item.done` is deferred until the result has been merged in.
-        const pendingDone = flushPendingSearchCall()
-        if (pendingDone) yield pendingDone
-        const part = restoreResponsesToolNamespace(current.part, request)
-        parts.set(
-          current.index,
-          part.type === "image" ?
-            { ...part, id: part.id ?? current.partId }
-          : part,
-        )
-        if (part.type === "server_tool_use") {
-          yield event("response.output_item.added", {
-            response_id: responseId,
-            output_index: current.index,
-            item: webSearchCallItem(part, current.partId),
-          })
-          pendingSearchCall = { index: current.index, partId: current.partId }
-          continue
-        }
-        if (part.type === "web_search_result") {
-          // Merged into the stashed call when its `done` event flushes.
-          const stashed =
-            pendingSearchCall ? parts.get(pendingSearchCall.index) : undefined
-          if (
-            stashed
-            && pendingSearchCall
-            && stashed.type === "server_tool_use"
-            && stashed.id === part.toolUseId
-          ) {
-            parts.set(pendingSearchCall.index, {
-              ...stashed,
-              input: JSON.stringify(
-                webSearchCallItem(
-                  stashed,
-                  pendingSearchCall.partId,
-                  part.results,
-                ).action,
-              ),
-            })
-          }
-          continue
-        }
-        const item = addedItem(part, current.partId)
-        if (item)
-          yield event("response.output_item.added", {
-            response_id: responseId,
-            output_index: current.index,
-            item,
-          })
+        yield* responsesPartStartEvents({
+          current,
+          request,
+          parts,
+          responseId,
+          search,
+        })
         continue
       }
       if (current.type === "part_delta") {
@@ -891,8 +1000,7 @@ export async function* encodeResponsesStream(
       }
       if (current.type === "part_end") {
         // A search call's `done` waits for its result part (see above).
-        if (pendingSearchCall && pendingSearchCall.index === current.index)
-          continue
+        if (search.pending && search.pending.index === current.index) continue
         const part = parts.get(current.index)
         const item =
           part ?
@@ -924,7 +1032,12 @@ export async function* encodeResponsesStream(
             output_index: current.index,
             item: {
               ...item,
-              id: part?.type === "image" ? part.id : current.partId,
+              id:
+                part?.type === "image" ? part.id
+                : part?.type === "thinking" && part.sealed?.by === "responses" ?
+                  (asString(asRecord(part.sealed.payload)?.id)
+                  ?? current.partId)
+                : current.partId,
             },
           })
         continue
@@ -934,7 +1047,11 @@ export async function* encodeResponsesStream(
         continue
       }
       if (current.type === "message_end") {
-        const pendingDone = flushPendingSearchCall()
+        const pendingDone = responsesFlushPendingSearchCall(
+          parts,
+          responseId,
+          search,
+        )
         if (pendingDone) yield pendingDone
         const result: ResultIR = {
           id: responseId,

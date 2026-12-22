@@ -39,7 +39,7 @@ function sameCall(left: Item, right: Item): boolean {
   }
 }
 
-/** Carries a Responses upstream's own reasoning through standard Chat tool IDs. */
+/** Carries a Responses upstream's own reasoning through standard Chat/Messages tool IDs. */
 export class ResponsesToolReplay {
   private readonly token = randomBytes(16).toString("hex")
   private readonly items = new Map<number, Item>()

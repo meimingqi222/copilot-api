@@ -3,14 +3,20 @@ import { asRecord, asString } from "~/lib/json-shape"
 import type {
   DecodeLoss,
   IRPart,
+  IRSealedReasoning,
   IRTextPart,
   IRToolResultContent,
 } from "~/services/ir/types"
+import {
+  lookupSignatureOrigin,
+  withSealedIssuer,
+} from "~/services/ir/opaque-provenance"
 
 interface ContentContext {
   role: "user" | "assistant" | "tool"
   path: string
   losses: Array<DecodeLoss>
+  issuer?: string
 }
 
 function cacheControl(
@@ -91,7 +97,7 @@ function decodeBlock(
   }
   if (block.type === "image" || block.type === "document")
     return mediaPart(block)
-  if (context.role === "assistant") return assistantBlock(block)
+  if (context.role === "assistant") return assistantBlock(block, context)
   if (context.role === "user" && block.type === "tool_result") {
     if (typeof block.tool_use_id !== "string" || !block.tool_use_id)
       throw new LocalPayloadUnsupportedError("Malformed Messages tool_result")
@@ -140,16 +146,44 @@ function decodeBlock(
   return undefined
 }
 
-function assistantBlock(block: Record<string, unknown>): IRPart | undefined {
+function assistantBlock(
+  block: Record<string, unknown>,
+  context: ContentContext,
+): IRPart | undefined {
   if (block.type === "thinking") {
     if (typeof block.thinking !== "string")
       throw new LocalPayloadUnsupportedError("Malformed Messages thinking")
     const signature = asString(block.signature)
+    const origin = lookupSignatureOrigin(signature)
+    const issuer = context.issuer ?? origin?.issuer
     return {
       type: "thinking",
       text: block.thinking,
-      source: { wire: "messages" },
+      source: {
+        wire: origin?.wire ?? "messages",
+        ...(issuer && { issuer }),
+      },
       ...(signature ? { signature, signedText: block.thinking } : {}),
+    }
+  }
+  if (block.type === "redacted_thinking") {
+    const data = asString(block.data)
+    if (!data)
+      throw new LocalPayloadUnsupportedError(
+        "Malformed Messages redacted_thinking",
+      )
+    const sealed: IRSealedReasoning = withSealedIssuer({
+      by: "messages",
+      payload: { ...block, type: "redacted_thinking", data },
+    })
+    return {
+      type: "thinking",
+      text: "",
+      sealed,
+      source: {
+        wire: "messages",
+        ...(sealed.issuer && { issuer: sealed.issuer }),
+      },
     }
   }
   if (block.type === "tool_use" || block.type === "server_tool_use") {
@@ -174,6 +208,5 @@ function assistantBlock(block: Record<string, unknown>): IRPart | undefined {
       arguments: JSON.stringify(block.input ?? {}),
     }
   }
-  // redacted_thinking is opaque; it must never fall into the tool-call case.
   return undefined
 }

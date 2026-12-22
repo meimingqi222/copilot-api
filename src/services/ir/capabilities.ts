@@ -6,6 +6,7 @@ import {
 import type {
   ConversionPlan,
   IRPart,
+  IRSealedReasoning,
   IRSource,
   IRToolChoice,
   IRWire,
@@ -23,7 +24,8 @@ type RequestFeatureKind =
   | "file_id"
   | "signed_thinking"
   | "unsigned_thinking"
-  | "encrypted_reasoning"
+  | "sealed_reasoning"
+  | "part_signature"
   | "cache_control"
   | "namespace_tool"
   | "allowed_tools"
@@ -42,6 +44,9 @@ interface RequestFeature {
   source?: IRSource
   /** False means the thinking text changed after its signature was issued. */
   replayable?: boolean
+  sealedBy?: IRSealedReasoning["by"]
+  signatureWire?: IRWire
+  signatureIssuer?: string
 }
 
 /** Wire support is a baseline; connection/model overrides belong in TargetCapabilities. */
@@ -51,7 +56,7 @@ interface WireCapabilities {
   files: boolean
   fileIds: boolean
   signedThinking: boolean
-  encryptedReasoning: boolean
+  sealedReasoning: boolean
   cacheControl: boolean
   namespaceTools: boolean
   allowedTools: boolean
@@ -73,7 +78,7 @@ export const WIRE_CAPABILITIES: Readonly<
     files: false,
     fileIds: false,
     signedThinking: false,
-    encryptedReasoning: false,
+    sealedReasoning: true,
     cacheControl: false,
     namespaceTools: false,
     allowedTools: false,
@@ -88,7 +93,7 @@ export const WIRE_CAPABILITIES: Readonly<
     files: false,
     fileIds: false,
     signedThinking: true,
-    encryptedReasoning: false,
+    sealedReasoning: true,
     cacheControl: true,
     namespaceTools: false,
     allowedTools: false,
@@ -105,7 +110,7 @@ export const WIRE_CAPABILITIES: Readonly<
     files: true,
     fileIds: true,
     signedThinking: false,
-    encryptedReasoning: true,
+    sealedReasoning: true,
     cacheControl: false,
     namespaceTools: true,
     allowedTools: true,
@@ -127,7 +132,7 @@ export const WIRE_CAPABILITIES: Readonly<
     files: false,
     fileIds: false,
     signedThinking: true,
-    encryptedReasoning: false,
+    sealedReasoning: false,
     cacheControl: false,
     namespaceTools: false,
     allowedTools: true,
@@ -179,26 +184,57 @@ function scanPart(
       })
     }
   } else if (part.type === "thinking") {
-    result.push({
-      kind: part.signature ? "signed_thinking" : "unsigned_thinking",
-      path,
-      current,
-      source: part.source,
-      replayable:
-        !part.signature
-        || part.signedText === undefined
-        || part.signedText === part.text,
-    })
-    if (part.encryptedContent) {
+    if (part.text || part.signature || !part.sealed) {
       result.push({
-        kind: "encrypted_reasoning",
+        kind: part.signature ? "signed_thinking" : "unsigned_thinking",
         path,
         current,
         source: part.source,
+        replayable:
+          !part.signature
+          || part.signedText === undefined
+          || part.signedText === part.text,
       })
     }
-  } else if (part.type === "text" && part.cacheControl) {
-    result.push({ kind: "cache_control", path, current })
+    if (part.sealed) {
+      result.push({
+        kind: "sealed_reasoning",
+        path: `${path}.sealed`,
+        current,
+        source: {
+          wire: part.sealed.by,
+          ...(part.sealed.issuer && { issuer: part.sealed.issuer }),
+        },
+        sealedBy: part.sealed.by,
+      })
+    }
+  } else if (part.type === "text") {
+    if (part.cacheControl) result.push({ kind: "cache_control", path, current })
+    if (part.signature) {
+      result.push({
+        kind: "part_signature",
+        path: `${path}.signature`,
+        current,
+        source: {
+          wire: part.signature.by,
+          ...(part.signature.issuer && { issuer: part.signature.issuer }),
+        },
+        signatureWire: part.signature.by,
+        signatureIssuer: part.signature.issuer,
+      })
+    }
+  } else if (part.type === "tool_call" && part.signature) {
+    result.push({
+      kind: "part_signature",
+      path: `${path}.signature`,
+      current,
+      source: {
+        wire: part.signature.by,
+        ...(part.signature.issuer && { issuer: part.signature.issuer }),
+      },
+      signatureWire: part.signature.by,
+      signatureIssuer: part.signature.issuer,
+    })
   } else if (part.type === "tool_result") {
     part.content.forEach((content, index) => {
       const contentPath = `${path}.content[${index}]`
@@ -419,7 +455,8 @@ function recordFeatureLoss(
       break
     case "signed_thinking":
     case "unsigned_thinking":
-    case "encrypted_reasoning":
+    case "sealed_reasoning":
+    case "part_signature":
     case "cache_control":
       recordReasoningLoss(records, target, feature, capabilities)
       break
@@ -440,7 +477,8 @@ type MediaFeatureKind = "image" | "tool_result_image" | "file" | "file_id"
 type ReasoningFeatureKind =
   | "signed_thinking"
   | "unsigned_thinking"
-  | "encrypted_reasoning"
+  | "sealed_reasoning"
+  | "part_signature"
   | "cache_control"
 type ToolFeatureKind =
   | "namespace_tool"
@@ -608,19 +646,60 @@ function recordReasoningLoss(
         )
       }
       break
-    case "encrypted_reasoning":
-      if (
-        target.replayReasoningText
-        || !capabilities.encryptedReasoning
-        || !target.issuer
-        || target.issuer !== feature.source?.issuer
+    case "sealed_reasoning":
+      if (target.replayReasoningText) {
+        record(
+          records,
+          target.wire,
+          feature,
+          "drop",
+          "target cannot replay sealed reasoning as readable text",
+        )
+      } else if (
+        !capabilities.sealedReasoning
+        || target.wire !== feature.sealedBy
       ) {
         record(
           records,
           target.wire,
           feature,
           "drop",
-          "opaque reasoning cannot be replayed to another issuer",
+          "sealed reasoning belongs to another wire",
+        )
+      } else if (
+        target.issuer
+        && feature.source?.issuer
+        && target.issuer !== feature.source.issuer
+      ) {
+        record(
+          records,
+          target.wire,
+          feature,
+          "drop",
+          "sealed reasoning belongs to another issuer",
+        )
+      }
+      break
+    case "part_signature":
+      if (target.wire !== feature.signatureWire) {
+        record(
+          records,
+          target.wire,
+          feature,
+          "drop",
+          "signature is not valid for the target wire",
+        )
+      } else if (
+        target.issuer
+        && feature.signatureIssuer
+        && target.issuer !== feature.signatureIssuer
+      ) {
+        record(
+          records,
+          target.wire,
+          feature,
+          "drop",
+          "part signature belongs to another issuer",
         )
       }
       break

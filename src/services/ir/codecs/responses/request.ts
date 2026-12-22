@@ -24,6 +24,10 @@ import {
 
 import { asRecord, asString } from "~/lib/json-shape"
 import {
+  sealedReplayable,
+  withSealedIssuer,
+} from "~/services/ir/opaque-provenance"
+import {
   customToolArguments,
   customToolDescription,
   customToolParameters,
@@ -376,8 +380,15 @@ function decodeGeneration(payload: ResponsesPayload): IRGenerationOptions {
 }
 
 /** Decode Responses input without attributing a reasoning item past an intervening user/tool turn. */
-export function decodeResponsesRequest(payload: ResponsesPayload): RequestIR {
-  const source = { wire: "responses" as const, model: payload.model }
+export function decodeResponsesRequest(
+  payload: ResponsesPayload,
+  options: { issuer?: string } = {},
+): RequestIR {
+  const source = {
+    wire: "responses" as const,
+    model: payload.model,
+    ...(options.issuer && { issuer: options.issuer }),
+  }
   const instructions: RequestIR["instructions"] =
     payload.instructions ?
       [
@@ -438,14 +449,21 @@ export function decodeResponsesRequest(payload: ResponsesPayload): RequestIR {
     }
     if (item.type === "reasoning") {
       const summary = getResponsesReasoningText(item)
-      if (summary || asString(item.encrypted_content)) {
+      const encrypted = asString(item.encrypted_content)
+      if (summary || encrypted) {
+        const sealed =
+          encrypted ?
+            withSealedIssuer({
+              by: "responses",
+              ...(options.issuer && { issuer: options.issuer }),
+              payload: { ...item },
+            })
+          : undefined
         pendingReasoning.push({
           type: "thinking",
           text: summary,
           source,
-          ...(asString(item.encrypted_content) ?
-            { encryptedContent: asString(item.encrypted_content) }
-          : {}),
+          ...(sealed && { sealed }),
         })
       }
       continue
@@ -834,8 +852,9 @@ function* splitToolResultTurns(turns: Array<IRTurn>): Iterable<IRTurn> {
 /** Opaque replay material stays on its originating wire. */
 function encodeResponsesTurns(
   turns: Array<IRTurn>,
-  replayReasoningText = false,
+  options: { replayReasoningText?: boolean; issuer?: string } = {},
 ): Array<RecordValue> {
+  const replayReasoningText = options.replayReasoningText === true
   const items: Array<RecordValue> = []
   for (const turn of splitToolResultTurns(turns)) {
     if (turn.role === "tool") {
@@ -878,19 +897,27 @@ function encodeResponsesTurns(
             })
           continue
         }
+        if (
+          part.sealed?.by === "responses"
+          && part.source.wire === "responses"
+          && sealedReplayable(part.sealed, "responses", options.issuer)
+        ) {
+          const payload = asRecord(part.sealed.payload)
+          if (
+            payload?.type === "reasoning"
+            && typeof payload.encrypted_content === "string"
+            && payload.encrypted_content
+          ) {
+            items.push({ ...payload })
+            continue
+          }
+        }
         // Foreign thinking is not published prose or native replay material.
         // Preflight records its omission; never invent a summary or ciphertext.
-        if (
-          part.source.wire === "responses"
-          && (part.text || part.encryptedContent)
-        ) {
+        if (part.source.wire === "responses" && part.text) {
           items.push({
             type: "reasoning",
-            summary:
-              part.text ? [{ type: "summary_text", text: part.text }] : [],
-            ...(part.encryptedContent ?
-              { encrypted_content: part.encryptedContent }
-            : {}),
+            summary: [{ type: "summary_text", text: part.text }],
           })
         }
       }
@@ -914,7 +941,7 @@ function encodeResponsesTurns(
 /** Encode conversation history and generation options into Responses wire. */
 export function encodeResponsesRequest(
   ir: RequestIR,
-  options: { replayReasoningText?: boolean } = {},
+  options: { replayReasoningText?: boolean; issuer?: string } = {},
 ): ResponsesPayload {
   const generation = ir.generation
   const tools = ir.tools ?? []
@@ -929,7 +956,7 @@ export function encodeResponsesRequest(
   ).response_format
   const payload: RecordValue = {
     model: ir.model,
-    input: encodeResponsesTurns(ir.turns, options.replayReasoningText),
+    input: encodeResponsesTurns(ir.turns, options),
     service_tier: readOpenAIServiceTier(generation?.serviceTier),
     ...(ir.instructions.length ?
       {

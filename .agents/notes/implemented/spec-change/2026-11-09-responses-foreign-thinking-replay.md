@@ -28,15 +28,16 @@ portable replay contract for foreign Chat thought text. Direct Chat targets keep
 historical reasoning extensions. New response reasoning remains a separate output
 channel. Native Responses clients keep their existing replay behavior.
 
-Chat clients cannot carry the original Responses reasoning item, so the reverse
-translation must preserve its provenance outside Chat text. For Chat → generic
-Responses, `src/services/protocols/responses-tool-replay.ts` asks for
-`reasoning.encrypted_content`, saves original reasoning/function-call items in
-the existing PersistentTTLMap mechanism, and gives each call a random bounded
-Chat-compatible reference ID. On the next request, a reference recovers only the
-same caller/connection/protocol/base URL/credential id/credential value/model's
-batch. Credential values contribute only a hash to the scope. No explicit session
-header is required, and concurrent conversations do not share a latest-turn slot.
+Chat and Messages clients cannot carry the original Responses reasoning item, so
+the reverse translation must preserve its provenance outside their text. For
+Chat/Messages → generic Responses, `src/services/protocols/responses-tool-replay.ts`
+asks for `reasoning.encrypted_content`, saves original reasoning/function-call
+items in the existing PersistentTTLMap mechanism, and gives each call a random
+bounded Chat/Messages-compatible reference ID. On the next request, a reference
+recovers only the same caller/connection/protocol/base URL/credential id/credential
+value/model's batch. Credential values contribute only a hash to the scope. No
+explicit session header is required, and concurrent conversations do not share
+a latest-turn slot.
 
 The next upstream input gets the original call IDs and native call snapshots,
 with reasoning ahead of the corresponding calls and deduplicated across parallel
@@ -52,6 +53,12 @@ their original IDs. Final native items are saved before completion is forwarded.
 A complete item carrying
 ciphertext is retained when a terminal summary-only snapshot omits that field.
 Raw ciphertext never goes into a custom Chat field or into assistant prose.
+The Responses stream codec carries `encrypted_content` from `output_item.done`
+and terminal snapshots as a thinking-part delta, so an IR round-trip keeps the
+seal for a Responses encoder instead of only the non-streaming result decoder
+having it. The general sealed-reasoning IR representation and its wire/issuer
+replay policy are owned by
+`2026-12-22-sealed-reasoning-and-gemini-signatures.md`.
 Failed/incomplete responses do not publish replay state. Missing, expired,
 oversized or out-of-scope entries leave the Chat call/result IDs paired and do
 not inject state. The versioned cache is limited to 256 batches of at most
@@ -157,6 +164,10 @@ is deliberately not adopted.
   opaque-only reasoning, original IDs/argument snapshots, and JSON reserialization.
   It covers non-streaming, incremental SSE, terminal-only SSE, early tools with
   terminal-only reasoning and snapshots that omit previously delivered ciphertext.
+- `tests/messages-via-responses.test.ts::Messages tool rounds recover native Responses reasoning`
+  covers the same tool-call replay path for a Messages client, streamed and whole.
+- `tests/ir-responses.test.ts::Responses stream codec preserves encrypted_content through decode and encode`
+  checks sealed reasoning survives the streaming IR codec and terminal snapshots.
 - `tests/messages-via-responses.test.ts::early streamed tool references stay stable`
   checks stable added/done/terminal IDs, completed-only publication, no-reasoning
   cache misses and failed/incomplete controls.

@@ -205,6 +205,98 @@ describe("Responses IR request codec", () => {
     )
   })
 
+  test("Responses encrypted reasoning replays only to the same Responses issuer", () => {
+    const reasoning = {
+      id: "rs_issuer_1",
+      type: "reasoning",
+      summary: [{ type: "summary_text", text: "private thought" }],
+      encrypted_content: "responses-cipher-issuer-1",
+      status: "completed",
+    }
+    const result = decodeResponsesResult(
+      {
+        id: "resp_issuer",
+        model: "gpt-responses",
+        status: "completed",
+        output: [
+          reasoning,
+          { type: "message", role: "assistant", content: [] },
+        ],
+      } as unknown as ResponsesResponse,
+      { issuer: "responses-a" },
+    )
+    expect(result.parts[0]).toEqual({
+      type: "thinking",
+      text: "private thought",
+      id: "rs_issuer_1",
+      sealed: {
+        by: "responses",
+        issuer: "responses-a",
+        payload: reasoning,
+      },
+      source: {
+        wire: "responses",
+        model: "gpt-responses",
+        issuer: "responses-a",
+      },
+    })
+    expect(encodeResponsesResult(result).output?.[0]).toEqual(
+      reasoning as never,
+    )
+    const echoed = decodeResponsesRequest(
+      payload([
+        reasoning,
+        {
+          type: "function_call",
+          call_id: "call_issuer_replay",
+          name: "read",
+          arguments: "{}",
+        },
+      ]),
+    )
+    expect(echoed.turns[0]?.parts[0]).toMatchObject({
+      type: "thinking",
+      sealed: {
+        by: "responses",
+        issuer: "responses-a",
+        payload: reasoning,
+      },
+    })
+    const request: RequestIR = {
+      model: "gpt-responses",
+      source: { wire: "responses" },
+      instructions: [],
+      turns: [
+        { role: "user", parts: [{ type: "text", text: "go" }] },
+        {
+          role: "assistant",
+          parts: result.parts,
+          source: {
+            wire: "responses",
+            model: "gpt-responses",
+            issuer: "responses-a",
+          },
+        },
+      ],
+    }
+    expect(
+      encodeResponsesRequest(request, { issuer: "responses-a" }).input,
+    ).toContainEqual(reasoning as never)
+    expect(
+      encodeResponsesRequest(request, { issuer: "responses-b" }).input,
+    ).not.toContainEqual(reasoning as never)
+    expect(
+      planTranslation(request, { wire: "responses", issuer: "responses-b" })
+        .losses.records,
+    ).toContainEqual(
+      expect.objectContaining({
+        feature: "sealed_reasoning",
+        action: "drop",
+        reason: "sealed reasoning belongs to another issuer",
+      }),
+    )
+  })
+
   test("hosted tool dropping cannot weaken a required or named tool contract", () => {
     for (const choice of ["required", { type: "function", name: "hosted" }])
       expect(() =>
@@ -1369,7 +1461,9 @@ describe("Responses IR result and stream codec", () => {
       expect(
         events
           .flatMap((event) =>
-            event.type === "part_delta" ? [event.delta.text] : [],
+            event.type === "part_delta" && event.delta.type !== "sealed" ?
+              [event.delta.text]
+            : [],
           )
           .join(""),
       ).toBe("Cannot comply")
@@ -2011,7 +2105,10 @@ describe("Responses IR result and stream codec", () => {
       decoded.push(item)
     expect(
       decoded.some(
-        (item) => item.type === "part_delta" && item.delta.text === "yes",
+        (item) =>
+          item.type === "part_delta"
+          && item.delta.type !== "sealed"
+          && item.delta.text === "yes",
       ),
     ).toBe(true)
     expect(
@@ -2399,8 +2496,14 @@ describe("Responses IR result and stream codec", () => {
     expect(decoded[0]).toMatchObject({ type: "message_start", id: "terminal" })
     expect(
       decoded
-        .filter((item) => item.type === "part_delta")
-        .map((item) => item.delta.text),
+        .filter(
+          (item) => item.type === "part_delta" && item.delta.type !== "sealed",
+        )
+        .map((item) =>
+          item.type === "part_delta" && item.delta.type !== "sealed" ?
+            item.delta.text
+          : "",
+        ),
     ).toEqual(["why", "answer"])
     expect(
       decoded.some(
@@ -2871,4 +2974,130 @@ test("a socket keeps its turns despite store false, scoped to that socket", asyn
   await expect(
     call("after close", "s1", { previous_response_id: first.id }),
   ).rejects.toThrow("previous_response_not_found")
+})
+
+test("Responses stream codec preserves encrypted_content through decode and encode", async () => {
+  const thought = {
+    id: "rs_1",
+    type: "reasoning",
+    summary: [{ type: "summary_text", text: "thought" }],
+    encrypted_content: "sealed-with-text",
+    status: "completed",
+  }
+  const sealed = {
+    id: "rs_2",
+    type: "reasoning",
+    summary: [],
+    encrypted_content: "sealed-only",
+    status: "completed",
+  }
+  const message = {
+    id: "msg_1",
+    type: "message",
+    role: "assistant",
+    status: "completed",
+    content: [{ type: "output_text", text: "answer" }],
+  }
+  const upstream = [
+    {
+      type: "response.created",
+      response: {
+        id: "resp_1",
+        object: "response",
+        status: "in_progress",
+        model: "test-model",
+        output: [],
+      },
+    },
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { id: "rs_1", type: "reasoning", summary: [] },
+    },
+    {
+      type: "response.reasoning_summary_text.delta",
+      item_id: "rs_1",
+      output_index: 0,
+      summary_index: 0,
+      delta: "thought",
+    },
+    { type: "response.output_item.done", output_index: 0, item: thought },
+    {
+      type: "response.output_item.added",
+      output_index: 1,
+      item: { id: "rs_2", type: "reasoning", summary: [] },
+    },
+    { type: "response.output_item.done", output_index: 1, item: sealed },
+    {
+      type: "response.output_item.added",
+      output_index: 2,
+      item: {
+        id: "msg_1",
+        type: "message",
+        role: "assistant",
+        status: "in_progress",
+        content: [],
+      },
+    },
+    {
+      type: "response.output_text.delta",
+      item_id: "msg_1",
+      output_index: 2,
+      content_index: 0,
+      delta: "answer",
+    },
+    { type: "response.output_item.done", output_index: 2, item: message },
+    {
+      type: "response.completed",
+      response: {
+        id: "resp_1",
+        object: "response",
+        status: "completed",
+        model: "test-model",
+        output: [thought, sealed, message],
+        usage: { input_tokens: 1, output_tokens: 2 },
+      },
+    },
+  ]
+  async function* source() {
+    for (const event of upstream) yield { data: JSON.stringify(event) }
+  }
+  const events: Array<StreamEvent> = []
+  for await (const event of decodeResponsesStream(source(), "test-model"))
+    events.push(event)
+  const sealedDeltas = events.flatMap((event) =>
+    event.type === "part_delta" && event.delta.type === "sealed" ?
+      [event.delta.sealed]
+    : [],
+  )
+  expect(
+    sealedDeltas.map((sealed) => [sealed.by, sealed.payload.encrypted_content]),
+  ).toEqual([
+    ["responses", "sealed-with-text"],
+    ["responses", "sealed-only"],
+  ])
+  const frames: Array<{ data?: string }> = []
+  async function* replay() {
+    for (const event of events) yield event
+  }
+  for await (const frame of encodeResponsesStream(replay())) frames.push(frame)
+  const packets = frames.map(
+    (frame) => JSON.parse(frame.data ?? "") as Record<string, unknown>,
+  )
+  const done = packets
+    .filter((packet) => packet.type === "response.output_item.done")
+    .map((packet) => packet.item as Record<string, unknown>)
+    .filter((item) => item.type === "reasoning")
+  expect(done.map((item) => item.encrypted_content)).toEqual([
+    "sealed-with-text",
+    "sealed-only",
+  ])
+  const completed = packets.find(
+    (packet) => packet.type === "response.completed",
+  ) as { response?: { output?: Array<Record<string, unknown>> } } | undefined
+  expect(
+    completed?.response?.output
+      ?.filter((item) => item.type === "reasoning")
+      .map((item) => item.encrypted_content),
+  ).toEqual(["sealed-with-text", "sealed-only"])
 })

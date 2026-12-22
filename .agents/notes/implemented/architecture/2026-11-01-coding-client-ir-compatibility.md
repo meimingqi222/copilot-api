@@ -66,8 +66,11 @@ client receives a function call it cannot execute.
 Native same-wire adapters keep their own pass-through behavior. Translation
 cannot decrypt OpenAI compaction or Anthropic redacted thinking, cannot run hosted
 tools on unrelated providers, and cannot enforce a custom grammar at the target;
-the grammar is included in the function description. These boundaries do not
-authorize invented ciphertext, signatures or silent removal of required files.
+the grammar is included in the function description. Anthropic redacted thinking
+is retained as sealed opaque replay material under the wire/issuer contract in
+`2026-12-22-sealed-reasoning-and-gemini-signatures.md`; it is never decoded or
+replayed outside Messages. These boundaries do not authorize invented ciphertext,
+signatures or silent removal of required files.
 
 Coverage: `tests/ir-responses.test.ts`, `tests/ir-messages-chat.test.ts`, including
 custom/search calls through a Messages executor in both response modes, Lite

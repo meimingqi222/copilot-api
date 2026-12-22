@@ -40,7 +40,16 @@ preserve media arrays and tool calls. Read content-part reasoning only when no
 top-level spelling carries text. Preserve existing reasoning_details, or create
 them for multiple/signed blocks so each signature stays paired with its text.
 Do not flatten the provider collector or the IR: internal ordered blocks remain
-available to Responses/Messages translation. Streaming normalization is unchanged.
+available to Responses/Messages translation.
+
+The streaming normalizer applies the same content-part rule to each chunk:
+thinking/reasoning parts (including Mistral's ThinkChunk where `thinking` is a
+TextChunk list) become `reasoning_content`, remain paired with any signature in
+`reasoning_details`, and are removed from visible `content`. The Chat stream
+decoder consumes typed content thinking parts in order and consumes every
+`reasoning_details` entry in a chunk as its own block when a signature closes
+the previous one, rather than taking only the first entry. This matches Mistral's
+typed streaming content and OpenRouter's multi-entry `reasoning_details` array.
 
 The aggregator reads `delta.reasoning_content || extractReasoningTextAlias(delta)`,
 matching `normalize.ts` exactly: canonical first, empty string falls through to
@@ -88,6 +97,10 @@ empty canonical field does not shadow a populated alias in either path.
 - `tests/sse-aggregate.test.ts` — `canonical reasoning_content wins over a non-empty alias`, `an empty reasoning_content does not shadow a populated alias`
 - `tests/chat-completions-normalize.test.ts::separates interleaved reasoning from visible text without mutating internal block order`
 - `tests/chat-completions-normalize.test.ts::extracts content-only thinking while preserving media, tools and existing details`
+- `tests/chat-completions-normalize.test.ts::extracts typed content thinking parts in a stream chunk`
+- `tests/chat-completions-normalize.test.ts::normalizes Mistral ThinkChunk content parts`
+- `tests/ir-messages-chat.test.ts::streams Mistral typed thinking chunks in order with their signature`
+- `tests/ir-messages-chat.test.ts::streams each signed reasoning_details block with its own signature`
 - `tests/windsurf-responses-translation.test.ts::Windsurf Chat keeps late reasoning out of visible content`
 
 Proved: before the content-part fix,

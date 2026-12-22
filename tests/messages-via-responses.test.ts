@@ -257,6 +257,165 @@ test.each([
   },
 )
 
+test.each([{ stream: false }, { stream: true }])(
+  "Messages tool rounds recover native Responses reasoning (stream=$stream)",
+  async ({ stream }) => {
+    const sent: Array<Record<string, unknown>> = []
+    const reasoning = {
+      id: "rs_native_0",
+      type: "reasoning",
+      summary: [{ type: "summary_text", text: "native thought" }],
+      encrypted_content: "opaque-native-state",
+      status: "completed",
+    }
+    const call = {
+      id: "fc_0",
+      type: "function_call",
+      call_id: "call_original_0",
+      name: "read",
+      arguments: '{"path":"file"}',
+      status: "completed",
+    }
+    globalThis.fetch = mock((_url: unknown, options?: RequestInit) => {
+      const round = sent.length
+      sent.push(JSON.parse(String(options?.body)) as Record<string, unknown>)
+      const output: Array<Record<string, unknown>> =
+        round === 0 ?
+          [reasoning, call]
+        : [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: "done" }],
+            },
+          ]
+      const body = {
+        id: `resp_${round}`,
+        model: "gpt-responses",
+        status: "completed",
+        output,
+        usage: { input_tokens: 20, output_tokens: 10 },
+      }
+      if (!stream) return Promise.resolve(Response.json(body))
+      const events = output.flatMap((item, output_index) => [
+        {
+          type: "response.output_item.added",
+          output_index,
+          item:
+            item.type === "function_call" ? { ...item, arguments: "" } : item,
+        },
+        { type: "response.output_item.done", output_index, item },
+      ])
+      return Promise.resolve(
+        new Response(
+          [...events, { type: "response.completed", response: body }]
+            .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+            .join(""),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+      )
+    }) as unknown as typeof fetch
+
+    const tools = [
+      {
+        name: "read",
+        description: "Read a file",
+        input_schema: {
+          type: "object",
+          properties: { path: { type: "string" } },
+          required: ["path"],
+        },
+      },
+    ]
+    const ask = async (messages: Array<Record<string, unknown>>) => {
+      const response = await server.fetch(
+        new Request("http://localhost/v1/messages", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: "Bearer messages-native-replay-caller",
+          },
+          body: JSON.stringify({
+            model: "gpt-responses",
+            max_tokens: 256,
+            stream,
+            tools,
+            messages,
+          }),
+        }),
+      )
+      expect(response.status).toBe(200)
+      return response
+    }
+    const first = await ask([{ role: "user", content: "inspect" }])
+    let toolId = ""
+    if (!stream) {
+      const body = (await first.json()) as {
+        content: Array<{ type: string; id?: string }>
+      }
+      toolId = body.content.find((block) => block.type === "tool_use")?.id ?? ""
+    } else {
+      for (const line of (await first.text()).split("\n")) {
+        if (!line.startsWith("data:")) continue
+        const data = line.slice(5).trim()
+        if (data === "[DONE]") continue
+        const event = JSON.parse(data) as {
+          type?: string
+          content_block?: { type?: string; id?: string }
+        }
+        if (
+          event.type === "content_block_start"
+          && event.content_block?.type === "tool_use"
+        )
+          toolId = event.content_block.id ?? ""
+      }
+    }
+    expect(toolId).toMatch(/^call_rp_[a-f0-9]{32}_\d+$/)
+    expect(toolId.length).toBeLessThanOrEqual(64)
+
+    const second = await ask([
+      { role: "user", content: "inspect" },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: toolId,
+            name: "read",
+            input: { path: "file" },
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: toolId, content: "contents" },
+        ],
+      },
+    ])
+    expect(await second.text()).toContain("done")
+    expect(sent[0]?.include).toContain("reasoning.encrypted_content")
+    const input = sent[1]?.input as Array<Record<string, unknown>>
+    expect(input).toContainEqual(reasoning)
+    expect(input).toContainEqual(
+      expect.objectContaining({
+        type: "function_call",
+        call_id: "call_original_0",
+        name: "read",
+        arguments: '{"path":"file"}',
+      }),
+    )
+    expect(input).toContainEqual(
+      expect.objectContaining({
+        type: "function_call_output",
+        call_id: "call_original_0",
+        output: "contents",
+      }),
+    )
+    expect(JSON.stringify(input)).not.toContain("call_rp_")
+  },
+)
+
 test.each([
   { status: "completed", reasoning: true },
   { status: "completed", reasoning: false },

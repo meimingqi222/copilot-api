@@ -23,6 +23,11 @@ import {
 import { asRecord, asString } from "~/lib/json-shape"
 import { getResponsesReasoningText } from "~/services/protocols/responses/types"
 import { customToolInput } from "~/services/ir/codecs/responses/custom-tool"
+import {
+  rememberSealedOrigin,
+  withSealedIssuer,
+} from "~/services/ir/opaque-provenance"
+import type { IRSealedReasoning } from "~/services/ir/types"
 
 type WireRecord = Record<string, unknown>
 
@@ -111,21 +116,36 @@ function decodeStop(response: ResponsesResponse): IRStop {
 }
 
 /** Keep the Responses output order, including each separate reasoning item. */
-export function decodeResponsesResult(response: ResponsesResponse): ResultIR {
-  const source = { wire: "responses" as const, model: response.model }
+export function decodeResponsesResult(
+  response: ResponsesResponse,
+  options: { issuer?: string } = {},
+): ResultIR {
+  const source = {
+    wire: "responses" as const,
+    model: response.model,
+    ...(options.issuer && { issuer: options.issuer }),
+  }
   const parts: Array<IRPart> = []
   for (const raw of response.output ?? []) {
     const item = asRecord(raw)
     if (!item) continue
     if (item.type === "reasoning") {
+      const encrypted = asString(item.encrypted_content)
+      const sealed: IRSealedReasoning | undefined =
+        encrypted ?
+          withSealedIssuer({
+            by: "responses",
+            ...(options.issuer && { issuer: options.issuer }),
+            payload: { ...item },
+          })
+        : undefined
+      rememberSealedOrigin(sealed)
       parts.push({
         type: "thinking",
         text: getResponsesReasoningText(item),
         source,
         ...(asString(item.id) ? { id: asString(item.id) } : {}),
-        ...(asString(item.encrypted_content) ?
-          { encryptedContent: asString(item.encrypted_content) }
-        : {}),
+        ...(sealed && { sealed }),
       })
     } else if (item.type === "message") {
       if (!Array.isArray(item.content)) continue
@@ -210,15 +230,23 @@ function responseItem(
   index: number,
 ): WireRecord | undefined {
   if (part.type === "thinking") {
+    if (part.sealed?.by === "responses" && part.source.wire === "responses") {
+      const payload = asRecord(part.sealed.payload)
+      if (
+        payload?.type === "reasoning"
+        && typeof payload.encrypted_content === "string"
+        && payload.encrypted_content
+      )
+        return {
+          ...payload,
+          id: asString(payload.id) ?? part.id ?? `rs_${responseId}_${index}`,
+        }
+    }
+    if (part.sealed && !part.text && !part.signature) return undefined
     return {
       type: "reasoning",
       id: part.id ?? `rs_${responseId}_${index}`,
       summary: part.text ? [{ type: "summary_text", text: part.text }] : [],
-      // Ciphertext belongs only to the issuer that produced it. A synthesized
-      // summary can be shown to a client, but cannot be replayed as that blob.
-      ...(part.source.wire === "responses" && part.encryptedContent ?
-        { encrypted_content: part.encryptedContent }
-      : {}),
     }
   }
   if (part.type === "tool_call" && part.responsesType === "tool_search") {

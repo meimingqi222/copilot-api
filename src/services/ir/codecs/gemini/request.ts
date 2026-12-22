@@ -17,17 +17,27 @@ import type {
   RequestIR,
 } from "~/services/ir/types"
 
-import { decodeGeminiPart } from "./part"
+import {
+  decodeGeminiPart,
+  geminiThoughtIssuerMatches,
+  replayableGeminiPartSignature,
+} from "./part"
 
-function decodeGeminiContents(contents: Array<GeminiContent>): Array<IRTurn> {
+function decodeGeminiContents(
+  contents: Array<GeminiContent>,
+  options: { issuer?: string } = {},
+): Array<IRTurn> {
   return contents.map((content) => {
     const role: IRTurn["role"] = content.role === "model" ? "assistant" : "user"
     return {
       role,
       parts: content.parts
-        .map(decodeGeminiPart)
+        .map((part) => decodeGeminiPart(part, { issuer: options.issuer }))
         .filter((part): part is IRPart => part !== undefined),
-      source: { wire: "gemini" },
+      source: {
+        wire: "gemini",
+        ...(options.issuer && { issuer: options.issuer }),
+      },
     }
   })
 }
@@ -71,6 +81,7 @@ function decodeGeminiTools(tools: Array<GeminiTool> | undefined): {
 
 export function decodeGeminiRequest(
   payload: GeminiGenerateContentRequest,
+  options: { issuer?: string } = {},
 ): RequestIR {
   const systemText = payload.systemInstruction?.parts
     .map((part) => part.text)
@@ -81,18 +92,24 @@ export function decodeGeminiRequest(
   const thinking = config?.thinkingConfig
   return {
     model: payload.model ?? "",
-    source: { wire: "gemini" },
+    source: {
+      wire: "gemini",
+      ...(options.issuer && { issuer: options.issuer }),
+    },
     instructions:
       systemText ?
         [
           {
             role: "system",
             parts: [{ type: "text", text: systemText }],
-            source: { wire: "gemini" },
+            source: {
+              wire: "gemini",
+              ...(options.issuer && { issuer: options.issuer }),
+            },
           },
         ]
       : [],
-    turns: decodeGeminiContents(payload.contents),
+    turns: decodeGeminiContents(payload.contents, options),
     ...(tools && { tools }),
     ...(payload.toolConfig && {
       toolChoice: decodeGeminiToolChoice(payload.toolConfig),
@@ -182,13 +199,16 @@ function toFunctionResponsePart(
   }
 }
 
-function thinkingToGeminiPart(part: IRThinkingPart): GeminiPart {
+function thinkingToGeminiPart(
+  part: IRThinkingPart,
+  options: { issuer?: string } = {},
+): GeminiPart {
   // The preflight drops signatures that are not valid for this wire; the
   // readable reasoning text is still replayed as a thought part.
   const replayable =
     part.signature !== undefined
     && part.signedText === part.text
-    && part.source.wire === "gemini"
+    && geminiThoughtIssuerMatches(part, options.issuer)
   return {
     text: part.text,
     thought: true,
@@ -207,6 +227,7 @@ function toolCallNameIndex(turns: Array<IRTurn>): Map<string, string> {
 function encodeGeminiContents(
   turns: Array<IRTurn>,
   names: Map<string, string>,
+  options: { issuer?: string } = {},
 ): Array<GeminiContent> {
   const contents: Array<GeminiContent> = []
   let pendingResults: Array<GeminiPart> = []
@@ -246,8 +267,18 @@ function encodeGeminiContents(
     flushResults()
     const parts: Array<GeminiPart> = []
     for (const part of turn.parts) {
-      if (part.type === "thinking") parts.push(thinkingToGeminiPart(part))
-      if (part.type === "text") parts.push({ text: part.text })
+      if (part.type === "thinking")
+        parts.push(thinkingToGeminiPart(part, options))
+      if (part.type === "text") {
+        const signature = replayableGeminiPartSignature(
+          part.signature,
+          options.issuer,
+        )
+        parts.push({
+          text: part.text,
+          ...(signature && { thoughtSignature: signature }),
+        })
+      }
       if (part.type === "image") {
         const image = toBase64Image(part)
         if (image) parts.push(image)
@@ -261,7 +292,14 @@ function encodeGeminiContents(
         } catch {
           /* Truncated tool JSON cannot be represented; send an empty object. */
         }
-        parts.push({ functionCall: { name: part.name, args } })
+        const signature = replayableGeminiPartSignature(
+          part.signature,
+          options.issuer,
+        )
+        parts.push({
+          functionCall: { name: part.name, args },
+          ...(signature && { thoughtSignature: signature }),
+        })
       }
     }
     if (parts.length > 0) contents.push({ role: "model", parts })
@@ -331,7 +369,7 @@ function encodeGeminiGenerationConfig(
 
 export function encodeGeminiRequest(
   ir: RequestIR,
-  options: { stream?: boolean } = {},
+  options: { stream?: boolean; issuer?: string } = {},
 ): GeminiGenerateContentRequest {
   const systemText = ir.instructions
     .flatMap((instruction) => instruction.parts)
@@ -351,7 +389,11 @@ export function encodeGeminiRequest(
   const generationConfig = encodeGeminiGenerationConfig(ir)
   return {
     ...(ir.model && { model: ir.model }),
-    contents: encodeGeminiContents(ir.turns, toolCallNameIndex(ir.turns)),
+    contents: encodeGeminiContents(
+      ir.turns,
+      toolCallNameIndex(ir.turns),
+      options,
+    ),
     ...(systemText && {
       systemInstruction: { parts: [{ text: systemText }] },
     }),

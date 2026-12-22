@@ -53,6 +53,51 @@ describe("protocol output timing classifiers", () => {
     ).toBe(true)
   })
 
+  test("Chat accepts reasoning output in every supported spelling", () => {
+    expect(hasChatChunkOutput(chatChunk({ thinking: "alias" }))).toBe(true)
+    expect(
+      hasChatChunkOutput(
+        chatChunk({
+          reasoning_details: [{ type: "reasoning.text", text: "detail" }],
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      hasChatChunkOutput(
+        chatChunk({
+          reasoning_details: [
+            { type: "reasoning.summary", summary: "summary" },
+          ],
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      hasChatChunkOutput(
+        chatChunk({ content: [{ type: "thinking", thinking: "x" }] }),
+      ),
+    ).toBe(true)
+    expect(
+      hasChatChunkOutput(
+        chatChunk({
+          content: [
+            {
+              type: "thinking",
+              thinking: [{ type: "text", text: "x" }],
+            },
+          ],
+        }),
+      ),
+    ).toBe(true)
+    expect(hasChatChunkOutput(chatChunk({ thinking: "" }))).toBe(false)
+    expect(
+      hasChatChunkOutput(
+        chatChunk({
+          reasoning_details: [{ type: "reasoning.text", text: "" }],
+        }),
+      ),
+    ).toBe(false)
+  })
+
   test("Responses ignores empty structural events", () => {
     expect(
       isResponsesOutputEvent({

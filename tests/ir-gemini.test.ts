@@ -19,6 +19,7 @@ import {
   encodeGeminiStream,
 } from "~/services/ir/codecs/gemini/stream"
 import type { ResultIR, StreamEvent } from "~/services/ir/types"
+import { createTranslatedCall } from "~/services/protocols/wire-pairs"
 import type {
   GeminiGenerateContentRequest,
   GeminiStreamEvent,
@@ -173,6 +174,147 @@ describe("gemini request codec", () => {
       { type: "base64", mediaType: "image/jpeg", data: "c2Vjb25k" },
     ])
     expect(text).toEqual(["before", "after"])
+  })
+
+  test("round-trips functionCall and text thought signatures, gated by issuer", () => {
+    const source: GeminiGenerateContentRequest = {
+      model: "gemini-3-pro",
+      contents: [
+        {
+          role: "model",
+          parts: [
+            {
+              functionCall: {
+                id: "call_gemini_sig",
+                name: "read",
+                args: { path: "a" },
+              },
+              thoughtSignature: "gemini-call-sig-1",
+            },
+            { text: "answer", thoughtSignature: "gemini-text-sig-1" },
+          ],
+        },
+      ],
+    }
+    const ir = decodeGeminiRequest(source)
+    expect(ir.turns[0]?.parts).toEqual([
+      {
+        type: "tool_call",
+        id: "call_gemini_sig",
+        name: "read",
+        arguments: JSON.stringify({ path: "a" }),
+        signature: { value: "gemini-call-sig-1", by: "gemini" },
+      },
+      {
+        type: "text",
+        text: "answer",
+        signature: { value: "gemini-text-sig-1", by: "gemini" },
+      },
+    ])
+    expect(encodeGeminiRequest(ir).contents[0]?.parts).toEqual([
+      {
+        functionCall: { name: "read", args: { path: "a" } },
+        thoughtSignature: "gemini-call-sig-1",
+      },
+      { text: "answer", thoughtSignature: "gemini-text-sig-1" },
+    ])
+    expect(
+      planTranslation(ir, { wire: "messages", issuer: "messages-b" }).losses
+        .records,
+    ).toContainEqual(
+      expect.objectContaining({
+        feature: "part_signature",
+        action: "drop",
+        reason: "signature is not valid for the target wire",
+      }),
+    )
+  })
+
+  test("round-trips result part signatures only for the same Gemini issuer", () => {
+    const response = {
+      responseId: "resp_gemini_sig",
+      modelVersion: "gemini-3-pro",
+      candidates: [
+        {
+          content: {
+            role: "model",
+            parts: [
+              {
+                functionCall: { id: "call_result_sig", name: "read", args: {} },
+                thoughtSignature: "gemini-result-call-sig-1",
+              },
+              { text: "done", thoughtSignature: "gemini-result-text-sig-1" },
+            ],
+          },
+          finishReason: "STOP",
+        },
+      ],
+    }
+    const decoded = decodeGeminiResult(
+      response as unknown as Parameters<typeof decodeGeminiResult>[0],
+      {
+        issuer: "gemini-a",
+      },
+    )
+    expect(decoded.parts).toEqual([
+      {
+        type: "tool_call",
+        id: "call_result_sig",
+        name: "read",
+        arguments: "{}",
+        signature: {
+          value: "gemini-result-call-sig-1",
+          by: "gemini",
+          issuer: "gemini-a",
+        },
+      },
+      {
+        type: "text",
+        text: "done",
+        signature: {
+          value: "gemini-result-text-sig-1",
+          by: "gemini",
+          issuer: "gemini-a",
+        },
+      },
+    ])
+    expect(
+      encodeGeminiResult(decoded, { issuer: "gemini-a" }).candidates?.[0]
+        ?.content?.parts,
+    ).toEqual([
+      {
+        functionCall: { name: "read", args: {} },
+        thoughtSignature: "gemini-result-call-sig-1",
+      },
+      { text: "done", thoughtSignature: "gemini-result-text-sig-1" },
+    ])
+    expect(
+      encodeGeminiResult(decoded, { issuer: "gemini-b" }).candidates?.[0]
+        ?.content?.parts,
+    ).toEqual([{ functionCall: { name: "read", args: {} } }, { text: "done" }])
+    expect(
+      planTranslation(
+        {
+          model: "m",
+          source: { wire: "gemini" },
+          instructions: [],
+          turns: [
+            {
+              role: "assistant",
+              parts: decoded.parts,
+              source: { wire: "gemini", issuer: "gemini-a" },
+            },
+          ],
+        },
+        { wire: "gemini", issuer: "gemini-b" },
+      ).losses.records,
+    ).toContainEqual(
+      expect.objectContaining({
+        feature: "part_signature",
+        action: "drop",
+        reason: "part signature belongs to another issuer",
+      }),
+    )
   })
 
   test("decodes system instruction, contents and generation config", () => {
@@ -478,13 +620,18 @@ describe("gemini result codec", () => {
 })
 
 describe("gemini stream codec", () => {
-  async function encode(events: Array<StreamEvent>) {
+  async function encode(
+    events: Array<StreamEvent>,
+    options: { issuer?: string } = {},
+  ) {
     const output = []
     for await (const frame of encodeGeminiStream(
       (async function* () {
         yield* events
         yield { type: "message_end", stop: { reason: "complete" } } as const
       })(),
+      "",
+      options,
     ))
       output.push(JSON.parse(frame.data ?? "{}"))
     return output
@@ -684,6 +831,80 @@ describe("gemini stream codec", () => {
     ).toEqual(["good", "delta_1", "delta_2"])
   })
 
+  test("streams functionCall and text thought signatures only for the same issuer", async () => {
+    const events: StreamEvent[] = []
+    for await (const event of decodeGeminiStream(
+      frames([
+        {
+          responseId: "gemini_stream_sig",
+          modelVersion: "gemini-3-pro",
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [
+                  { text: "hi", thoughtSignature: "gemini-stream-text-sig-1" },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [
+                  {
+                    functionCall: {
+                      id: "call_stream_sig",
+                      name: "read",
+                      args: {},
+                    },
+                    thoughtSignature: "gemini-stream-call-sig-1",
+                  },
+                ],
+              },
+              finishReason: "STOP",
+            },
+          ],
+        },
+      ]),
+      "gemini-3-pro",
+      { issuer: "gemini-stream-a" },
+    ))
+      events.push(event)
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "part_delta",
+        delta: expect.objectContaining({
+          type: "signature",
+          text: "gemini-stream-text-sig-1",
+          by: "gemini",
+          issuer: "gemini-stream-a",
+        }),
+      }),
+    )
+    const signatures = (output: Array<Record<string, unknown>>) =>
+      output
+        .flatMap(
+          (frame) =>
+            (
+              frame.candidates as Array<{
+                content?: { parts?: Array<{ thoughtSignature?: string }> }
+              }>
+            )[0]?.content?.parts ?? [],
+        )
+        .map((part) => part.thoughtSignature)
+        .filter(Boolean)
+    expect(
+      signatures(await encode(events, { issuer: "gemini-stream-a" })),
+    ).toEqual(["gemini-stream-text-sig-1", "gemini-stream-call-sig-1"])
+    expect(
+      signatures(await encode(events, { issuer: "gemini-stream-b" })),
+    ).toEqual([])
+  })
+
   async function* frames(events: Array<Record<string, unknown>>) {
     for (const event of events) yield { data: JSON.stringify(event) }
   }
@@ -863,3 +1084,194 @@ describe("gemini stream codec", () => {
     })
   })
 })
+
+test.each([false, true])(
+  "a Messages tool turn replays Gemini thought and call signatures for the same connection (stream=%s)",
+  async (stream) => {
+    const sent: Array<Record<string, unknown>> = []
+    const call = async (
+      body: Record<string, unknown>,
+      connectionId = "gemini-replay-conn",
+    ) => {
+      const result = await createTranslatedCall({
+        source: "messages",
+        target: "gemini",
+        connection: {
+          id: connectionId,
+          protocol: "gemini-native",
+          baseUrl: "https://gemini.example",
+        },
+        credential: { id: "gemini-replay-cred", value: "gemini-secret" },
+        routeTarget: {
+          protocol: "gemini-native",
+          upstreamModelId: "gemini-3-pro-preview",
+        },
+        ctx: { transcriptScopeId: "gemini-replay-caller" },
+        targetPayload: body,
+        executor: async ({ payload: captured }: { payload: unknown }) => {
+          sent.push(captured as Record<string, unknown>)
+          const chunk = {
+            responseId: "gemini-response-1",
+            modelVersion: "gemini-3-pro-preview",
+            candidates: [
+              {
+                content: {
+                  role: "model",
+                  parts: [
+                    {
+                      text: "thinking",
+                      thought: true,
+                      thoughtSignature: "gemini-replay-thought-1",
+                    },
+                    {
+                      text: "answer",
+                      thoughtSignature: "gemini-replay-text-1",
+                    },
+                    {
+                      functionCall: {
+                        id: "call_gemini_replay",
+                        name: "read",
+                        args: { path: "a" },
+                      },
+                      thoughtSignature: "gemini-replay-call-1",
+                    },
+                  ],
+                },
+                finishReason: "STOP",
+              },
+            ],
+          }
+          if (!stream)
+            return {
+              credentialId: "gemini-replay-cred",
+              response: chunk,
+            }
+          return {
+            credentialId: "gemini-replay-cred",
+            response: (async function* () {
+              yield { data: JSON.stringify(chunk) }
+            })(),
+          }
+        },
+      } as never)
+      return result.response
+    }
+    const toolUseId = async (response: unknown) => {
+      if (!stream) {
+        const body = response as {
+          content: Array<{ type: string; id?: string }>
+        }
+        return body.content.find((block) => block.type === "tool_use")?.id ?? ""
+      }
+      let id = ""
+      for await (const frame of response as AsyncIterable<{
+        data?: string
+      }>) {
+        const event = JSON.parse(frame.data ?? "{}") as {
+          type?: string
+          content_block?: { type?: string; id?: string }
+        }
+        if (
+          event.type === "content_block_start"
+          && event.content_block?.type === "tool_use"
+        )
+          id = event.content_block.id ?? ""
+      }
+      return id
+    }
+    const drain = async (response: unknown) => {
+      if (stream)
+        for await (const _frame of response as AsyncIterable<unknown>) {
+          /* consume the translated stream so signatures are observed */
+        }
+    }
+    const tools = [
+      {
+        name: "read",
+        description: "Read a file",
+        input_schema: {
+          type: "object",
+          properties: { path: { type: "string" } },
+          required: ["path"],
+        },
+      },
+    ]
+    const firstBody = {
+      model: "gemini-3-pro-preview",
+      max_tokens: 256,
+      stream,
+      tools,
+      messages: [{ role: "user", content: "read it" }],
+    }
+    const first = await call(firstBody)
+    const id = await toolUseId(first)
+    expect(id).toBe("call_gemini_replay")
+    const secondBody = {
+      ...firstBody,
+      messages: [
+        { role: "user", content: "read it" },
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "thinking" },
+            { type: "text", text: "answer" },
+            {
+              type: "tool_use",
+              id,
+              name: "read",
+              input: { path: "a" },
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: id,
+              content: "file contents",
+            },
+          ],
+        },
+      ],
+    }
+    await drain(await call(secondBody))
+    const sentContents = sent[1]?.contents as Array<{
+      role?: string
+      parts?: Array<Record<string, unknown>>
+    }>
+    const modelParts =
+      sentContents.find((content) => content.role === "model")?.parts ?? []
+    expect(modelParts).toContainEqual({
+      text: "thinking",
+      thought: true,
+      thoughtSignature: "gemini-replay-thought-1",
+    })
+    expect(modelParts).toContainEqual({
+      text: "answer",
+      thoughtSignature: "gemini-replay-text-1",
+    })
+    expect(modelParts).toContainEqual({
+      functionCall: { name: "read", args: { path: "a" } },
+      thoughtSignature: "gemini-replay-call-1",
+    })
+    await drain(await call(secondBody, `gemini-other-connection-${stream}`))
+    const otherContents = sent[2]?.contents as Array<{
+      role?: string
+      parts?: Array<Record<string, unknown>>
+    }>
+    const otherParts =
+      otherContents.find((content) => content.role === "model")?.parts ?? []
+    expect(otherParts).toContainEqual({
+      text: "thinking",
+      thought: true,
+    })
+    expect(otherParts).toContainEqual({
+      text: "answer",
+    })
+    expect(otherParts).toContainEqual({
+      functionCall: { name: "read", args: { path: "a" } },
+    })
+    expect(JSON.stringify(otherParts)).not.toContain("thoughtSignature")
+  },
+)
