@@ -24,6 +24,7 @@ import { cacheModels } from "~/lib/utils"
 import { server } from "~/server"
 import { clearDevinUserJwtCacheForTest } from "~/services/windsurf/auth"
 import { buildRequest } from "~/services/windsurf/request-builders"
+import { setWindsurfRetryDelayForTest } from "~/services/windsurf/create-chat-completions"
 import { resetWindsurfConcurrencyForTest } from "~/services/windsurf/concurrency"
 import {
   ProtobufEncoder,
@@ -43,6 +44,7 @@ let packets: Array<Array<ProtobufNode>>
 let structuredReply: string | undefined
 let thinkingReply: Uint8Array | undefined
 let firstReply: Uint8Array | undefined
+let secondResponse: (() => Response) | undefined
 
 function fieldText(
   nodes: Array<ProtobufNode>,
@@ -214,6 +216,8 @@ beforeEach(async () => {
   structuredReply = undefined
   thinkingReply = undefined
   firstReply = undefined
+  secondResponse = undefined
+  setWindsurfRetryDelayForTest(0)
   process.env.LOG_PERSIST = "0"
   state.legacyApiKey = undefined
   state.users = []
@@ -244,6 +248,7 @@ beforeEach(async () => {
       : framed.subarray(5)
     packets.push(parseMessage(bytes, 0, 6))
     if (firstReply && packets.length === 1) return new Response(firstReply)
+    if (secondResponse && packets.length === 2) return secondResponse()
     if (thinkingReply) return new Response(thinkingReply)
     if (structuredReply !== undefined) {
       const frames = [
@@ -503,8 +508,14 @@ test.each([
   { text: "已解决。看 demo 包能否并行化：", reason: 2, count: 2 },
   { text: "转向实测找耗时点：", reason: 2, count: 2 },
   { text: "Let me inspect the remaining tests:", reason: 2, count: 2 },
+  { text: "已定位问题。\n我先查一下权限确认逻辑：", reason: 2, count: 2 },
+  { text: "Let's open the config file:", reason: 2, count: 2 },
   { text: "检查结果如下：", reason: 2, count: 1 },
   { text: "看一下测试，需要你确认：", reason: 2, count: 1 },
+  { text: "请确认后再继续：", reason: 2, count: 1 },
+  { text: "需要你确认是否删除：", reason: 2, count: 1 },
+  { text: "已完成：\n- item 1\n让我检查一下：", reason: 2, count: 1 },
+  { text: "```ts\nconst x = 1\n```\n让我检查一下：", reason: 2, count: 1 },
   { text: "看一下测试：", reason: 2, count: 1, tool: true },
   { text: "看一下测试：", reason: 11, count: 1 },
   { text: "看一下测试：", reason: 3, count: 1 },
@@ -536,6 +547,203 @@ test.each([
     expect(result.usage.output_tokens).toBe(17 * count)
   },
 )
+
+test.each([true, false])(
+  "SWE continuation falls back to first turn when second turn fails before output (stream=%s)",
+  async (stream) => {
+    useNativeMessagesModel()
+    const text = "收尾前快速扫一遍测试文件："
+    firstReply = sweStop(text)
+    secondResponse = () => new Response("rate limited", { status: 429 })
+    const response = await server.request("http://localhost/v1/responses", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...sweTurn, stream }),
+    })
+    const body = await response.text()
+    expect(response.status).toBe(200)
+    expect(packets).toHaveLength(2)
+    expect(body).toContain(text)
+    if (stream) {
+      expect(body.match(/"type":"response\.completed"/g)).toHaveLength(1)
+    } else {
+      const parsed = JSON.parse(body) as {
+        status: string
+        usage: { output_tokens: number }
+      }
+      expect(parsed.status).toBe("completed")
+      expect(parsed.usage.output_tokens).toBe(17)
+    }
+  },
+)
+
+test("SWE continuation surfaces error when second turn fails after emitting output", async () => {
+  useNativeMessagesModel()
+  firstReply = sweStop("看看剩下的测试：")
+  secondResponse = () => {
+    const partial = new ProtobufEncoder()
+    partial.writeString(3, "partial output")
+    const chunk = encodeConnectFrame(partial.toUint8Array(), false)
+    let sent = false
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sent) {
+            sent = true
+            controller.enqueue(chunk)
+            return
+          }
+          controller.error(new Error("mid-stream disconnect"))
+        },
+      }),
+    )
+  }
+  const response = await server.request("http://localhost/v1/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...sweTurn, stream: false }),
+  })
+  expect(response.status).toBeGreaterThanOrEqual(500)
+})
+
+test("SWE continuation carries first-turn thinking and signature into the follow-up request", async () => {
+  useNativeMessagesModel()
+  const thought = "Plan next check"
+  const signature = "sig-swe-first-turn"
+  const firstFrame = new ProtobufEncoder()
+  firstFrame.writeString(9, thought)
+  firstFrame.writeString(10, signature)
+  firstFrame.writeString(3, "让我检查一下测试：")
+  firstFrame.writeVarint(5, 2)
+  firstFrame.writeNested(7, (usage) => {
+    usage.writeVarint(2, 131)
+    usage.writeVarint(3, 17)
+  })
+  const eos = encodeConnectFrame(new TextEncoder().encode("{}"), false)
+  eos[0] = 2
+  firstReply = Buffer.concat([
+    encodeConnectFrame(firstFrame.toUint8Array(), false),
+    eos,
+  ])
+  thinkingReply = sweStop("检查完成。", 2)
+  const response = await server.request("http://localhost/v1/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...sweTurn, stream: false }),
+  })
+  expect(response.status).toBe(200)
+  expect(packets).toHaveLength(2)
+  const replayedAssistant = packets[1].filter((n) => n.field === 3).at(-2)!.sub!
+  expect(fieldText(replayedAssistant, 3)).toBe("让我检查一下测试：")
+  expect(fieldText(replayedAssistant, 11)).toBe(thought)
+  expect(fieldText(replayedAssistant, 12)).toBe(signature)
+})
+
+test("SWE continuation works through chat completions and messages endpoints", async () => {
+  useNativeMessagesModel()
+  firstReply = sweStop("让我检查一下测试：")
+  thinkingReply = sweStop("已检查完毕。", 2)
+  const chatResponse = await server.request(
+    "http://localhost/v1/chat/completions",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: sweTurn.model,
+        max_tokens: 512,
+        stream: false,
+        tools: [
+          {
+            type: "function",
+            function: {
+              name: "read_file",
+              description: "Read a file",
+              parameters: { type: "object" },
+            },
+          },
+        ],
+        messages: [
+          { role: "user", content: "Inspect tests" },
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "prev",
+                type: "function",
+                function: { name: "read_file", arguments: "{}" },
+              },
+            ],
+          },
+          { role: "tool", tool_call_id: "prev", content: "ok" },
+        ],
+      }),
+    },
+  )
+  const chatBody = (await chatResponse.json()) as ChatCompletionResponse
+  expect(chatResponse.status).toBe(200)
+  expect(packets).toHaveLength(2)
+  expect(chatBody.choices[0].message.content).toContain("已检查完毕。")
+  expect(chatBody.usage?.completion_tokens).toBe(34)
+
+  packets = []
+  firstReply = sweStop("让我检查一下测试：")
+  thinkingReply = sweStop("消息端已检查完毕。", 2)
+  const msgResponse = await server.request("http://localhost/v1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: sweTurn.model,
+      max_tokens: 512,
+      stream: false,
+      tools: [
+        {
+          name: "read_file",
+          description: "Read a file",
+          input_schema: { type: "object" },
+        },
+      ],
+      messages: [
+        { role: "user", content: "Inspect tests" },
+        {
+          role: "assistant",
+          content: [
+            { type: "tool_use", id: "prev", name: "read_file", input: {} },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "prev", content: "ok" },
+          ],
+        },
+      ],
+    }),
+  })
+  const msgBody = await msgResponse.text()
+  expect(msgResponse.status).toBe(200)
+  expect(packets).toHaveLength(2)
+  expect(msgBody).toContain("消息端已检查完毕。")
+})
+
+test("SWE continuation can be disabled via WINDSURF_SWE_CONTINUATION", async () => {
+  useNativeMessagesModel()
+  const previous = process.env.WINDSURF_SWE_CONTINUATION
+  process.env.WINDSURF_SWE_CONTINUATION = "false"
+  try {
+    firstReply = sweStop("让我检查一下测试：")
+    const response = await server.request("http://localhost/v1/responses", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...sweTurn, stream: false }),
+    })
+    expect(response.status).toBe(200)
+    expect(packets).toHaveLength(1)
+  } finally {
+    if (previous === undefined) delete process.env.WINDSURF_SWE_CONTINUATION
+    else process.env.WINDSURF_SWE_CONTINUATION = previous
+  }
+})
 
 test("Responses restores remembered sealed thinking signatures on replay", async () => {
   useNativeMessagesModel()

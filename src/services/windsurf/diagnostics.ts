@@ -18,6 +18,7 @@ export class WindsurfAttemptDiagnostics {
     model: string
     streaming: boolean
     attempt: number
+    continuation?: number
   }
   private readonly startedAt = performance.now()
   private phase: Phase = "auth"
