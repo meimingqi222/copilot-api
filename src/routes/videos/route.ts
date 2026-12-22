@@ -1,6 +1,8 @@
 import { Hono } from "hono"
 
 import { forwardError, LocalPayloadUnsupportedError } from "~/lib/error"
+import { getProviderConnection } from "~/lib/provider-connections"
+import { findEffectiveCredential } from "~/lib/provider-connections/anonymous-credential"
 import { runRedactedCall, withRedactionUpstream } from "~/lib/redaction/context"
 import { prepareRequestAdmission } from "~/lib/request-admission"
 import { MAX_MEDIA_JSON_BODY_BYTES, readJsonBody } from "~/lib/request-body"
@@ -11,8 +13,28 @@ import {
   retrieveXaiVideo,
   type VideoGenerationRequest,
 } from "~/services/xai/create-videos"
+import {
+  lookupVideoTaskOwner,
+  rememberVideoTaskOwner,
+  type VideoTaskOwner,
+} from "~/services/xai/video-affinity"
 
 export const videoRoutes = new Hono()
+
+/** 记录过的任务主人仍可用时优先使用，否则回退到 admission 的 wildcard 选择。 */
+function recordedVideoSubject(owner: VideoTaskOwner | undefined) {
+  if (!owner) return undefined
+  const connection = getProviderConnection(owner.connectionId)
+  if (
+    !connection
+    || !connection.enabled
+    || connection.protocol !== "xai-native"
+  )
+    return undefined
+  const credential = findEffectiveCredential(connection, owner.credentialId)
+  if (!credential || !credential.enabled) return undefined
+  return { connection, credential }
+}
 
 videoRoutes.post("/generations", async (c) => {
   try {
@@ -55,6 +77,10 @@ videoRoutes.post("/generations", async (c) => {
       ),
     )
     const response = result.response
+    rememberVideoTaskOwner(response.id, {
+      connectionId: admission.connection.id,
+      credentialId: admission.credential.id,
+    })
 
     c.set("accountId", admission.connection.id)
     recordUsage({
@@ -84,22 +110,23 @@ videoRoutes.get("/:requestId", async (c) => {
       endpoint: "videos",
       wildcardModel: true,
     })
-    if (admission.connection.protocol !== "xai-native") {
+    const subject = recordedVideoSubject(lookupVideoTaskOwner(requestId)) ?? {
+      connection: admission.connection,
+      credential: admission.credential,
+    }
+    if (subject.connection.protocol !== "xai-native") {
       throw new LocalPayloadUnsupportedError(
-        `Videos API is not supported by protocol "${admission.connection.protocol}"`,
+        `Videos API is not supported by protocol "${subject.connection.protocol}"`,
       )
     }
 
     const response = await retrieveXaiVideo(
-      {
-        connection: admission.connection,
-        credential: admission.credential,
-      },
+      subject,
       requestId,
       c.req.raw.signal,
     )
 
-    c.set("accountId", admission.connection.id)
+    c.set("accountId", subject.connection.id)
 
     return c.json(response)
   } catch (error) {

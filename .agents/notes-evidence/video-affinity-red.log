@@ -1,0 +1,26 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/video-route.test.ts:
+<-- POST /v1/videos/generations
+--> POST /v1/videos/generations 200 4ms
+<-- GET /v1/videos/vid_1
+--> GET /v1/videos/vid_1 200 0ms
+130 |     id: "vid_1",
+131 |     status: "completed",
+132 |     video_url: "https://cdn.test/v.mp4",
+133 |   })
+134 |   expect(calls[1]?.url).toBe("https://api.x.ai/v1/videos/vid_1")
+135 |   expect(calls[1]?.auth).toContain("token-xai-a")
+                               ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "token-xai-a"
+Received: "Bearer token-xai-b"
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/video-route.test.ts:135:26)
+(fail) video retrieval stays on the account that created the task [8.96ms]
+
+ 0 pass
+ 1 fail
+ 6 expect() calls
+Ran 1 test across 1 file. [131.00ms]
