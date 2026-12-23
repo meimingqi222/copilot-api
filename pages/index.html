@@ -5792,6 +5792,11 @@
                               class="quota-status-pill bg-[var(--apple-bg-secondary)] text-[var(--apple-text-secondary)] border border-[var(--apple-gray-5)]"
                               x-text="getCodexPlanSummary(account)"
                             ></span>
+                            <span
+                              x-show="getQoderPlanSummary(account)"
+                              class="quota-status-pill bg-[var(--apple-bg-secondary)] text-[var(--apple-text-secondary)] border border-[var(--apple-gray-5)]"
+                              x-text="getQoderPlanSummary(account)"
+                            ></span>
                           </div>
 
                           <div
@@ -5889,6 +5894,11 @@
                                   class="quota-meter-reset"
                                   x-show="row.resetText && !row.hideBar"
                                   x-text="row.resetText + ' ' + (t('quota.refreshLabel') || '刷新')"
+                                ></div>
+                                <div
+                                  class="quota-meter-reset"
+                                  x-show="row.noteText"
+                                  x-text="row.noteText"
                                 ></div>
                                 <div
                                   class="progress-bar quota-meter-bar"

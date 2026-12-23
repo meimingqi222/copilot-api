@@ -105,6 +105,21 @@ adapter (mirroring how MiniMax Code got `minimax-native`):
   waits to one hour, and stops on missing/stuck state or repeated probe failures.
   Cancellation aborts the probe. Queue heartbeats remain non-content events across
   Chat, Messages, Responses and Gemini; the resumed Chat answer keeps the heartbeat's id.
+- **Quota display follows Magpie's Qoder rules, not a single raw sum.** The
+  spend-in-turn pools (`Credits`, `Add-on credits`, `Shared credits`) combine
+  into a `Total credits` primary window only when more than one survives in the
+  same unit; each pool and every `dedicatedResourcePackages[]` entry is an
+  `aside` window, so an empty dedicated pack never marks the account exhausted.
+  Dedicated titles come from `displayLabels` (`title`, English first) and keep
+  their expiry; display text uses Qoder's own panel form (`used / total unit`)
+  instead of remaining. A free account with only 0/0 pools reads as spent
+  (`0 credits left`), and Enterprise reads `/api/v2/quota/usage` on the same
+  token after checking `userId` against the saved `uid`, keeping a plan-only
+  card when that read fails or belongs to someone else. Legacy snapshots
+  without `details.qoder` fall back to typed `allowanceWindows`, and a
+  plan-only Enterprise card still renders its plan instead of an empty box
+  (`tests/qoder-quota.test.ts`,
+  `tests/quota-display-mode.test.ts::Qoder renders total credits, aside pools and expiry, with non-empty fallbacks`).
 - **PAT is an alternate login, not a second credential store.** Account creation
   accepts `credentials.pat` for both sites, exchanges it for a job token and
   requires userinfo uid before registration. Save the PAT in credential context
@@ -165,8 +180,10 @@ device URL, the poll → job-token → userinfo landing, and refresh rotation ke
 device token. `tests/qoder-provider.test.ts` pins the outbound envelope/COSY/`X-Model-*`
 headers, forced streaming with non-streaming aggregation, XML lifting, upstream
 tool-call id preservation and the in-stream status normalization.
-`tests/qoder-quota.test.ts` pins the credit-window parsing and the device-token
-rotation on 401.
+`tests/qoder-quota.test.ts` pins the spend-in-turn merge, aside dedicated
+packages, free 0/0 exhaustion, Enterprise quota read and the device-token
+rotation on 401; `tests/quota-display-mode.test.ts` pins the card rows and the
+legacy/plan-only fallbacks.
 
 The app-list discovery and empty-app regressions failed before the scene fix;
 the red run is saved in `.agents/notes-evidence/qoder-app-models-red.log`.

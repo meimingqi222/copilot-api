@@ -90,6 +90,12 @@ function quotasView() {
       )
     },
 
+    getQoderPlanSummary(account) {
+      return QuotaDisplay.getQoderPlanSummary(account, (key, params) =>
+        this.t(key, params),
+      )
+    },
+
     getCodexResetCreditsInfo(account) {
       return QuotaDisplay.getCodexResetCreditsInfo(account, (key, params) =>
         this.t(key, params),

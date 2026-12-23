@@ -111,6 +111,9 @@ const QODER_LIST_MODELS_PATH = "/algo/api/v2/model/list?Encode=1"
 /** 桌面客户端的账号用量端点。 */
 export const QODER_ACCOUNT_USAGE_PATH = "/sash/api/v2/me/usage"
 
+/** Enterprise 席位共享额度端点（`/sash/api/v2/me/usage` 只给链接）。 */
+export const QODER_ENTERPRISE_QUOTA_PATH = "/api/v2/quota/usage"
+
 /** COSY 协议的客户端版本号（跟随 Qoder CLI / app 内置 worker runtime 的版本）。 */
 export const QODER_COSY_VERSION = "1.1.85"
 

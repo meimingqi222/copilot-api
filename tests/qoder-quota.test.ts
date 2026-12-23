@@ -75,27 +75,195 @@ const USAGE = {
 }
 
 describe("parseQoderQuota", () => {
-  test("reads every credit window and clamps the used percentage", () => {
+  test("merges spend-in-turn pools, sets aside individual and dedicated pools, and uses Qoder's used/total display", () => {
     const parsed = parseQoderQuota(USAGE)
     expect(parsed?.displayMode).toBe("qoder")
     expect(parsed?.plan).toBe("Pro")
     const windows = parsed!.windows
     expect(windows.map((w) => w.name)).toEqual([
+      "Total credits",
       "Credits",
       "Top-up",
       "Team pack",
     ])
+    // userQuota + addOnQuota 合计 500 / 2100；专属包不计入 Total credits。
     expect(windows[0]).toMatchObject({
+      id: "total",
+      used: 500,
+      total: 2100,
+      remaining: 1600,
+      unit: "credits",
+      display: "500 / 2100 credits",
+    })
+    expect(windows[0]?.aside).toBeUndefined()
+    expect(windows[0]?.usedPercent).toBeCloseTo((500 / 2100) * 100, 6)
+    expect(windows[1]).toMatchObject({
+      id: "credits",
       used: 500,
       total: 2000,
       unit: "credits",
+      display: "500 / 2000 credits",
+      aside: true,
     })
-    expect(windows[0]?.usedPercent).toBe(25)
-    // cap + remaining 形态：used = cap - remaining = 0。
-    expect(windows[1]).toMatchObject({ used: 0, total: 100, unit: "credits" })
-    expect(windows[1]?.usedPercent).toBe(0)
+    // cap + remaining 形态：used = cap - remaining = 0；有余额时标记为免费积分。
+    expect(windows[2]).toMatchObject({
+      id: "addon",
+      used: 0,
+      total: 100,
+      unit: "credits",
+      free: true,
+      aside: true,
+    })
     // 已用超过总量时夹到 100，不产生负剩余。
-    expect(windows[2]?.usedPercent).toBe(100)
+    expect(windows[3]).toMatchObject({
+      id: "dedicated-0",
+      usedPercent: 100,
+      aside: true,
+    })
+  })
+
+  test("dedicated packages take Qoder's title and expiry, with duplicate titles numbered", () => {
+    const parsed = parseQoderQuota({
+      displayMode: "qoder",
+      qoderUsage: {
+        userType: "personal_ultra",
+        expiresAt: 1795276800000,
+        userQuota: { total: 2000, used: 1817, remaining: 183, unit: "credits" },
+        dedicatedResourcePackages: [
+          {
+            name: "act-20261203-307",
+            total: 10000,
+            used: 0,
+            displayLabels: [
+              {
+                dimension: "title",
+                valueI18n: {
+                  "zh-CN": "SOTA 专属积分",
+                  "en-US": "SOTA Exclusive Credits",
+                },
+              },
+            ],
+            expiresAt: 1796659139000,
+          },
+          {
+            name: "act-20261201-170",
+            total: 1000,
+            used: 10,
+            displayLabels: [
+              {
+                dimension: "title",
+                valueI18n: { en_US: "SOTA Exclusive Credits" },
+              },
+            ],
+          },
+        ],
+      },
+    })
+    const windows = parsed!.windows
+    expect(parsed?.expiresAtMs).toBe(1795276800000)
+    // 单个依次扣减池时只保留自身窗口，但套餐到期时间挂在 Credits 上。
+    expect(windows[0]).toMatchObject({
+      id: "credits",
+      name: "Credits",
+      resetsAtMs: 1795276800000,
+    })
+    expect(windows[1]).toMatchObject({
+      id: "dedicated-0",
+      name: "SOTA Exclusive Credits",
+      display: "0 / 10000 credits",
+      expiresAtMs: 1796659139000,
+      aside: true,
+    })
+    expect(windows[2]).toMatchObject({
+      id: "dedicated-1",
+      name: "SOTA Exclusive Credits 2",
+      display: "10 / 1000 credits",
+      aside: true,
+    })
+  })
+
+  test("a free account with only 0/0 pools reads as spent", () => {
+    const parsed = parseQoderQuota({
+      displayMode: "qoder",
+      qoderUsage: {
+        userType: "personal_standard",
+        userQuota: { total: 0, used: 0, remaining: 0 },
+        addOnQuota: { total: 0, used: 0, remaining: 0 },
+      },
+    })
+    expect(parsed?.plan).toBe("Free")
+    expect(parsed?.windows).toEqual([
+      {
+        id: "credits",
+        name: "Credits",
+        used: 0,
+        total: 0,
+        remaining: 0,
+        unit: "credits",
+        usedPercent: 100,
+        display: "0 credits left",
+      },
+    ])
+  })
+
+  test("enterprise reads shared credits from the quota endpoint and keeps plan-only when absent", () => {
+    const planOnly = parseQoderQuota({ displayMode: "enterprise" })
+    expect(planOnly).toEqual({
+      displayMode: "enterprise",
+      plan: "Enterprise",
+      windows: [],
+    })
+
+    const parsed = parseQoderQuota(
+      { displayMode: "enterprise" },
+      {
+        userId: "uid-1",
+        userType: "teams",
+        expiresAt: 1790812800,
+        userQuota: { total: 0, used: 0, remaining: 0, unit: "credits" },
+        orgResourcePackage: {
+          cap: 1000,
+          used: 45,
+          remaining: 955,
+          unit: "credits",
+        },
+      },
+    )
+    expect(parsed?.plan).toBe("Enterprise")
+    expect(parsed?.expiresAtMs).toBe(1790812800000)
+    expect(parsed?.windows).toHaveLength(1)
+    expect(parsed?.windows[0]).toMatchObject({
+      id: "shared",
+      used: 45,
+      total: 1000,
+      display: "45 / 1000 credits",
+    })
+
+    const exceeded = parseQoderQuota(
+      { displayMode: "enterprise" },
+      {
+        userQuota: { total: 0, used: 0, remaining: 0 },
+        orgResourcePackage: { cap: 1000, used: 1000, remaining: 0 },
+        isQuotaExceeded: true,
+      },
+    )
+    expect(exceeded?.windows.map((w) => w.name)).toEqual(["Shared credits"])
+    const limitOnly = parseQoderQuota(
+      { displayMode: "enterprise" },
+      { isQuotaExceeded: true },
+    )
+    expect(limitOnly?.windows).toEqual([
+      {
+        id: "usage-limit",
+        name: "Usage limit",
+        used: 1,
+        total: 1,
+        remaining: 0,
+        unit: "credits",
+        usedPercent: 100,
+        display: "Quota exceeded",
+      },
+    ])
   })
 
   test("drops windows without a usable total", () => {
@@ -110,7 +278,7 @@ describe("parseQoderQuota", () => {
     expect(parsed?.windows.map((w) => w.name)).toEqual(["Shared credits"])
   })
 
-  test("accepts the snake_case spelling and reports enterprise as unlimited", () => {
+  test("accepts the snake_case spelling and keeps the Enterprise plan without pools", () => {
     const parsed = parseQoderQuota({
       displayMode: "qoder",
       qoderUsage: { user_quota: { total: 10, used: 10 } },
@@ -120,10 +288,14 @@ describe("parseQoderQuota", () => {
 
     expect(parseQoderQuota({ displayMode: "enterprise" })).toEqual({
       displayMode: "enterprise",
+      plan: "Enterprise",
       windows: [],
     })
     expect(parseQoderQuota({ displayMode: "unknown" })).toBeUndefined()
     expect(parseQoderQuota(null)).toBeUndefined()
+    expect(() => parseQoderQuota({ displayMode: "qoder" })).toThrow(
+      /missing quota data/,
+    )
   })
 })
 
@@ -152,7 +324,7 @@ describe("fetchQoderQuota", () => {
     const snapshot = await fetchQoderQuota(connection)
     expect(auth).toEqual(["Bearer jt-1", "Bearer jt-new"])
     expect(refreshes).toBe(1)
-    expect(snapshot.chatTotal).toBe(2150)
+    expect(snapshot.chatTotal).toBe(2100)
   })
 
   test("PAT usage does not loop when the replacement token is refused too", async () => {
@@ -194,10 +366,16 @@ describe("fetchQoderQuota", () => {
     const snapshot = await fetchQoderQuota(connection)
     expect(snapshot.provider).toBe("qoder-cn")
     expect(snapshot.allowance?.state).toBe("known")
-    expect(snapshot.allowance?.windows).toHaveLength(1)
-    expect(snapshot.allowance?.windows[0]?.remaining).toBeCloseTo(0.01, 10)
-    expect(snapshot.allowance?.windows[0]?.used).toBeLessThan(1)
-    expect(snapshot.allowance?.windows[0]?.total).toBe(101)
+    const windows = snapshot.allowance?.windows ?? []
+    expect(windows.map((w) => w.id)).toEqual(["total", "credits", "addon"])
+    const total = windows.find((w) => w.id === "total")
+    expect(total?.aside).toBeUndefined()
+    expect(total?.remaining).toBeCloseTo(0.01, 10)
+    expect(total?.used).toBeLessThan(1)
+    expect(total?.total).toBe(101)
+    // 各池保留为 aside，不参与整体耗尽判定。
+    expect(windows.find((w) => w.id === "credits")?.aside).toBe(true)
+    expect(windows.find((w) => w.id === "addon")?.aside).toBe(true)
   })
 
   test("asks the usage endpoint with the device token and builds a snapshot", async () => {
@@ -216,16 +394,28 @@ describe("fetchQoderQuota", () => {
     expect(seen[0]?.auth).toBe("Bearer dt-1")
     expect(snapshot.provider).toBe("qoder")
     expect(snapshot.unlimited).toBe(false)
-    // 耗尽看全部 credits 池：userQuota 1500 + Top-up 100 + Team pack 0 = 1600 / 2150。
-    expect(snapshot.premiumInteractionsRemaining).toBe(74)
+    // 耗尽看依次扣减的 credits 池：userQuota 1500 + Top-up 100 = 1600 / 2100；
+    // Team pack 是专属包（aside），不计入总量。
+    expect(snapshot.premiumInteractionsRemaining).toBe(76)
     expect(snapshot.premiumInteractionsTotal).toBe(100)
     expect(snapshot.chatRemaining).toBe(1600)
-    expect(snapshot.chatTotal).toBe(2150)
+    expect(snapshot.chatTotal).toBe(2100)
     const details = snapshot.details?.qoder as
-      | { displayMode?: string; plan?: string }
+      | {
+          displayMode?: string
+          plan?: string
+          windows?: Array<{ name?: string; display?: string; aside?: boolean }>
+        }
       | undefined
     expect(details?.displayMode).toBe("qoder")
     expect(details?.plan).toBe("Pro")
+    expect(details?.windows?.[0]).toMatchObject({
+      name: "Total credits",
+      display: "500 / 2100 credits",
+    })
+    expect(details?.windows?.find((w) => w.name === "Team pack")?.aside).toBe(
+      true,
+    )
   })
 
   test("refreshes the device token once on 401 and writes it back", async () => {
@@ -251,7 +441,7 @@ describe("fetchQoderQuota", () => {
     expect(urls[1]).toBe("https://openapi.qoder.sh/api/v1/deviceToken/refresh")
     expect(connection.credentials[0]?.context?.deviceToken).toBe("dt-2")
     expect(connection.credentials[0]?.context?.deviceRefreshToken).toBe("drt-2")
-    expect(snapshot.premiumInteractionsRemaining).toBe(74)
+    expect(snapshot.premiumInteractionsRemaining).toBe(76)
   })
 
   test("keeps the account available when one pack is empty but add-on credits remain", async () => {
@@ -281,7 +471,8 @@ describe("fetchQoderQuota", () => {
 
     const snapshot = await fetchQoderQuota(makeConnection())
     expect(snapshot.chatRemaining).toBe(2093)
-    expect(snapshot.premiumInteractionsRemaining).toBe(46)
+    expect(snapshot.chatTotal).toBe(2600)
+    expect(snapshot.premiumInteractionsRemaining).toBe(81)
 
     __resetProviderConnectionsForTest()
     const connection = await createConnection({
@@ -293,6 +484,121 @@ describe("fetchQoderQuota", () => {
     })
     applyOAuthQuotaSnapshot(connection, snapshot)
     expect(getConnectionQuotaState(connection)).toBe("available")
+  })
+
+  test("enterprise reads shared credits from the quota endpoint on the same token", async () => {
+    const connection = makeConnection()
+    const seen: Array<{ url: string; auth: string }> = []
+    globalThis.fetch = mock(
+      (url: string, init: { headers: Record<string, string> }) => {
+        seen.push({ url: String(url), auth: init.headers.Authorization ?? "" })
+        if (String(url).endsWith("/sash/api/v2/me/usage")) {
+          return Promise.resolve(
+            jsonResponse({
+              displayMode: "enterprise",
+              enterpriseUsage: { detailUrl: "https://example.org/billing" },
+            }),
+          )
+        }
+        if (String(url).endsWith("/api/v2/quota/usage")) {
+          return Promise.resolve(
+            jsonResponse({
+              userId: "uid-1",
+              userType: "teams",
+              expiresAt: 1790812800000,
+              userQuota: { total: 0, used: 0, remaining: 0 },
+              orgResourcePackage: {
+                cap: 1000,
+                used: 45,
+                remaining: 955,
+                unit: "credits",
+              },
+            }),
+          )
+        }
+        return Promise.resolve(jsonResponse({}, 404))
+      },
+    ) as unknown as typeof fetch
+
+    const snapshot = await fetchQoderQuota(connection)
+    expect(seen.map((s) => s.url)).toEqual([
+      "https://openapi.qoder.sh/sash/api/v2/me/usage",
+      "https://openapi.qoder.sh/api/v2/quota/usage",
+    ])
+    expect(seen.every((s) => s.auth === "Bearer dt-1")).toBe(true)
+    expect(snapshot.allowance?.state).toBe("known")
+    expect(snapshot.allowance?.windows).toEqual([
+      expect.objectContaining({ id: "shared", total: 1000, remaining: 955 }),
+    ])
+    expect(snapshot.chatRemaining).toBe(955)
+    expect(snapshot.details?.qoder).toMatchObject({
+      displayMode: "enterprise",
+      plan: "Enterprise",
+      expiresAtMs: 1790812800000,
+    })
+  })
+
+  test("enterprise ignores another account's quota, keeps the plan, and treats 0/0 as spent", async () => {
+    const connection = makeConnection()
+    let mode: "foreign" | "failed" = "foreign"
+    globalThis.fetch = mock((url: string) => {
+      if (String(url).endsWith("/sash/api/v2/me/usage")) {
+        return Promise.resolve(jsonResponse({ displayMode: "enterprise" }))
+      }
+      if (String(url).endsWith("/api/v2/quota/usage")) {
+        return Promise.resolve(
+          mode === "foreign" ?
+            jsonResponse({
+              userId: "someone-else",
+              orgResourcePackage: { cap: 1000, used: 0 },
+            })
+          : jsonResponse({ message: "nope" }, 500),
+        )
+      }
+      return Promise.resolve(jsonResponse({}, 404))
+    }) as unknown as typeof fetch
+
+    const foreign = await fetchQoderQuota(connection)
+    expect(foreign.allowance).toEqual({ state: "unknown", windows: [] })
+    expect(foreign.details?.qoder).toMatchObject({ plan: "Enterprise" })
+
+    mode = "failed"
+    const failed = await fetchQoderQuota(connection)
+    expect(failed.allowance).toEqual({ state: "unknown", windows: [] })
+    expect(failed.details?.qoder).toMatchObject({ plan: "Enterprise" })
+  })
+
+  test("a free account with 0/0 pools is exhausted instead of an empty card", async () => {
+    globalThis.fetch = mock(() =>
+      Promise.resolve(
+        jsonResponse({
+          displayMode: "qoder",
+          qoderUsage: {
+            userType: "personal_standard",
+            userQuota: { total: 0, used: 0, remaining: 0 },
+            addOnQuota: { total: 0, used: 0, remaining: 0 },
+          },
+        }),
+      ),
+    ) as unknown as typeof fetch
+
+    const snapshot = await fetchQoderQuota(makeConnection())
+    expect(snapshot.allowance?.state).toBe("known")
+    expect(snapshot.allowance?.windows).toEqual([
+      expect.objectContaining({ id: "credits", used: 1, remaining: 0 }),
+    ])
+    expect(snapshot.premiumInteractionsRemaining).toBe(0)
+    const details = snapshot.details?.qoder as
+      | {
+          plan?: string
+          windows?: Array<{ display?: string; usedPercent?: number }>
+        }
+      | undefined
+    expect(details?.plan).toBe("Free")
+    expect(details?.windows?.[0]).toMatchObject({
+      display: "0 credits left",
+      usedPercent: 100,
+    })
   })
 
   test("reports an unavailable usage page without touching the chat credential", async () => {

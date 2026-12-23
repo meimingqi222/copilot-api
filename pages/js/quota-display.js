@@ -37,6 +37,14 @@ const QuotaDisplay = {
   ]),
   /** Copilot's card keeps its premium-interaction counters. */
   LEGACY_COUNTER_PROVIDERS: new Set(["copilot"]),
+  /** Qoder 默认窗口 id → i18n label（专属资源包用服务端标题）。 */
+  QODER_WINDOW_LABEL_KEYS: {
+    total: "quota.oauth.qoder.totalCredits",
+    credits: "quota.oauth.qoder.credits",
+    addon: "quota.oauth.qoder.addOn",
+    shared: "quota.oauth.qoder.shared",
+    "usage-limit": "quota.oauth.qoder.usageLimit",
+  },
 
   displayPercent(remaining, mode = "remaining") {
     if (typeof remaining !== "number" || !Number.isFinite(remaining))
@@ -295,6 +303,30 @@ const QuotaDisplay = {
     return planLabel || expiryText || null
   },
 
+  getQoderPlanSummary(account, t) {
+    const block = account?.quotaInfo?.details?.qoder
+    if (!block || typeof block !== "object") return null
+    const plan =
+      typeof block.plan === "string" && block.plan.trim() ?
+        block.plan.trim()
+      : ""
+    let expiryText = ""
+    const expiresAtMs = this.normalizeNumber(block.expiresAtMs)
+    if (expiresAtMs !== undefined && expiresAtMs > 0) {
+      const date = new Date(expiresAtMs)
+      if (!Number.isNaN(date.getTime())) {
+        const mm = String(date.getMonth() + 1).padStart(2, "0")
+        const dd = String(date.getDate()).padStart(2, "0")
+        const suffix = t("quota.oauth.qoder.renewSuffix")
+        const word =
+          suffix && suffix !== "quota.oauth.qoder.renewSuffix" ? suffix : ""
+        expiryText = `${mm}/${dd}${word ? ` ${word}` : ""}`
+      }
+    }
+    if (plan && expiryText) return `${plan} · ${expiryText}`
+    return plan || expiryText || null
+  },
+
   getCodexResetCreditsInfo(account, t) {
     const meta = this.getCodexMeta(account?.quotaInfo?.details)
     if (!meta) return null
@@ -480,7 +512,7 @@ const QuotaDisplay = {
       }
       case "qoder":
       case "qoder-cn": {
-        rows = this.buildQoderRows(info.details, t)
+        rows = this.buildQoderRows(info, t)
 
         break
       }
@@ -1045,17 +1077,22 @@ const QuotaDisplay = {
   },
 
   /**
-   * Qoder 的额度来自 `sash/api/v2/me/usage` 的 `qoderUsage`：若干 credits 窗口
-   * （userQuota / addOnQuota / orgResourcePackage / dedicatedResourcePackages[]）。
+   * Qoder 的额度来自 `sash/api/v2/me/usage` 的 `qoderUsage`：依次扣减的池
+   * 合并成 `Total credits` 主窗口，各池与专属资源包（aside）单独列出；
+   * 旧快照没有 `details.qoder` 时回退到 typed allowanceWindows。
    */
-  buildQoderRows(details, t) {
-    if (!details || typeof details !== "object") return []
-    const block = details.qoder
-    if (!block || typeof block !== "object") return []
-    const windows = Array.isArray(block.windows) ? block.windows : []
+  buildQoderRows(info, t) {
+    const details = info?.details
+    const block =
+      details && typeof details === "object" ? details.qoder : undefined
+    const windows =
+      block && typeof block === "object" && Array.isArray(block.windows) ?
+        block.windows
+      : []
     const rows = []
     for (const [index, window] of windows.entries()) {
       if (!window || typeof window !== "object") continue
+      const id = typeof window.id === "string" ? window.id : ""
       const usedPercent = this.normalizeNumber(window.usedPercent)
       const used = this.normalizeNumber(window.used)
       const total = this.normalizeNumber(window.total)
@@ -1064,21 +1101,73 @@ const QuotaDisplay = {
         usedPercent === undefined ? undefined : (
           Math.max(0, Math.min(100, 100 - usedPercent))
         )
+      const remaining =
+        (
+          total !== undefined
+          && used !== undefined
+          && (total > 0 || usedPercent === 100)
+        ) ?
+          Math.max(0, total - used)
+        : undefined
+      let label =
+        typeof window.name === "string" && window.name ?
+          window.name
+        : t("quota.oauth.qoder.credits")
+      const labelKey = this.QODER_WINDOW_LABEL_KEYS[id]
+      if (labelKey) {
+        const translated = t(labelKey)
+        if (translated && translated !== labelKey) label = translated
+      }
+      let amountText =
+        typeof window.display === "string" && window.display ?
+          window.display
+        : undefined
+      // 专属资源包的到期时间单独占一行，避免长标题被挤成省略号。
+      let noteText = ""
+      const expiresAtMs = this.normalizeNumber(window.expiresAtMs)
+      if (expiresAtMs !== undefined && expiresAtMs > 0) {
+        const expiresKey = t("quota.oauth.qoder.expiresOn", {
+          date: this.formatUnixSeconds(expiresAtMs / 1000),
+        })
+        if (expiresKey && expiresKey !== "quota.oauth.qoder.expiresOn") {
+          noteText = expiresKey
+        }
+      }
+      const resetsAtMs = this.normalizeNumber(window.resetsAtMs)
       rows.push({
-        id: `qoder-${index}`,
-        label: window.name || t("quota.oauth.qoder.credits"),
+        id: id ? `qoder-${id}` : `qoder-${index}`,
+        label,
         remainingPercent,
-        remaining:
-          total !== undefined && used !== undefined ? total - used : undefined,
+        remaining,
         total,
         valueText:
           remainingPercent === undefined ? "N/A" : (
             `${Math.round(remainingPercent)}%`
           ),
-        amountText:
-          typeof window.display === "string" && window.display ?
-            window.display
-          : undefined,
+        amountText,
+        noteText,
+        hideBar: window.aside === true,
+        resetText: resetsAtMs ? this.formatResetTime(resetsAtMs, t) : "",
+      })
+    }
+    if (rows.length > 0) return rows
+    if (
+      Array.isArray(info?.allowanceWindows)
+      && info.allowanceWindows.length > 0
+    ) {
+      return this.buildAllowanceRows(info, t)
+    }
+    if (
+      block
+      && typeof block === "object"
+      && typeof block.plan === "string"
+      && block.plan.trim()
+    ) {
+      rows.push({
+        id: "qoder-plan",
+        label: t("quota.oauth.qoder.plan"),
+        valueText: block.plan.trim(),
+        hideBar: true,
       })
     }
     return rows
@@ -1460,6 +1549,15 @@ const QuotaDisplay = {
           })
         }
         return t("quota.noData")
+      }
+      // Qoder 卡片摘要直接报「已用 / 总量」，与 Qoder 自己面板的口径一致。
+      if (provider === "qoder" || provider === "qoder-cn") {
+        const rows = this.buildRows(account, t)
+        const row = rows.find((item) => !item.hideBar) ?? rows[0]
+        if (!row) return t("quota.noData")
+        return [row.amountText || row.valueText, row.resetText]
+          .filter(Boolean)
+          .join(" · ")
       }
       // MiniMax 没有订阅时卡片上只有积分：那是余额，不是某个窗口的百分比，
       // 报成百分比就是编数。

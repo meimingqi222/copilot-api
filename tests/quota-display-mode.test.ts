@@ -12,6 +12,8 @@ interface Row {
   valueText: string
   amountText?: string
   cycleUsageText?: string
+  resetText?: string
+  noteText?: string
 }
 
 interface Display {
@@ -544,4 +546,168 @@ test("xAI credit rows follow the global Used/Remaining mode", () => {
   expect(used.map((row) => row.valueText)).toEqual(["已用 40%", "已用 25%"])
   // No leftover hard-coded used figure in remaining mode.
   expect(remaining.every((row) => !row.valueText.includes("已用"))).toBe(true)
+})
+
+test("Qoder renders total credits, aside pools and expiry, with non-empty fallbacks", () => {
+  const t = (key: string, params?: Record<string, unknown>) => {
+    if (key === "quota.oauth.qoder.totalCredits") return "总积分"
+    if (key === "quota.oauth.qoder.credits") return "Credits"
+    if (key === "quota.oauth.qoder.addOn") return "加购积分"
+    if (key === "quota.oauth.qoder.expiresOn") return `到期 ${params?.date}`
+    if (key === "quota.oauth.qoder.plan") return "套餐"
+    if (key === "quota.oauth.resetInDays") {
+      return `${params?.days} 天 ${params?.hours} 小时后重置`
+    }
+    return key
+  }
+  const account = {
+    provider: "qoder",
+    quotaInfo: {
+      details: {
+        qoder: {
+          plan: "personal_ultra",
+          expiresAtMs: 4_102_444_800_000,
+          windows: [
+            {
+              id: "total",
+              name: "Total credits",
+              used: 500,
+              total: 2100,
+              remaining: 1600,
+              unit: "credits",
+              usedPercent: (500 / 2100) * 100,
+              display: "500 / 2100 credits",
+              resetsAtMs: 4_102_444_800_000,
+            },
+            {
+              id: "credits",
+              name: "Credits",
+              used: 500,
+              total: 2000,
+              remaining: 1500,
+              unit: "credits",
+              usedPercent: 25,
+              display: "500 / 2000 credits",
+              aside: true,
+            },
+            {
+              id: "addon",
+              name: "Add-on credits",
+              used: 0,
+              total: 100,
+              remaining: 100,
+              unit: "credits",
+              usedPercent: 0,
+              display: "0 / 100 credits",
+              aside: true,
+              free: true,
+            },
+            {
+              id: "dedicated-0",
+              name: "SOTA Exclusive Credits",
+              used: 0,
+              total: 10000,
+              remaining: 10000,
+              unit: "credits",
+              usedPercent: 0,
+              display: "0 / 10000 credits",
+              aside: true,
+              expiresAtMs: 1_796_659_139_000,
+            },
+          ],
+        },
+      },
+      allowanceWindows: [] as Array<Record<string, unknown>>,
+    },
+  }
+  const rows = display.buildRows(account, t)
+  expect(rows.map((row) => row.label)).toEqual([
+    "总积分",
+    "Credits",
+    "加购积分",
+    "SOTA Exclusive Credits",
+  ])
+  expect(rows[0]).toMatchObject({
+    hideBar: false,
+    remainingPercent: (100 * 1600) / 2100,
+    valueText: "76%",
+    amountText: "500 / 2100 credits",
+  })
+  expect(rows[0]?.resetText).toContain("小时后重置")
+  expect(rows[1]).toMatchObject({
+    hideBar: true,
+    amountText: "500 / 2000 credits",
+  })
+  expect(rows[3]?.hideBar).toBe(true)
+  const dedicatedAmount = String(rows[3]?.amountText ?? "")
+  expect(dedicatedAmount).toBe("0 / 10000 credits")
+  expect(String(rows[3]?.noteText ?? "").includes("到期 ")).toBe(true)
+  expect(
+    display.formatSummary(account, t).startsWith("500 / 2100 credits · "),
+  ).toBe(true)
+
+  // Old snapshots without details.qoder (or with only allowanceWindows) still
+  // render a row instead of an empty card.
+  const legacy = display.buildRows(
+    {
+      provider: "qoder",
+      quotaInfo: {
+        allowanceWindows: [
+          {
+            id: "credits",
+            remaining: 1500,
+            total: 2000,
+            used: 0.25,
+            unit: "credits",
+          },
+        ],
+      },
+    },
+    (key) => (key === "quota.window.credits" ? "积分余额" : key),
+  )
+  expect(legacy).toHaveLength(1)
+  expect(legacy[0]).toMatchObject({
+    label: "积分余额",
+    remainingPercent: 75,
+    hideBar: false,
+  })
+  expect(legacy[0]?.valueText).toContain(" / ")
+
+  // Enterprise with no shared credits still shows its plan.
+  const enterprise = display.buildRows(
+    {
+      provider: "qoder",
+      quotaInfo: {
+        details: {
+          qoder: { displayMode: "enterprise", plan: "Enterprise", windows: [] },
+        },
+      },
+    },
+    t,
+  )
+  expect(enterprise).toEqual([
+    {
+      id: "qoder-plan",
+      label: "套餐",
+      valueText: "Enterprise",
+      hideBar: true,
+    },
+  ])
+  expect(
+    display.formatSummary(
+      {
+        provider: "qoder",
+        quotaInfo: {
+          details: {
+            qoder: {
+              displayMode: "enterprise",
+              plan: "Enterprise",
+              windows: [],
+            },
+          },
+        },
+      },
+      t,
+    ),
+  ).toBe("Enterprise")
 })
