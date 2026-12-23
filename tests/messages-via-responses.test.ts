@@ -940,7 +940,13 @@ test.each(
       { role: "user", content: [{ type: "input_text", text: "continue" }] },
     ])
     expect(sent?.tools).toEqual([
-      { type: "function", name: "read", parameters: { type: "object" } },
+      {
+        type: "function",
+        name: "read",
+        parameters: { type: "object" },
+        // Chat defaults to non-strict; the translated Responses request says so.
+        ...(wire === "chat" && { strict: false }),
+      },
     ])
     if (!deepseek)
       expect(JSON.stringify(sent)).not.toContain("private old plan")

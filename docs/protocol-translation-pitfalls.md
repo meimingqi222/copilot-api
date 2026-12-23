@@ -284,6 +284,10 @@ Responses 请求携带 `previous_response_id` 时，Chat、Messages 和 Gemini �
 `previous_response_not_found`，要求客户端重放完整 input；不可静默丢掉 ID
 后只发送增量工具结果。原生 Responses 的续接路径不受此限制。
 
+`conversation` 同理：它是服务端会话，转换目标拿不到会话里的历史条目，必须在
+发起上游调用前返回 `conversation_not_found`，要求完整重放，不能只发增量。
+原生 Responses 透传保持原样。
+
 Windsurf 只有一个 `system_prompt` 字段，必须合并 Chat 的 system 和 developer
 指令。developer 不得作为普通用户 prompt，也不得影响用户轮次边界。
 `tests/windsurf-responses-translation.test.ts` 从 HTTP 与 WebSocket 入口验证
@@ -310,6 +314,11 @@ Windsurf 只有一个 `system_prompt` 字段，必须合并 Chat 的 system 和 
   MAX_TOKENS 和安全拒绝仍保留原有优先级。
 - Responses 的 refusal 正文在响应、历史重放和流式中都要保留。
   refusal.done 是完整快照，只补尚未发送的后缀，不能重复 delta 中的正文。
+  Chat 的 `message.refusal`／`delta.refusal` 同理：IR 没有独立拒绝块，正文按
+  text part／text delta 保留，不能因为 `content` 为 null 就整轮丢失。
+- Gemini 的 `functionResponse` 落在 user content 里，不是独立 tool 角色。
+  Messages 目标必须把它编成同一 user 轮的 `tool_result`（`is_error` 一并保留），
+  不能因为该轮没有 text part 就输出 `(no content)` 占位符。
 - Chat `reasoning_details` 中不透明密文（`reasoning.encrypted` 或只有
   `data`、没有可读文本与签名的条目）不能降成正文或伪造可读思考。Messages
   `redacted_thinking`、Responses reasoning 项的 `encrypted_content` 与它共用
@@ -388,6 +397,23 @@ DeepSeek 明文推理回放与原生 Responses 客户端的路径保持各自契
 回归：`tests/messages-via-responses.test.ts`。
 决策：`.agents/notes/implemented/spec-change/2026-11-09-responses-foreign-thinking-replay.md`。
 
+### 3.15 请求侧生成参数与工具开关按 IR 字段保真
+
+- **Chat 工具 `strict`**：Chat 与 Responses 都有 `function.strict`，IR 用
+  `IRTool.strict` 表示。解码与编码都必须带上显式布尔值，不能丢：Chat 默认
+  non-strict，而 Responses 省略 `strict` 会尝试 strict 归一化，丢掉 `false`
+  等于改了上游行为。Chat 请求缺省 `strict` 时按 `false` 显式写入 IR。
+  Messages/Gemini 没有该字段，不适用。
+- **`store` / `metadata`**：IR 的 `IRGenerationOptions.store/metadata` 由 Responses
+  读写；Chat 请求同样支持二者（Chat 的 `store` 默认 false，Responses 默认 true），
+  解码必须写入、编码写回，否则跨 wire 会改变上游是否保存响应。
+- **思考配置**：Chat 请求的 `thinking: {type:"enabled", budget_tokens}`、
+  `thinking: {type:"adaptive"}` 与 `reasoning: {effort}` 解码进
+  `generation.reasoning`（`mode`/`budgetTokens`/`effort`），与顶层
+  `reasoning_effort` 同一套语义，不能静默丢弃。
+- **Messages `top_k`**：解码写入 `generation.topK` 后，Messages 编码必须写回
+  `top_k`（Gemini 编码已读写）；否则 Gemini→Messages 丢采样参数。
+
 ## 4. messages ↔ responses（已开放）
 
 IR 不经 Chat 枢纽，两个方向各自直连，没有专属行为，因此不设 wrapper：
@@ -453,8 +479,10 @@ Gemini 是新公共协议，不是某个既有 wire 的方言，因此它在
 - **结构化输出**：`generationConfig.responseMimeType: "application/json"` ↔
   `json_object`；`responseSchema`/`responseJsonSchema` 的 schema 与
   `json_schema` 的 `jsonSchema` 互转（`gemini.structuredOutput: true`）。缺省
-  时仍按原样透传。不认识的 Gemini 工具声明（如 `code_execution`）进入
-  `decodeLosses`，不会静默消失。
+  时仍按原样透传。不认识的 Gemini 工具声明（如 `code_execution`）、
+  `contents`/`systemInstruction` 里 IR 无法表达的 part（如 `executableCode`、
+  `codeExecutionResult`、系统指令里的 `inlineData`）进入 `decodeLosses`，
+  不会静默消失。
 - **`google_search` 只表达意图**：接地检索的结果以 `groundingMetadata` 返回，
   IR 不建模，因此 Gemini 的 `serverToolUse` / `webSearchResults` 都是 `false`。
 

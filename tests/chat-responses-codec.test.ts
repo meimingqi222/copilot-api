@@ -769,7 +769,14 @@ describe("chat → responses input translation (historical reasoning)", () => {
       { role: "user", content: [{ type: "input_text", text: "continue" }] },
     ])
     expect(out.tools).toEqual([
-      { type: "function", name: "read", parameters: { type: "object" } },
+      {
+        type: "function",
+        name: "read",
+        parameters: { type: "object" },
+        // Chat defaults to non-strict; the Responses request must say so
+        // explicitly or the upstream would attempt strict normalization.
+        strict: false,
+      },
     ])
     const plan = planTranslation(ir, { wire: "responses", issuer: "target" })
     expect(plan.accepted).toBe(true)

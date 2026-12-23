@@ -140,6 +140,7 @@ export interface ChatCompletionsPayload {
   messages: Array<Message>
   model: string
   store?: boolean | null
+  metadata?: Record<string, unknown> | null
   parallel_tool_calls?: boolean | null
   temperature?: number | null
   top_p?: number | null

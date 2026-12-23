@@ -190,6 +190,12 @@ export function decodeChatResponse(
   }
   for (const image of message.images ?? [])
     parts.push(imageFromChat(image.image_url.url, image.image_url.detail))
+  // OpenAI's refusal is the model declining in words; like the Responses
+  // codec, it has no separate IR block and becomes text.
+  const refusal = (message as { refusal?: unknown }).refusal
+  if (typeof refusal === "string" && refusal) {
+    parts.push({ type: "text", text: refusal })
+  }
   for (const call of message.tool_calls ?? [])
     parts.push({
       type: "tool_call",

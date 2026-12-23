@@ -220,6 +220,8 @@ export type ResponsesReasoningEffort =
 
 export interface ResponsesPayload {
   include?: Array<string>
+  /** Server-side conversation; items from it are prepended to `input`. */
+  conversation?: string | { id: string } | null
   model: string
   input: string | Array<ResponsesInputItem>
   background?: boolean | null

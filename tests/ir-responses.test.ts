@@ -3231,3 +3231,26 @@ test("terminal-only reasoning items keep their payload id across every event", a
   ) as { response?: { output?: Array<{ id?: string }> } } | undefined
   expect(completed?.response?.output?.[0]?.id).toBe("rs_terminal")
 })
+
+test("a translated Responses conversation requires full input replay", async () => {
+  await expect(
+    createTranslatedCall({
+      source: "responses",
+      target: "messages",
+      connection: { id: "messages", protocol: "anthropic-compatible" },
+      credential: { id: "cred" },
+      routeTarget: {
+        protocol: "anthropic-compatible",
+        upstreamModelId: "test-model",
+      },
+      targetPayload: {
+        model: "test-model",
+        conversation: "conv_1",
+        input: "next",
+      },
+      executor: async () => {
+        throw new Error("must not dispatch")
+      },
+    } as never),
+  ).rejects.toThrow("conversation_not_found")
+})

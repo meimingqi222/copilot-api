@@ -67,16 +67,35 @@ function geminiToolResultId(
   return next ?? sanitizeId(response.name)
 }
 
+/** Names the wire field of a Gemini part the IR has no representation for. */
+function geminiPartFeature(part: GeminiPart): string {
+  const record = part as Record<string, unknown>
+  const keys = Object.keys(record).filter((key) => record[key] !== undefined)
+  return (
+    keys.find((key) => key !== "thought" && key !== "thoughtSignature")
+    ?? keys[0]
+    ?? "unknown"
+  )
+}
+
 function decodeGeminiContents(
   contents: Array<GeminiContent>,
-  options: { issuer?: string } = {},
+  options: { issuer?: string; losses?: Array<DecodeLoss> } = {},
 ): Array<IRTurn> {
   const ids: GeminiToolCallIds = { used: new Set(), pending: new Map() }
-  return contents.map((content) => {
+  return contents.map((content, contentIndex) => {
     const role: IRTurn["role"] = content.role === "model" ? "assistant" : "user"
-    const parts = content.parts.flatMap((part): Array<IRPart> => {
+    const parts = content.parts.flatMap((part, partIndex): Array<IRPart> => {
       const decoded = decodeGeminiPart(part, { issuer: options.issuer })
-      if (!decoded) return []
+      if (!decoded) {
+        options.losses?.push({
+          path: `contents[${contentIndex}].parts[${partIndex}]`,
+          feature: geminiPartFeature(part),
+          action: "drop",
+          reason: "content block has no equivalent on the target wire",
+        })
+        return []
+      }
       if (part.functionCall && decoded.type === "tool_call")
         return [{ ...decoded, id: geminiToolCallId(part.functionCall, ids) }]
       if (part.functionResponse && decoded.type === "tool_result")
@@ -170,11 +189,23 @@ export function decodeGeminiRequest(
   payload: GeminiGenerateContentRequest,
   options: { issuer?: string } = {},
 ): RequestIR {
-  const systemText = payload.systemInstruction?.parts
-    .map((part) => part.text)
-    .filter((text): text is string => typeof text === "string" && text !== "")
-    .join("\n\n")
   const { tools, webSearch, losses } = decodeGeminiTools(payload.tools)
+  const systemTexts: Array<string> = []
+  for (const [index, part] of (
+    payload.systemInstruction?.parts ?? []
+  ).entries()) {
+    if (typeof part.text === "string") {
+      if (part.text !== "") systemTexts.push(part.text)
+      continue
+    }
+    losses.push({
+      path: `systemInstruction.parts[${index}]`,
+      feature: geminiPartFeature(part),
+      action: "drop",
+      reason: "content block has no equivalent on the target wire",
+    })
+  }
+  const systemText = systemTexts.join("\n\n")
   const config = payload.generationConfig
   const thinking = config?.thinkingConfig
   const textFormat = decodeGeminiTextFormat(config)
@@ -197,7 +228,7 @@ export function decodeGeminiRequest(
           },
         ]
       : [],
-    turns: decodeGeminiContents(payload.contents, options),
+    turns: decodeGeminiContents(payload.contents, { ...options, losses }),
     ...(losses.length ? { decodeLosses: losses } : {}),
     ...(tools && { tools }),
     ...(payload.toolConfig && {

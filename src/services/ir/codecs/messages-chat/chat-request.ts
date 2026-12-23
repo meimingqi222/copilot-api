@@ -212,6 +212,7 @@ function chatToolConfig(
             name: tool.name,
             ...(tool.description && { description: tool.description }),
             parameters: tool.parameters,
+            ...(typeof tool.strict === "boolean" && { strict: tool.strict }),
           },
         }))
       : undefined,
@@ -240,6 +241,8 @@ function chatGenerationFields(
     ...(generation?.promptCacheKey && {
       prompt_cache_key: generation.promptCacheKey,
     }),
+    ...(generation?.store !== undefined && { store: generation.store }),
+    ...(generation?.metadata && { metadata: generation.metadata }),
   }
 }
 
@@ -463,6 +466,49 @@ export function chatRequestsWebSearch(
   return payload.plugins?.some((plugin) => plugin.id === "web") ?? false
 }
 
+type ChatReasoningOptions = NonNullable<
+  NonNullable<RequestIR["generation"]>["reasoning"]
+>
+
+function chatReasoningEffort(value: unknown): ChatReasoningOptions["effort"] {
+  return (
+      value === "none"
+        || value === "minimal"
+        || value === "low"
+        || value === "medium"
+        || value === "high"
+        || value === "xhigh"
+        || value === "max"
+        || value === "auto"
+    ) ?
+      value
+    : undefined
+}
+
+/**
+ * Reasoning config a Chat request carries: the top-level `reasoning_effort`,
+ * the Anthropic-style `thinking` switch, and the `reasoning` object some
+ * OpenAI-compatible clients send (`{ effort }`).
+ */
+function chatReasoning(
+  payload: ChatCompletionsPayload,
+): ChatReasoningOptions | undefined {
+  const thinking = payload.thinking
+  const effort =
+    payload.reasoning_effort ?? chatReasoningEffort(payload.reasoning?.effort)
+  const reasoning: ChatReasoningOptions = {
+    ...(effort && { effort }),
+    ...(thinking?.type === "enabled" && {
+      mode: "enabled" as const,
+      ...(typeof thinking.budget_tokens === "number" && {
+        budgetTokens: thinking.budget_tokens,
+      }),
+    }),
+    ...(thinking?.type === "adaptive" && { mode: "adaptive" as const }),
+  }
+  return Object.keys(reasoning).length > 0 ? reasoning : undefined
+}
+
 export function decodeChatRequest(
   payload: ChatCompletionsPayload,
   options: { issuer?: string } = {},
@@ -569,6 +615,7 @@ export function decodeChatRequest(
       turns.push({ role: message.role, parts, source: { wire: "chat" } })
     }
   }
+  const reasoning = chatReasoning(payload)
   return {
     model: payload.model,
     source: { wire: "chat" },
@@ -580,6 +627,9 @@ export function decodeChatRequest(
         name: tool.function.name,
         description: tool.function.description,
         parameters: tool.function.parameters,
+        // Chat defaults to non-strict; materialize the default so a Responses
+        // target does not attempt strict-mode schema normalization instead.
+        strict: tool.function.strict === true,
       })),
     }),
     ...(payload.tool_choice && {
@@ -606,9 +656,9 @@ export function decodeChatRequest(
         : undefined,
       user: payload.user ?? undefined,
       promptCacheKey: payload.prompt_cache_key?.trim() || undefined,
-      ...(payload.reasoning_effort && {
-        reasoning: { effort: payload.reasoning_effort },
-      }),
+      ...(typeof payload.store === "boolean" && { store: payload.store }),
+      ...(payload.metadata && { metadata: payload.metadata }),
+      ...(reasoning && { reasoning }),
       ...(chatRequestsWebSearch(payload) && {
         webSearch: true,
         webSearchOptions: { wireType: "web" },

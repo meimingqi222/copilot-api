@@ -458,6 +458,97 @@ describe("gemini request codec", () => {
     })
   })
 
+  test("keeps Gemini topK when encoding a Messages target", () => {
+    const ir = decodeGeminiRequest({
+      model: "gemini-3-pro",
+      contents: [{ role: "user", parts: [{ text: "hi" }] }],
+      generationConfig: { topK: 40 },
+    })
+    expect(encodeMessagesRequest(ir).top_k).toBe(40)
+  })
+
+  test("records decode losses for Gemini parts and system instruction the IR cannot carry", () => {
+    const ir = decodeGeminiRequest({
+      model: "gemini-3-pro",
+      systemInstruction: {
+        parts: [
+          { text: "be brief" },
+          { inlineData: { mimeType: "image/png", data: "AA==" } },
+        ],
+      },
+      contents: [
+        { role: "user", parts: [{ text: "run" }] },
+        {
+          role: "model",
+          parts: [
+            { executableCode: { language: "PYTHON", code: "print(1)" } },
+            { codeExecutionResult: { outcome: "OUTCOME_OK", output: "1" } },
+          ],
+        },
+      ],
+    } as unknown as GeminiGenerateContentRequest)
+    expect(ir.turns[1]?.parts).toEqual([])
+    expect(ir.decodeLosses).toEqual([
+      expect.objectContaining({
+        path: "systemInstruction.parts[1]",
+        feature: "inlineData",
+        action: "drop",
+      }),
+      expect.objectContaining({
+        path: "contents[1].parts[0]",
+        feature: "executableCode",
+        action: "drop",
+      }),
+      expect.objectContaining({
+        path: "contents[1].parts[1]",
+        feature: "codeExecutionResult",
+        action: "drop",
+      }),
+    ])
+  })
+
+  test("a Gemini functionResponse in a user turn becomes a Messages tool_result", () => {
+    const ir = decodeGeminiRequest({
+      model: "gemini-3-pro",
+      contents: [
+        { role: "user", parts: [{ text: "look it up" }] },
+        {
+          role: "model",
+          parts: [
+            {
+              functionCall: { id: "call_1", name: "lookup", args: { q: "x" } },
+            },
+          ],
+        },
+        {
+          role: "user",
+          parts: [
+            {
+              functionResponse: {
+                id: "call_1",
+                name: "lookup",
+                response: { result: "found" },
+              },
+            },
+          ],
+        },
+      ],
+    })
+    const messages = encodeMessagesRequest(ir).messages
+    expect(messages.at(-1)).toEqual({
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "call_1",
+          content: '{"result":"found"}',
+        },
+      ],
+    })
+    // The turn must not collapse into the empty-content placeholder.
+    expect(JSON.stringify(messages)).not.toContain("(no content)")
+  })
+
   test("round-trips a Gemini request without losing the thought signature", () => {
     const source: GeminiGenerateContentRequest = {
       model: "gemini-3-pro",

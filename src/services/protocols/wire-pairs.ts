@@ -634,6 +634,28 @@ async function translateCall(
       errorBody,
     )
   }
+  if (
+    source === "responses"
+    && target !== "responses"
+    && (targetPayload as ResponsesPayload).conversation != null
+  ) {
+    // Items from a server-side Responses conversation are prepended upstream;
+    // a translated target cannot resolve it, so only the delta would arrive.
+    const errorBody = JSON.stringify({
+      error: {
+        type: "invalid_request_error",
+        code: "conversation_not_found",
+        param: "conversation",
+        message:
+          "This translated Responses request requires full input replay without conversation.",
+      },
+    })
+    throw new HTTPError(
+      "conversation_not_found: full input replay required",
+      new Response(errorBody, { status: 400 }),
+      errorBody,
+    )
+  }
   onPhase?.("request_decoded", { request: requestIR })
   // Only a search intent on a wire that cannot carry it pays for the searcher
   // lookup.

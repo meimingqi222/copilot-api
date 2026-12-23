@@ -265,6 +265,8 @@ export async function* decodeChatStream(
   ): Generator<StreamEvent> {
     const delta = choice.delta
     for (const image of delta.images ?? []) yield* imagePart(image)
+    const refusal = (delta as { refusal?: unknown }).refusal
+    if (typeof refusal === "string" && refusal) yield* textDelta(refusal)
     const blocks = chatReasoningBlocksFromDetails(
       delta.reasoning_details,
       extractReasoningTextAlias(delta),

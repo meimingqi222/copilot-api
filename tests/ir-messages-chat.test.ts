@@ -860,6 +860,48 @@ describe("Messages and Chat IR codecs", () => {
     expect(messages.some((item) => item.type === "message_stop")).toBe(false)
   })
 
+  test("keeps an OpenAI refusal as readable text in both response and stream", async () => {
+    const response = {
+      id: "chat_1",
+      object: "chat.completion",
+      created: 1,
+      model: "gpt-test",
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: null,
+            refusal: "I cannot help",
+          },
+          finish_reason: "stop",
+          logprobs: null,
+        },
+      ],
+    } as unknown as ChatCompletionResponse
+    expect(decodeChatResponse(response).parts).toEqual([
+      { type: "text", text: "I cannot help" },
+    ])
+    async function* source() {
+      yield {
+        data: JSON.stringify({
+          id: "chat_1",
+          object: "chat.completion.chunk",
+          created: 1,
+          model: "gpt-test",
+          choices: [
+            { index: 0, delta: { refusal: "no" }, finish_reason: null },
+          ],
+        }),
+      }
+    }
+    const events = []
+    for await (const event of decodeChatStream(source())) events.push(event)
+    expect(events.filter((event) => event.type === "part_delta")).toMatchObject(
+      [{ delta: { type: "text", text: "no" } }],
+    )
+  })
+
   test("marks a missing Chat finish reason as unknown in IR", () => {
     const response = {
       id: "chat_1",
@@ -1700,5 +1742,50 @@ describe("Messages and Chat IR codecs", () => {
     ).toEqual([0, 0, 0])
     expect(chunks.at(-1)?.choices[0]?.finish_reason).toBe("tool_calls")
     expect(frames.at(-1)).toBe("[DONE]")
+  })
+
+  test("keeps Chat tool strict, store, metadata and reasoning in the IR", () => {
+    const request = decodeChatRequest({
+      model: "gpt-test",
+      messages: [{ role: "user", content: "hi" }],
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "lookup",
+            parameters: { type: "object" },
+            strict: false,
+          },
+        },
+        {
+          type: "function",
+          function: { name: "other", parameters: { type: "object" } },
+        },
+      ],
+      store: false,
+      metadata: { trace: "t1" },
+      thinking: { type: "enabled", budget_tokens: 1024 },
+      reasoning: { effort: "high" },
+    } as unknown as Parameters<typeof decodeChatRequest>[0])
+    expect(request.tools?.[0]).toMatchObject({ name: "lookup", strict: false })
+    // Chat's omitted strict defaults to non-strict; carry that explicitly.
+    expect(request.tools?.[1]).toMatchObject({ name: "other", strict: false })
+    expect(request.generation).toMatchObject({
+      store: false,
+      metadata: { trace: "t1" },
+      reasoning: { mode: "enabled", budgetTokens: 1024, effort: "high" },
+    })
+    const chat = encodeChatRequest(request)
+    expect(chat.tools?.[0]?.function.strict).toBe(false)
+    expect(chat.store).toBe(false)
+    expect(chat.metadata).toEqual({ trace: "t1" })
+    expect(chat.reasoning_effort).toBe("high")
+    const responses = encodeResponsesRequest(request)
+    expect(responses.tools?.[0]).toMatchObject({
+      name: "lookup",
+      strict: false,
+    })
+    expect(responses.store).toBe(false)
+    expect(responses.metadata).toEqual({ trace: "t1" })
   })
 })

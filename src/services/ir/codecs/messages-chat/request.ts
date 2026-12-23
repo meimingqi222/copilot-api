@@ -366,6 +366,21 @@ function thinkingToMessages(
   return undefined
 }
 
+function messagesToolResultBlocks(
+  parts: Array<IRPart>,
+): Array<AnthropicUserContentBlock> {
+  const blocks: Array<AnthropicUserContentBlock> = []
+  for (const part of parts)
+    if (part.type === "tool_result")
+      blocks.push({
+        type: "tool_result",
+        tool_use_id: sanitizeId(part.callId),
+        content: asMessagesContent(part.content),
+        ...(part.isError === true && { is_error: true }),
+      })
+  return blocks
+}
+
 export function encodeMessagesRequest(
   ir: RequestIR,
   options: {
@@ -397,16 +412,24 @@ export function encodeMessagesRequest(
   }
   for (const turn of ir.turns) {
     if (turn.role === "tool") {
-      for (const part of turn.parts)
-        if (part.type === "tool_result")
-          pendingResults.push({
-            type: "tool_result",
-            tool_use_id: sanitizeId(part.callId),
-            content: asMessagesContent(part.content),
-          })
+      pendingResults.push(...messagesToolResultBlocks(turn.parts))
       continue
     }
     if (turn.role === "user") {
+      // A user turn may carry tool results (Gemini's `functionResponse` shape);
+      // Messages puts them in the same user content array, results first.
+      const results = messagesToolResultBlocks(turn.parts)
+      if (results.length > 0) {
+        pendingResults.push(...results)
+        const rest = turn.parts.filter((part) => part.type !== "tool_result")
+        if (rest.length === 0) continue
+        messages.push({
+          role: "user",
+          content: userTurnContent(rest, pendingResults),
+        })
+        pendingResults = []
+        continue
+      }
       messages.push({
         role: "user",
         content: userTurnContent(turn.parts, pendingResults),
@@ -500,10 +523,7 @@ export function encodeMessagesRequest(
       stop_sequences: generation.stopSequences,
     }),
     ...(options.stream !== undefined && { stream: options.stream }),
-    ...(generation?.temperature !== undefined && {
-      temperature: generation.temperature,
-    }),
-    ...(generation?.topP !== undefined && { top_p: generation.topP }),
+    ...messagesSamplingFields(generation),
     ...(generation?.user && { metadata: { user_id: generation.user } }),
     ...(ir.tools?.length || searchTool ?
       {
@@ -536,6 +556,18 @@ export function encodeMessagesRequest(
     }),
     ...(claudeEffort && { thinking: { type: "adaptive" as const } }),
     ...messagesOutputConfig(generation, claudeEffort),
+  }
+}
+
+function messagesSamplingFields(
+  generation: RequestIR["generation"],
+): Pick<AnthropicMessagesPayload, "temperature" | "top_p" | "top_k"> {
+  return {
+    ...(generation?.temperature !== undefined && {
+      temperature: generation.temperature,
+    }),
+    ...(generation?.topP !== undefined && { top_p: generation.topP }),
+    ...(generation?.topK !== undefined && { top_k: generation.topK }),
   }
 }
 
