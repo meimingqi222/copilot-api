@@ -1,6 +1,7 @@
 import type { CopilotStreamEventLike } from "~/services/protocols/responses/types"
 import { outputItemKey } from "~/services/responses/output-item"
 import { isNonEmptyString } from "~/lib/json-shape"
+import { CustomToolInputDecoder } from "~/services/ir/codecs/responses/custom-tool-input"
 
 // Per-item events whose schema carries a part index. Upstreams that omit it
 // still leave only one plausible part, so strict parsers accept 0.
@@ -34,10 +35,19 @@ interface NormalizedOutputState {
   itemId?: string
 }
 
+interface CustomToolNormalizationState {
+  raw: string
+  decoder?: CustomToolInputDecoder
+  emitted: string
+  done: boolean
+}
+
 interface NormalizationState {
   outputs: Map<number, NormalizedOutputState>
   completedOutputItems: Map<number, Record<string, unknown>>
   completedOutputFallback: Array<Record<string, unknown>>
+  toolKinds: Map<string, "custom" | "function">
+  customTools: Map<string, CustomToolNormalizationState>
   responseId?: string
   changed: boolean
 }
@@ -49,6 +59,8 @@ export async function* normalizeResponsesStreamIds(
     outputs: new Map(),
     completedOutputItems: new Map(),
     completedOutputFallback: [],
+    toolKinds: new Map(),
+    customTools: new Map(),
     changed: false,
   }
 
@@ -69,6 +81,14 @@ export async function* normalizeResponsesStreamIds(
     state.changed = false
     normalizeParsedEvent(parsed, state)
     collectAndHydrateCompletedOutput(parsed, state)
+    const custom = normalizeCustomToolEvent(parsed, state)
+    if (custom === "drop") continue
+    if (Array.isArray(custom)) {
+      for (const replacement of custom) {
+        yield { ...event, data: JSON.stringify(replacement) }
+      }
+      continue
+    }
     yield state.changed ? { ...event, data: JSON.stringify(parsed) } : event
   }
 }
@@ -261,6 +281,162 @@ function normalizeOutputItem(
     item.call_id = outputState.callId
     state.changed = true
   }
+
+  const itemId = getString(item.id)
+  if (itemId) {
+    const type = getString(item.type)
+    if (type === "custom_tool_call") state.toolKinds.set(itemId, "custom")
+    else if (type === "function_call") state.toolKinds.set(itemId, "function")
+  }
+}
+
+/**
+ * Some Responses-compatible upstreams (Fireworks Nexus) stream custom tool
+ * input as `function_call_arguments.delta` carrying a JSON `{"content":"..."}`
+ * envelope, while strict clients require `custom_tool_call_input.delta` for a
+ * `custom_tool_call` item. Rewrite those events into the custom-tool shape so
+ * the client sees one consistent kind.
+ */
+function normalizeCustomToolEvent(
+  parsed: Record<string, unknown>,
+  state: NormalizationState,
+): Array<Record<string, unknown>> | "drop" | undefined {
+  const type = getString(parsed.type)
+  if (
+    type !== "response.function_call_arguments.delta"
+    && type !== "response.function_call_arguments.done"
+  ) {
+    if (type === "response.output_item.done") {
+      return finishCustomToolOnItemDone(parsed, state)
+    }
+    return undefined
+  }
+  const itemId = getString(parsed.item_id)
+  if (!itemId || state.toolKinds.get(itemId) !== "custom") return undefined
+
+  if (type === "response.function_call_arguments.done") {
+    const custom = getOrCreateCustomToolState(state, itemId)
+    const finalInput =
+      customToolFinalInput(parsed.arguments) ?? custom.decoder?.value ?? ""
+    return finishCustomToolEvents(parsed, custom, finalInput)
+  }
+
+  const custom = getOrCreateCustomToolState(state, itemId)
+  if (custom.done) return "drop"
+  const fragment = getString(parsed.delta) ?? ""
+  custom.raw += fragment
+  if (!custom.decoder) {
+    const field = customToolWrapperField(custom.raw)
+    if (!field) return "drop"
+    custom.decoder = new CustomToolInputDecoder(field)
+    const text = custom.decoder.push(custom.raw)
+    if (!text) return "drop"
+    custom.emitted += text
+    return [customInputEvent(parsed, "delta", { delta: text })]
+  }
+  const text = custom.decoder.push(fragment)
+  if (!text) return "drop"
+  custom.emitted += text
+  return [customInputEvent(parsed, "delta", { delta: text })]
+}
+
+function finishCustomToolOnItemDone(
+  parsed: Record<string, unknown>,
+  state: NormalizationState,
+): Array<Record<string, unknown>> | undefined {
+  const item = getRecord(parsed.item)
+  if (!item || getString(item.type) !== "custom_tool_call") return undefined
+  const itemId = getString(item.id)
+  const custom = itemId ? state.customTools.get(itemId) : undefined
+  if (!itemId || !custom) return undefined
+  state.customTools.delete(itemId)
+  state.toolKinds.delete(itemId)
+  if (custom.done) return undefined
+  const finalInput = getString(item.input) ?? custom.decoder?.value ?? ""
+  const events = finishCustomToolEvents(parsed, custom, finalInput)
+  events.push(parsed)
+  return events
+}
+
+function finishCustomToolEvents(
+  base: Record<string, unknown>,
+  custom: CustomToolNormalizationState,
+  finalInput: string,
+): Array<Record<string, unknown>> {
+  const events: Array<Record<string, unknown>> = []
+  if (custom.emitted.length === 0) {
+    if (finalInput) {
+      custom.emitted = finalInput
+      events.push(customInputEvent(base, "delta", { delta: finalInput }))
+    }
+  } else if (finalInput.startsWith(custom.emitted)) {
+    const remainder = finalInput.slice(custom.emitted.length)
+    if (remainder) {
+      custom.emitted = finalInput
+      events.push(customInputEvent(base, "delta", { delta: remainder }))
+    }
+  }
+  custom.done = true
+  events.push(customInputEvent(base, "done", { input: finalInput }))
+  return events
+}
+
+function customInputEvent(
+  base: Record<string, unknown>,
+  kind: "delta" | "done",
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  const {
+    arguments: _arguments,
+    item: _item,
+    delta: _delta,
+    input: _input,
+    ...rest
+  } = base
+  return {
+    ...rest,
+    type:
+      kind === "delta" ?
+        "response.custom_tool_call_input.delta"
+      : "response.custom_tool_call_input.done",
+    ...payload,
+  }
+}
+
+function getOrCreateCustomToolState(
+  state: NormalizationState,
+  itemId: string,
+): CustomToolNormalizationState {
+  let custom = state.customTools.get(itemId)
+  if (!custom) {
+    custom = { raw: "", emitted: "", done: false }
+    state.customTools.set(itemId, custom)
+  }
+  return custom
+}
+
+function customToolWrapperField(raw: string): "content" | "input" | undefined {
+  const match = /^\s*\{\s*"(content|input)"\s*:\s*"/.exec(raw)
+  if (!match) return undefined
+  return match[1] as "content" | "input"
+}
+
+function customToolFinalInput(args: unknown): string | undefined {
+  if (typeof args !== "string") return undefined
+  try {
+    const parsed: unknown = JSON.parse(args)
+    if (typeof parsed === "string") return parsed
+    const record = getRecord(parsed)
+    if (record) {
+      const content = getString(record.content)
+      if (content !== undefined) return content
+      const input = getString(record.input)
+      if (input !== undefined) return input
+    }
+  } catch {
+    // Raw freeform input, not a JSON envelope.
+  }
+  return args
 }
 
 function normalizeIndexedEvent(

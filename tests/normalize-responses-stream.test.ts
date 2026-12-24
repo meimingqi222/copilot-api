@@ -309,4 +309,159 @@ describe("normalizeResponsesStreamIds", () => {
     expect(completed.response.output[0]?.id).toBe(reasoningAdded.item.id)
     expect(completed.response.output[1]?.id).toBe(messageAdded.item.id)
   })
+
+  test("rewrites function_call_arguments events for custom_tool_call items", async () => {
+    const input = 'text(`line1\nline2`);\ntext("done");'
+    const argumentsJson = JSON.stringify({ content: input })
+    const fragments = ["", ...(argumentsJson.match(/.{1,5}/gs) ?? [])]
+    const events = await collect([
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: {
+          id: "ctc_1",
+          type: "custom_tool_call",
+          call_id: "call_1",
+          name: "exec",
+          input: "",
+        },
+      },
+      ...fragments.map((delta, index) => ({
+        type: "response.function_call_arguments.delta",
+        output_index: 0,
+        item_id: "ctc_1",
+        delta,
+        sequence_number: index,
+      })),
+      {
+        type: "response.function_call_arguments.done",
+        output_index: 0,
+        item_id: "ctc_1",
+        arguments: argumentsJson,
+      },
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: {
+          id: "ctc_1",
+          type: "custom_tool_call",
+          call_id: "call_1",
+          name: "exec",
+          input,
+        },
+      },
+      {
+        type: "response.completed",
+        response: { id: "resp_1", output: [] },
+      },
+    ])
+
+    expect(
+      events.some(
+        (event) =>
+          event.type === "response.function_call_arguments.delta"
+          || event.type === "response.function_call_arguments.done",
+      ),
+    ).toBe(false)
+    const deltas = events.filter(
+      (event) => event.type === "response.custom_tool_call_input.delta",
+    )
+    expect(deltas.map((event) => event.delta).join("")).toBe(input)
+    expect(
+      events.find(
+        (event) => event.type === "response.custom_tool_call_input.done",
+      ),
+    ).toMatchObject({ item_id: "ctc_1", input })
+    expect(
+      events.some(
+        (event) =>
+          event.type === "response.output_item.done"
+          && (event.item as { type?: string } | undefined)?.type
+            === "custom_tool_call",
+      ),
+    ).toBe(true)
+  })
+
+  test("leaves function_call_arguments events for function_call items untouched", async () => {
+    const events = await collect([
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: {
+          id: "fc_1",
+          type: "function_call",
+          call_id: "call_1",
+          name: "echo",
+          arguments: "",
+        },
+      },
+      {
+        type: "response.function_call_arguments.delta",
+        output_index: 0,
+        item_id: "fc_1",
+        delta: '{"text":"hi"}',
+      },
+      {
+        type: "response.function_call_arguments.done",
+        output_index: 0,
+        item_id: "fc_1",
+        arguments: '{"text":"hi"}',
+      },
+    ])
+
+    expect(events.map((event) => event.type)).toEqual([
+      "response.output_item.added",
+      "response.function_call_arguments.delta",
+      "response.function_call_arguments.done",
+    ])
+  })
+
+  test("completes custom tool input at output_item.done when no done event arrives", async () => {
+    const input = 'text("x")'
+    const argumentsJson = JSON.stringify({ content: input })
+    const events = await collect([
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: {
+          id: "ctc_1",
+          type: "custom_tool_call",
+          call_id: "call_1",
+          name: "exec",
+          input: "",
+        },
+      },
+      {
+        type: "response.function_call_arguments.delta",
+        output_index: 0,
+        item_id: "ctc_1",
+        delta: argumentsJson,
+      },
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: {
+          id: "ctc_1",
+          type: "custom_tool_call",
+          call_id: "call_1",
+          name: "exec",
+          input,
+        },
+      },
+    ])
+
+    const deltas = events.filter(
+      (event) => event.type === "response.custom_tool_call_input.delta",
+    )
+    expect(deltas.map((event) => event.delta).join("")).toBe(input)
+    const doneIndex = events.findIndex(
+      (event) => event.type === "response.custom_tool_call_input.done",
+    )
+    const itemDoneIndex = events.findIndex(
+      (event) => event.type === "response.output_item.done",
+    )
+    expect(doneIndex).toBeGreaterThanOrEqual(0)
+    expect(doneIndex).toBeLessThan(itemDoneIndex)
+    expect(events[doneIndex]).toMatchObject({ input })
+  })
 })

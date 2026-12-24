@@ -21,6 +21,7 @@ import {
 } from "~/services/ir/image-generation"
 import { mergeUsage } from "~/services/ir/usage"
 import { CustomToolInputDecoder } from "~/services/ir/codecs/responses/custom-tool-input"
+import { customToolArguments, customToolInput } from "./custom-tool"
 import { getResponsesReasoningText } from "~/services/protocols/responses/types"
 import {
   decodeResponsesResult,
@@ -1017,7 +1018,36 @@ export async function* encodeResponsesStream(
       if (current.type === "part_end") {
         // A search call's `done` waits for its result part (see above).
         if (search.pending && search.pending.index === current.index) continue
-        const part = parts.get(current.index)
+        let part = parts.get(current.index)
+        if (part?.type === "tool_call" && part.responsesType === "custom") {
+          const decoder = customInputs.get(current.index)
+          const parsedInput = customToolInput(part.arguments)
+          // A truncated or malformed upstream argument can no longer be parsed
+          // as the JSON wrapper; keep the prefix already streamed to the client
+          // instead of throwing after partial deltas were sent.
+          const finalInput =
+            (
+              decoder
+              && decoder.value.length > 0
+              && !parsedInput.startsWith(decoder.value)
+            ) ?
+              decoder.value
+            : parsedInput
+          if (finalInput !== parsedInput) {
+            part = { ...part, arguments: customToolArguments(finalInput) }
+            parts.set(current.index, part)
+          }
+          const itemId = itemIds.get(current.partId) ?? current.partId
+          const delta = customInputDelta(current.index, itemId, finalInput)
+          if (delta) yield delta
+          yield event("response.custom_tool_call_input.done", {
+            response_id: responseId,
+            output_index: current.index,
+            item_id: itemId,
+            input: finalInput,
+          })
+          customInputs.delete(current.index)
+        }
         const item =
           part ?
             encodeResponsesResult({
@@ -1027,21 +1057,6 @@ export async function* encodeResponsesStream(
               parts: [part],
             }).output?.[0]
           : undefined
-        if (item?.type === "custom_tool_call") {
-          const delta = customInputDelta(
-            current.index,
-            itemIds.get(current.partId) ?? current.partId,
-            item.input ?? "",
-          )
-          if (delta) yield delta
-          yield event("response.custom_tool_call_input.done", {
-            response_id: responseId,
-            output_index: current.index,
-            item_id: itemIds.get(current.partId) ?? current.partId,
-            input: item.input,
-          })
-          customInputs.delete(current.index)
-        }
         if (item)
           yield event("response.output_item.done", {
             response_id: responseId,

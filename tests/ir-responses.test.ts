@@ -1908,6 +1908,76 @@ describe("Responses IR result and stream codec", () => {
     })
   })
 
+  test("truncated custom tool arguments keep the streamed prefix without an error event", async () => {
+    const request = decodeResponsesRequest(
+      payload("hello", { tools: [codexCustomTool] }),
+    )
+    const out: Array<Record<string, unknown>> = []
+    async function* events(): AsyncIterable<StreamEvent> {
+      yield {
+        type: "message_start",
+        id: "r-trunc",
+        model: "test-model",
+        source: { wire: "chat" },
+      }
+      yield {
+        type: "part_start",
+        partId: "call",
+        index: 0,
+        part: {
+          type: "tool_call",
+          id: "c1",
+          name: "apply_patch",
+          arguments: "",
+        },
+      }
+      for (const text of ['{"input":"*** Begin', " Patch\\n***"]) {
+        yield {
+          type: "part_delta",
+          partId: "call",
+          index: 0,
+          delta: { type: "tool_arguments", text },
+        }
+      }
+      yield { type: "part_end", partId: "call", index: 0 }
+      yield {
+        type: "message_end",
+        stop: { reason: "max_tokens", raw: "length" },
+        status: "incomplete",
+      }
+    }
+    for await (const item of encodeResponsesStream(events(), request))
+      out.push(JSON.parse(String(item.data)) as Record<string, unknown>)
+
+    const input = "*** Begin Patch\n***"
+    expect(out.map((event) => event.type)).not.toContain("error")
+    expect(
+      out
+        .filter(
+          (event) => event.type === "response.custom_tool_call_input.delta",
+        )
+        .map((event) => event.delta)
+        .join(""),
+    ).toBe(input)
+    expect(out).toContainEqual(
+      expect.objectContaining({
+        type: "response.custom_tool_call_input.done",
+        input,
+      }),
+    )
+    expect(out).toContainEqual(
+      expect.objectContaining({
+        type: "response.output_item.done",
+        item: expect.objectContaining({ type: "custom_tool_call", input }),
+      }),
+    )
+    const terminal = out.at(-1)
+    expect(terminal?.type).toBe("response.incomplete")
+    expect((terminal?.response as ResponsesResponse).output?.[0]).toMatchObject(
+      { type: "custom_tool_call", input },
+    )
+  })
+
   test("custom tool streams isolate interleaved calls with initial argument prefixes", async () => {
     const request = decodeResponsesRequest(
       payload("edit", { tools: [codexCustomTool] }),

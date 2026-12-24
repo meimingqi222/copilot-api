@@ -1,0 +1,48 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/normalize-responses-stream.test.ts:
+360 |       events.some(
+361 |         (event) =>
+362 |           event.type === "response.function_call_arguments.delta"
+363 |           || event.type === "response.function_call_arguments.done",
+364 |       ),
+365 |     ).toBe(false)
+            ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/normalize-responses-stream.test.ts:365:7)
+(fail) normalizeResponsesStreamIds > rewrites function_call_arguments events for custom_tool_call items [1.36ms]
+
+ 0 pass
+ 8 filtered out
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [11.00ms]
+bun test v1.4.4 (38afee6c8)
+
+tests/ir-responses.test.ts:
+1948 |     }
+1949 |     for await (const item of encodeResponsesStream(events(), request))
+1950 |       out.push(JSON.parse(String(item.data)) as Record<string, unknown>)
+1951 | 
+1952 |     const input = "*** Begin Patch\n***"
+1953 |     expect(out.map((event) => event.type)).not.toContain("error")
+                                                      ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "error"
+Received: [ "response.created", "response.output_item.added", "response.custom_tool_call_input.delta",
+  "response.custom_tool_call_input.delta", "error"
+]
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/ir-responses.test.ts:1953:48)
+(fail) Responses IR result and stream codec > truncated custom tool arguments keep the streamed prefix without an error event [1.19ms]
+
+ 0 pass
+ 92 filtered out
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [104.00ms]

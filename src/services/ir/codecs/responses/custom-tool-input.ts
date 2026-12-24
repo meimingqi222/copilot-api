@@ -1,4 +1,3 @@
-const HEADER = '{"input":"'
 // oxlint-disable-next-line no-control-regex -- JSON strings reject unescaped U+0000 through U+001F.
 const STRING_BOUNDARY = /["\\\u0000-\u001f]/g
 const ESCAPES: Record<string, string> = {
@@ -16,12 +15,20 @@ type Phase = "header" | "text" | "escape" | "unicode" | "done" | "invalid"
 
 /** Decodes only new argument bytes; full JSON validation stays at tool completion. */
 export class CustomToolInputDecoder {
+  private readonly header: string
+  /** Header offsets where JSON permits whitespace (before {, key, :, value). */
+  private readonly whitespaceOffsets: Set<number>
   private phase: Phase = "header"
   private headerOffset = 0
   private unicode = ""
   private highSurrogate = ""
   /** Already emitted input, kept as a rope until the final consistency check. */
   value = ""
+
+  constructor(field = "input") {
+    this.header = `{"${field}":"`
+    this.whitespaceOffsets = new Set([0, 1, 3 + field.length, 4 + field.length])
+  }
 
   push(delta: string): string | undefined {
     if (this.phase === "invalid") return undefined
@@ -81,18 +88,11 @@ export class CustomToolInputDecoder {
   }
 
   private readHeader(char: string): void {
-    if (
-      (this.headerOffset === 0
-        || this.headerOffset === 1
-        || this.headerOffset === 8
-        || this.headerOffset === 9)
-      && /\s/.test(char)
-    )
-      return
-    if (char !== HEADER[this.headerOffset]) {
+    if (this.whitespaceOffsets.has(this.headerOffset) && /\s/.test(char)) return
+    if (char !== this.header[this.headerOffset]) {
       this.phase = "invalid"
       return
     }
-    if (++this.headerOffset === HEADER.length) this.phase = "text"
+    if (++this.headerOffset === this.header.length) this.phase = "text"
   }
 }
