@@ -4,7 +4,10 @@ import { HTTPError } from "~/lib/error"
 import { getProviderDescriptor } from "~/lib/provider-descriptors"
 import { fetchFireworksNexusQuota } from "~/lib/quota/fetchers/fireworks-nexus"
 import { refreshProviderQuota } from "~/lib/quota/refresh"
-import type { ModelMapping } from "~/lib/provider-connections"
+import type {
+  ModelMapping,
+  ProviderConnection,
+} from "~/lib/provider-connections"
 import {
   FIREWORKS_NEXUS_KEY_PREFIX,
   resolveFireworksNexusUser,
@@ -26,8 +29,19 @@ function normalizeKey(input: string): string {
     .trim()
 }
 
-function discoverModels(): Promise<Array<ModelMapping>> {
-  return Promise.resolve(fireworksNexusModels())
+function discoverModels(
+  connection: ProviderConnection,
+  signal?: AbortSignal,
+): Promise<Array<ModelMapping>> {
+  const credential = connection.credentials.find((cred) => cred.enabled)
+  if (!credential || !fireworksNexusNativeAdapter.discoverModels) {
+    return Promise.resolve(fireworksNexusModels())
+  }
+  return fireworksNexusNativeAdapter.discoverModels({
+    connection,
+    credential,
+    signal,
+  })
 }
 
 export function getFireworksNexusModule(): ProviderModule {

@@ -53,6 +53,7 @@ interface Call {
   url: string
   headers: Headers
   proxy?: string
+  body?: string
 }
 
 function mockFetch(handler: (call: Call) => Response | Promise<Response>) {
@@ -64,6 +65,7 @@ function mockFetch(handler: (call: Call) => Response | Promise<Response>) {
       url: String(input),
       headers: new Headers(init?.headers),
       proxy: (init as { proxy?: string } | undefined)?.proxy,
+      body: typeof init?.body === "string" ? init.body : undefined,
     }
     return handler(call)
   }) as typeof fetch
@@ -289,7 +291,142 @@ describe("fireworks-nexus-native adapter", () => {
     },
   )
 
-  test("exposes only Nexus Auto with all three wires", () => {
-    expect(fireworksNexusNativeAdapter.discoverModels).toBeDefined()
+  test("discovers /models and drops models the key cannot call", async () => {
+    const calls: Array<Call> = []
+    const probed: Array<string> = []
+    mockFetch((call) => {
+      calls.push(call)
+      if (call.url.endsWith("/models")) {
+        return json({
+          data: [
+            {
+              id: "auto",
+              kind: "ROUTER",
+              supports_chat: true,
+              supports_image_input: true,
+            },
+            {
+              id: "accounts/fireworks/models/kimi-k3",
+              kind: "HF_BASE_MODEL",
+              supports_chat: true,
+              supports_image_input: true,
+              context_length: 1_048_576,
+            },
+            {
+              id: "accounts/fireworks/routers/glm-5p3-fast",
+              kind: "HF_BASE_MODEL",
+              supports_chat: true,
+              supports_image_input: false,
+              context_length: 1_048_576,
+            },
+            {
+              id: "accounts/fireworks/routers/glm-5p3-spot",
+              kind: "HF_BASE_MODEL",
+              supports_chat: true,
+              supports_image_input: false,
+            },
+            {
+              id: "accounts/fireworks/models/gpt-oss-120b",
+              kind: "HF_BASE_MODEL",
+              supports_chat: true,
+              supports_image_input: false,
+            },
+            {
+              id: "accounts/fireworks/models/qwen3-embedding-8b",
+              kind: "EMBEDDING_MODEL",
+              supports_chat: true,
+              supports_image_input: false,
+            },
+          ],
+        })
+      }
+      if (call.url.endsWith("/chat/completions")) {
+        const model = (JSON.parse(call.body ?? "{}") as { model?: string })
+          .model
+        if (model) probed.push(model)
+        if (model === "accounts/fireworks/routers/glm-5p3-spot") {
+          return json(
+            {
+              error: {
+                type: "permission_error",
+                code: "permission_denied",
+                message: "You do not have permission to make this request.",
+              },
+            },
+            403,
+          )
+        }
+        if (model === "accounts/fireworks/models/gpt-oss-120b") {
+          return json(
+            {
+              error: {
+                type: "error",
+                code: "NOT_FOUND",
+                message: "Model not found, inaccessible, and/or not deployed",
+              },
+            },
+            404,
+          )
+        }
+        return json({
+          id: "chatcmpl-test",
+          object: "chat.completion",
+          choices: [],
+        })
+      }
+      return json({}, 500)
+    })
+    const conn = connection({
+      proxyUrl: "http://proxy.test:8080",
+    })
+    const models = await fireworksNexusNativeAdapter.discoverModels!({
+      connection: conn,
+      credential: conn.credentials[0]!,
+    })
+    expect(models.map((m) => [m.publicId, m.upstreamId])).toEqual([
+      ["auto", "auto"],
+      ["kimi-k3", "accounts/fireworks/models/kimi-k3"],
+      ["glm-5p3-fast", "accounts/fireworks/routers/glm-5p3-fast"],
+    ])
+    expect(models.map((m) => m.endpoints)).toEqual([
+      ["chat", "responses", "messages"],
+      ["chat", "responses", "messages"],
+      ["chat", "responses", "messages"],
+    ])
+    expect(models[1]?.metadata).toEqual({
+      contextWindow: 1_048_576,
+      inputModalities: ["text", "image"],
+      supportsVision: true,
+    })
+    expect(models[2]?.metadata).toEqual({
+      contextWindow: 1_048_576,
+      inputModalities: ["text"],
+      supportsVision: false,
+    })
+    expect(probed).not.toContain("accounts/fireworks/models/qwen3-embedding-8b")
+    expect(calls).toHaveLength(1 + 5)
+    for (const call of calls) {
+      expect(call.headers.get("authorization")).toBe("Bearer fw_test_key")
+      expect(call.proxy).toBe("http://proxy.test:8080")
+    }
+  })
+
+  test("module discovery delegates with the connection credential", async () => {
+    mockFetch((call) => {
+      if (call.url.endsWith("/models")) {
+        return json({
+          data: [
+            {
+              id: "accounts/fireworks/models/kimi-k3",
+              kind: "HF_BASE_MODEL",
+              supports_chat: true,
+            },
+          ],
+        })
+      }
+      return json({ id: "c", object: "chat.completion", choices: [] })
+    })
+    const models = await getFireworksNexusModule().discoverModels!(connection())
+    expect(models.map((m) => m.publicId)).toEqual(["kimi-k3"])
   })
 })

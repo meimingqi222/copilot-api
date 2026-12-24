@@ -1,0 +1,67 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/fireworks-nexus-provider.test.ts:
+(pass) Fireworks Nexus account creation > validates the fw_ key and stores the resolved user resource through the proxy [0.39ms]
+(pass) Fireworks Nexus account creation > rejects missing or non-fw_ keys without calling upstream [0.03ms]
+(pass) Fireworks Nexus account creation > maps 401/403 to a rejected key and other failures to 502 [0.05ms]
+(pass) Fireworks Nexus quota windows > maps the rolling window and monthly limit to used shares with resets [0.05ms]
+(pass) Fireworks Nexus quota windows > clamps percentages above 100 and ignores missing windows [0.01ms]
+(pass) Fireworks Nexus quota fetch > uses the stored user resource and sends the key as Bearer [0.23ms]
+(pass) Fireworks Nexus quota fetch > resolves the user from the key when no user resource is stored [0.07ms]
+(pass) Fireworks Nexus quota fetch > a key with no resolvable user reports unknown allowance [0.03ms]
+(pass) fireworks-nexus-native adapter > chat goes to the Fireworks inference base with Bearer auth [0.24ms]
+(pass) fireworks-nexus-native adapter > responses goes to the Fireworks inference base with Bearer auth [0.29ms]
+(pass) fireworks-nexus-native adapter > messages goes to the Fireworks inference base with Bearer auth [0.07ms]
+381 |     })
+382 |     const models = await fireworksNexusNativeAdapter.discoverModels!({
+383 |       connection: conn,
+384 |       credential: conn.credentials[0]!,
+385 |     })
+386 |     expect(models.map((m) => [m.publicId, m.upstreamId])).toEqual([
+                                                                ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "auto",
+      "auto",
+    ],
+-   [
+-     "kimi-k3",
+-     "accounts/fireworks/models/kimi-k3",
+-   ],
+-   [
+-     "glm-5p3-fast",
+-     "accounts/fireworks/routers/glm-5p3-fast",
+-   ],
+  ]
+
+- Expected  - 8
++ Received  + 0
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/fireworks-nexus-provider.test.ts:386:59)
+(fail) fireworks-nexus-native adapter > discovers /models and drops models the key cannot call [3.24ms]
+425 |         })
+426 |       }
+427 |       return json({ id: "c", object: "chat.completion", choices: [] })
+428 |     })
+429 |     const models = await getFireworksNexusModule().discoverModels!(connection())
+430 |     expect(models.map((m) => m.publicId)).toEqual(["kimi-k3"])
+                                                ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "kimi-k3",
++   "auto",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/fireworks-nexus-provider.test.ts:430:43)
+(fail) fireworks-nexus-native adapter > module discovery delegates with the connection credential [0.07ms]
+
+ 11 pass
+ 2 fail
+ 32 expect() calls
+Ran 13 tests across 1 file. [104.00ms]
