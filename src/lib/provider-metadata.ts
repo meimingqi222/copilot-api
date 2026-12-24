@@ -17,6 +17,7 @@ import { providerMetadata as dimagentMetadata } from "~/lib/provider-descriptors
 import { providerMetadata as doubaoWorkMetadata } from "~/lib/provider-descriptors/doubao-work"
 import { providerMetadata as dumateMetadata } from "~/lib/provider-descriptors/dumate"
 import { providerMetadata as factoryMetadata } from "~/lib/provider-descriptors/factory"
+import { providerMetadata as fireworksNexusMetadata } from "~/lib/provider-descriptors/fireworks-nexus"
 import { providerMetadata as geminiMetadata } from "~/lib/provider-descriptors/gemini"
 import { providerMetadata as geminiAppMetadata } from "~/lib/provider-descriptors/gemini-app"
 import { providerMetadata as inkstoneMetadata } from "~/lib/provider-descriptors/inkstone"
@@ -80,6 +81,7 @@ export const PROVIDER_METADATA_ENTRIES = [
   croliMetadata,
   geminiAppMetadata,
   openkodoMetadata,
+  fireworksNexusMetadata,
 ] as const
 
 export const PROVIDER_METADATA = createProviderMetadataCatalog(

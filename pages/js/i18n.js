@@ -793,6 +793,10 @@ const i18n = {
       "accounts.provider.openkodo.apiKey": "OpenKodo API Key",
       "accounts.provider.openkodo.hint":
         "在 OpenKodo 控制台 → API keys 创建一个 ok_live_ 开头的 API Key 后粘贴。额度按 5 小时、7 天与套餐周期显示已用比例。",
+      "accounts.provider.fireworks-nexus.name": "Fireworks Nexus",
+      "accounts.provider.fireworks-nexus.apiKey": "Fireworks Nexus API Key",
+      "accounts.provider.fireworks-nexus.hint":
+        "在 nexus.fireworks.ai → Settings → API keys 创建 fw_ 开头的 API Key（或 nexus login 后使用）。额度显示 5 小时滚动窗口与月度套餐的剩余比例。",
       "accounts.provider.inkstone.name": "书生·端砚（Token Plan）",
       "accounts.provider.inkstone.apiKey": "Token Plan API Key（可选）",
       "accounts.provider.inkstone.session": "端砚控制台会话（可选）",
@@ -3145,6 +3149,10 @@ const i18n = {
       "accounts.provider.openkodo.apiKey": "OpenKodo API key",
       "accounts.provider.openkodo.hint":
         "Create an API key starting with ok_live_ in the OpenKodo console → API keys and paste it here. Quota shows the used share of the 5-hour, 7-day and plan windows.",
+      "accounts.provider.fireworks-nexus.name": "Fireworks Nexus",
+      "accounts.provider.fireworks-nexus.apiKey": "Fireworks Nexus API key",
+      "accounts.provider.fireworks-nexus.hint":
+        "Create an API key starting with fw_ at nexus.fireworks.ai → Settings → API keys (or use the one from nexus login). Quota shows remaining share of the 5-hour rolling window and monthly plan.",
       "accounts.provider.inkstone.name": "InkStone Token Plan",
       "accounts.provider.inkstone.apiKey": "Token Plan API key (optional)",
       "accounts.provider.inkstone.session":

@@ -35,6 +35,7 @@ import { getAstudioModule } from "~/services/providers/modules/astudio"
 import { getCodeArtsModule } from "~/services/providers/modules/codearts"
 import { getDisabledDoubaoWorkModule } from "~/services/providers/modules/doubao-work"
 import { getDuMateModule } from "~/services/providers/modules/dumate"
+import { getFireworksNexusModule } from "~/services/providers/modules/fireworks-nexus"
 import { getInkstoneModule } from "~/services/providers/modules/inkstone"
 import { getOpenKodoModule } from "~/services/providers/modules/openkodo"
 import { getMeooModule } from "~/services/providers/modules/meoo"
@@ -83,6 +84,7 @@ const modules: Record<ProviderId, () => ProviderModule> = {
   croli: getCroliModule,
   "gemini-app": getGeminiAppModule,
   openkodo: getOpenKodoModule,
+  "fireworks-nexus": getFireworksNexusModule,
 }
 
 export function listBuiltinProviderModules(): Array<ProviderModule> {
