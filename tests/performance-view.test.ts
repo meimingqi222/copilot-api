@@ -301,13 +301,13 @@ describe("performanceView UX redesign", () => {
         avgTtftMs: 400,
       },
     ]
-    // 即使 details 中存在因单帧除以零导致的异常通道 (例如 5000+ tok/s)
+    // 即使 details 中存在因单帧除以零导致的异常通道 (例如 10000+ tok/s)
     view.details = [
       {
         model: "claude-3-7-sonnet",
         streaming: true,
         generationSamples: 100,
-        generationTps: 5954.5, // 离群异常值
+        generationTps: 12000, // 离群异常值
       },
     ]
 

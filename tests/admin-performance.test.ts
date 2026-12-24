@@ -344,6 +344,54 @@ test("GET /admin/api/usage/performance reports decode TPS without TTFT", async (
   ).toBeCloseTo(150, 5)
 })
 
+test("GET /admin/api/usage/performance keeps fast post-output streams above end-to-end TPS", async () => {
+  const ts = new Date("2026-05-24T09:00:00.000Z").getTime()
+  const base = {
+    date: "2026-05-24",
+    accountId: "account-1",
+    model: "fast-decode-model",
+    promptTokens: 10,
+    // 端到端 30 tok/s 含 10s 首字等待；首输出后 300ms 生成 600 token → 2000 tok/s
+    completionTokens: 600,
+    totalTokens: 610,
+    timestamp: ts,
+    ttftMs: 10000,
+    tps: 30,
+    streaming: true,
+  }
+  const metrics = (generationMs: number) => ({
+    version: 1 as const,
+    endpoint: "/v1/chat/completions",
+    transport: "http" as const,
+    translated: false,
+    generationMs,
+  })
+  statsStore.recordUsage({ ...base, performance: metrics(300) })
+  statsStore.recordUsage({
+    ...base,
+    timestamp: ts + 1,
+    performance: metrics(300),
+  })
+  // 整块吐出（1ms 落完 600 token）仍不参与解码口径
+  statsStore.recordUsage({
+    ...base,
+    timestamp: ts + 2,
+    performance: metrics(1),
+  })
+
+  const response = await server.fetch(
+    adminRequest("http://localhost/admin/api/usage/performance?range=all"),
+  )
+
+  expect(response.status).toBe(200)
+  const body = (await response.json()) as PerformanceResponse
+  const row = body.performance.find((it) => it.model === "fast-decode-model")
+  expect(row?.avgStreamingTps).toBeCloseTo(30, 5)
+  expect(row?.decodeSamples).toBe(2)
+  expect(row?.avgDecodeTps).toBeCloseTo(2000, 5)
+  expect(row?.avgDecodeTps ?? 0).toBeGreaterThan(row?.avgStreamingTps ?? 0)
+})
+
 test("GET /admin/api/usage/performance splits the same model by provider", async () => {
   const ts = new Date("2026-05-23T08:00:00.000Z").getTime()
 

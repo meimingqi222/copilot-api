@@ -1,0 +1,25 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/admin-performance.test.ts:
+<-- GET /admin/api/usage/performance?range=all
+--> GET /admin/api/usage/performance?range=all 200 3ms
+385 | 
+386 |   expect(response.status).toBe(200)
+387 |   const body = (await response.json()) as PerformanceResponse
+388 |   const row = body.performance.find((it) => it.model === "fast-decode-model")
+389 |   expect(row?.avgStreamingTps).toBeCloseTo(30, 5)
+390 |   expect(row?.decodeSamples).toBe(2)
+                                   ^
+error: expect(received).toBe(expected)
+
+Expected: 2
+Received: 0
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/admin-performance.test.ts:390:30)
+(fail) GET /admin/api/usage/performance keeps fast post-output streams above end-to-end TPS [8.00ms]
+
+ 0 pass
+ 19 filtered out
+ 1 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [141.00ms]

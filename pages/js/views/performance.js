@@ -344,7 +344,7 @@ function performanceView() {
       if (tps === null || tps === undefined) return "-"
       if (typeof tps !== "number" || !Number.isFinite(tps) || tps <= 0)
         return "-"
-      if (tps > 800) return ">800"
+      if (tps > 10000) return ">10000"
       return new Intl.NumberFormat(undefined, {
         maximumFractionDigits: 1,
       }).format(tps)
@@ -359,8 +359,8 @@ function performanceView() {
 
     getChannelTps(row) {
       if (!row.streaming || !row.generationTps) return null
-      // 若单通道 generationTps 因极短毫秒突发出现异常 (> 800 tok/s)，回退至对应模型的基准流式 TPS
-      if (row.generationTps > 800) {
+      // 若单通道 generationTps 因极短毫秒突发出现异常 (> 10000 tok/s)，回退至对应模型的基准流式 TPS
+      if (row.generationTps > 10000) {
         const matched = (this.performance || []).find(
           (m) => m.model === row.model,
         )
@@ -368,11 +368,11 @@ function performanceView() {
           matched
           && typeof matched.avgStreamingTps === "number"
           && matched.avgStreamingTps > 0
-          && matched.avgStreamingTps <= 800
+          && matched.avgStreamingTps <= 10000
         ) {
           return matched.avgStreamingTps
         }
-        return 800
+        return 10000
       }
       return row.generationTps
     },

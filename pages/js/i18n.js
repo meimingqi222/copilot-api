@@ -2009,9 +2009,9 @@ const i18n = {
         "首个有效输出到响应结束的生成速率，不含首字延迟，等价于 1000/TPOT",
       "perf.tpsSplitTitle": "TPS 口径（端到端 / 解码）",
       "perf.tpsSplitDesc":
-        "端到端 TPS 含首字等待与上游排队；解码 TPS 只统计首个有效输出之后的生成速度（=1000/TPOT），短回答下两列差距最大。解码列仅覆盖已采集分段性能的流式请求。",
+        "端到端 TPS 含首字等待与上游排队；解码 TPS 只统计首个有效输出之后的生成速度（=1000/TPOT），短回答下两列差距最大。解码列仅覆盖已采集分段性能、生成窗口 ≥100ms 的流式请求（整块吐出的突发样本不计入）。",
       "perf.decodeTpsSamples":
-        "解码速率可用样本 {samples} 条（仅已采集分段性能的流式请求）",
+        "解码速率可用样本 {samples} 条（已采集分段性能且生成窗口 ≥100ms 的流式请求）",
       "perf.decodeTpsMissing": "该行未采集分段性能，无法计算首字后速率",
       "perf.nonStreamingTpsDesc": "完整的请求-响应周期 token 速率",
 
@@ -4408,9 +4408,9 @@ const i18n = {
         "Generation rate from first meaningful output to the last token; excludes TTFT. Equals 1000/TPOT.",
       "perf.tpsSplitTitle": "TPS definitions (end-to-end vs decode)",
       "perf.tpsSplitDesc":
-        "End-to-end TPS includes TTFT and upstream queueing; decode TPS measures only after the first meaningful output (=1000/TPOT), so short answers diverge most. The decode column covers instrumented streaming requests only.",
+        "End-to-end TPS includes TTFT and upstream queueing; decode TPS measures only after the first meaningful output (=1000/TPOT), so short answers diverge most. The decode column covers instrumented streaming requests with a generation window of at least 100ms; whole-block bursts are excluded.",
       "perf.decodeTpsSamples":
-        "Decode rate from {samples} instrumented streaming requests",
+        "Decode rate from {samples} instrumented streaming requests with a generation window of at least 100ms",
       "perf.decodeTpsMissing":
         "No segmented performance recorded for this row; decode rate unavailable",
       "perf.nonStreamingTpsDesc":

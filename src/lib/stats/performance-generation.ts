@@ -8,10 +8,20 @@ import type { RequestPerformance } from "~/lib/request-performance"
 import type { UsageRawRow } from "~/lib/stats/types"
 
 /**
- * 物理上限：当前没有上游能持续跑到 800 tok/s，超过即视为整块吐出
- * （整段回答只落在极少帧里），该样本不参与解码 TPS。与前端 `formatTps` 的钳位一致。
+ * 最短可测生成窗口：整块吐出（整段回答落在几毫秒内）没有解码速度可言，
+ * 该样本不参与解码 TPS。
+ *
+ * 不能用固定的 tok/s 上限来判定突发：Fireworks Nexus 的 ultrafast 模型
+ * 实测可持续跑到 1000–2700 tok/s；按 800 tok/s 过滤会把快样本全部删掉，
+ * 只剩慢样本，聚合出的解码 TPS 反而低于端到端 TPS。
  */
-const MAX_PLAUSIBLE_TPS = 800
+const MIN_GENERATION_WINDOW_MS = 100
+
+/**
+ * 异常值保险：短窗口内涌入几千 token 的分片突发仍可能算出几万 tok/s。
+ * 与前端 `formatTps` / `getChannelTps` 的钳位一致。
+ */
+const MAX_PLAUSIBLE_TPS = 10_000
 
 interface GenerationSample {
   tokens: number
@@ -33,7 +43,7 @@ export function readGenerationSample(
     row.streaming !== 1
     || typeof generationMs !== "number"
     || !Number.isFinite(generationMs)
-    || generationMs <= 0
+    || generationMs < MIN_GENERATION_WINDOW_MS
     || row.completion_tokens <= 0
     // 整块吐出（几毫秒内落下整段输出）没有解码速度可言，直接排除；用端到端
     // TPS 反推耗时会把首字等待混进解码口径，把该供应商的解码速度压低。
