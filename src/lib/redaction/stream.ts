@@ -1,6 +1,7 @@
 import { asRecord } from "~/lib/json-shape"
 import { RedactionError, type RedactionScope } from "~/lib/redaction/context"
 import { pendingTokenSuffix } from "~/lib/redaction/token"
+import { RestoredDelta } from "~/lib/redaction/wire"
 import { extractSignatureAlias } from "~/lib/thinking"
 
 type Packet = Record<string, unknown>
@@ -15,6 +16,7 @@ interface Channel {
   /** Chat choice, Messages block, Gemini candidate or Responses delta stream; one group's tails share a frame. */
   group: string
   tail: string
+  inWord?: boolean
   emit?: Emit
   wrapper?: Packet
   item?: { id: unknown; output: unknown; part: unknown }
@@ -166,15 +168,25 @@ class StreamRestorer {
       channel.thinking += text
       this.retain(channel, text)
     }
-    const combined = channel.tail + text
+    // A delta boundary is not a word boundary. One word character stands
+    // in for the preceding output without retaining or delaying that output.
+    const prefix = channel.inWord && /^[uU]/.test(text) ? "_" : ""
+    const combined = prefix + channel.tail + text
     channel.tail = spec.final ? "" : pendingTokenSuffix(combined)
-    object[key] = this.scope.restoreText(
+    if (text) channel.inWord = !channel.tail && /\w$/.test(text)
+    const restored = this.scope.restoreText(
       combined.slice(0, combined.length - channel.tail.length),
       spec.json,
     )
+    object[key] = prefix ? new RestoredDelta(restored.slice(1)) : restored
     channel.emit = channel.tail ? spec.emit : undefined
     channel.wrapper = channel.tail ? this.wrapper : undefined
-    if (!channel.tail && !channel.thinking && !channel.signature)
+    if (
+      !channel.tail
+      && !channel.inWord
+      && !channel.thinking
+      && !channel.signature
+    )
       this.channels.delete(spec.id)
     return channel
   }
@@ -464,7 +476,11 @@ export async function* restoreRedactionStream(
           502,
         )
       }
-    } else if (wrapper.type || wrapper.candidates)
+    } else if (
+      wrapper.type
+      || wrapper.candidates
+      || Array.isArray(wrapper.choices)
+    )
       packet = structuredClone(wrapper)
     else {
       yield raw

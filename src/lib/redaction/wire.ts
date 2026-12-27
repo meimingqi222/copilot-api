@@ -116,6 +116,16 @@ export function coveredContent(
   return result
 }
 
+// A fragment can start in the middle of a word. The stream has already
+// restored it with that context, which a standalone packet cannot recover.
+export class RestoredDelta {
+  readonly text: string
+
+  constructor(text: string) {
+    this.text = text
+  }
+}
+
 /** Walk values without changing property names, protocol identifiers or opaque media. */
 export function transformContent(
   value: unknown,
@@ -145,6 +155,7 @@ export function transformContent(
   const signed = !toolData && signedContent(obj)
   if (signed && sealed) return sealed(obj, signed)
   const entries = Object.entries(obj).map(([key, nested]) => {
+    if (nested instanceof RestoredDelta) return [key, nested.text]
     if (toolData === "definition" || toolData === "schema-map") {
       if (
         toolData === "definition"

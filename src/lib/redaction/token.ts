@@ -111,10 +111,9 @@ export function base32(bytes: Uint8Array, length: number): string {
   return out
 }
 
-const HOME_USER_PATH_PENDING =
-  /[/\\](u(?:s(?:e(?:r(?:0(?:_(?:[a-z2-7]{0,16})?)?)?)?)?)?)$/i
-const HOME_USER_BOUNDARY_PENDING =
-  /(?:^|[^A-Za-z0-9_])(user0(?:_(?:[a-z2-7]{0,16})?)?)$/i
+// The preceding slash may have gone out in an earlier frame. Keep every
+// prefix at the same word boundary as the complete HOME matcher.
+const HOME_USER_PENDING = /\b(?:u|us|use|user|user0(?:_[a-z2-7]{0,16})?)$/i
 
 function pendingBraceSuffix(text: string): string {
   if (text.endsWith("{") && !text.endsWith("{{")) return "{"
@@ -132,10 +131,7 @@ function pendingBraceSuffix(text: string): string {
  * must be held until the next chunk shows whether it is one.
  */
 export function pendingTokenSuffix(text: string): string {
-  let held = pendingBraceSuffix(text)
-  for (const pattern of [HOME_USER_PATH_PENDING, HOME_USER_BOUNDARY_PENDING]) {
-    const candidate = pattern.exec(text)?.[1] ?? ""
-    if (candidate.length > held.length) held = candidate
-  }
-  return held
+  const brace = pendingBraceSuffix(text)
+  const home = HOME_USER_PENDING.exec(text)?.[0] ?? ""
+  return brace.length >= home.length ? brace : home
 }

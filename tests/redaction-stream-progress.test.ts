@@ -348,29 +348,56 @@ test.each(["chat", "legacy-chat", "messages", "responses", "custom"])(
       if (typeof packet.delta === "string") return packet.delta
       return (packet.delta?.partial_json as string | undefined) ?? ""
     }
+    const check = async (chunks: string[], expected: string) => {
+      const outputs = await run(
+        [...chunks.map((chunk) => sse(frame(chunk))), DONE],
+        scope,
+      )
+      const restored = outputs
+        .map(({ packet }) => (packet ? read(packet) : ""))
+        .join("")
+      expect(restored).toBe(expected)
+    }
+    const encode = (command: string) =>
+      wire === "custom" ? command : JSON.stringify({ command })
     for (const [echoed, value] of [
       [maskedHome, original],
       [unknownHome, unknownHome],
     ]) {
-      const command = `cd ${echoed}/work`
-      const expected = `cd ${value}/work`
-      const args = wire === "custom" ? command : JSON.stringify({ command })
-      for (let split = 0; split <= args.length; split++) {
-        const outputs = await run(
-          [
-            sse(frame(args.slice(0, split))),
-            sse(frame(args.slice(split))),
-            DONE,
-          ],
-          scope,
-        )
-        const restored = outputs
-          .map(({ packet }) => (packet ? read(packet) : ""))
-          .join("")
-        if (wire === "custom") expect(restored).toBe(expected)
-        else expect(JSON.parse(restored)).toEqual({ command: expected })
-      }
+      const args = encode(`cd ${echoed}/work`)
+      const expected = encode(`cd ${value}/work`)
+      for (let split = 0; split <= args.length; split++)
+        await check([args.slice(0, split), args.slice(split)], expected)
+
+      // Include a cut just after the slash and every pair of cuts in the token.
+      const start = args.indexOf("user0_")
+      const end = args.indexOf("/work")
+      for (let a = start; a < end; a++)
+        for (let b = a + 1; b <= end; b++)
+          await check(
+            [args.slice(0, a), args.slice(a, b), args.slice(b)],
+            expected,
+          )
+      await check([...args], expected)
     }
+
+    const path = "C:\\Users\\stream-user\\.seqstone\\sample.txt"
+    const call = (file: string) =>
+      encode(`return callTool("read", ${JSON.stringify({ path: file })})`)
+    const windows = call(scope.maskText(path))
+    expect(windows).toContain("user0_")
+    await check([...windows], call(path))
+
+    // A frame boundary must not turn a substring of an identifier into a token.
+    const token = maskedHome.slice("/Users/".length)
+    const input = encode(
+      `prefix_${token} ${token}_suffix ${token.toUpperCase()}`,
+    )
+    const expected = encode(`prefix_${token} ${token}_suffix stream-user`)
+    const start = input.indexOf(token)
+    await check([input.slice(0, start), "", input.slice(start)], expected)
+    await check([...input], expected)
+
     const eof = await run(
       [sse(frame(wire === "custom" ? maskedHome : `{"p":"${maskedHome}`))],
       scope,
@@ -381,6 +408,32 @@ test.each(["chat", "legacy-chat", "messages", "responses", "custom"])(
     expect(eofText).toBe(wire === "custom" ? original : `{"p":"${original}`)
   },
 )
+
+test("interleaved Chat choices keep independent HOME boundaries in object and SSE frames", async () => {
+  const scope = createScope()
+  const token = scope.maskText("/home/alice").slice("/home/".length)
+  const frames = [
+    chat({ content: "prefix_" }, null, 0),
+    chat({ content: "/home/" }, null, 1),
+    ...[...token].flatMap((content) => [
+      chat({ content }, null, 0),
+      chat({ content }, null, 1),
+    ]),
+    chat({}, "stop", 0),
+    chat({}, "stop", 1),
+  ]
+  for (const input of [frames.map((packet) => sse(packet)), frames]) {
+    const outputs = await run(input, scope)
+    const choices = outputs.flatMap(({ packet }) => packet?.choices ?? [])
+    const content = (index: number) =>
+      choices
+        .filter((choice) => choice.index === index)
+        .map((choice) => choice.delta.content)
+        .join("")
+    expect(content(0)).toBe(`prefix_${token}`)
+    expect(content(1)).toBe("/home/alice")
+  }
+})
 
 test("a missing closing brace at stream end restores without leaking a held token", async () => {
   const original = ["/Users", "terminal-brace-fixture"].join("/")
@@ -604,8 +657,8 @@ test("Gemini object streams emit the held tail before a finish-only chunk", asyn
   })
   const outputs = await run(
     [
-      chunk([{ text: "path " + token.slice(0, 5) }]),
-      chunk([{ text: token.slice(5) + " {" }]),
+      ...[...("path " + token)].map((text) => chunk([{ text }])),
+      chunk([{ text: " {" }]),
       chunk([], "STOP"),
     ],
     scope,
@@ -615,13 +668,13 @@ test("Gemini object streams emit the held tail before a finish-only chunk", asyn
     .map((part) => part.text)
     .join("")
   expect(text).toBe("path /home/alice {")
-  expect(outputs[2].packet).toEqual({
+  expect(outputs.at(-2)!.packet).toEqual({
     responseId: "g1",
     candidates: [
       { index: 0, content: { role: "model", parts: [{ text: "{" }] } },
     ],
   })
-  expect(outputs[3].packet?.candidates![0].finishReason).toBe("STOP")
+  expect(outputs.at(-1)!.packet?.candidates![0].finishReason).toBe("STOP")
 
   const independent = await run(
     [

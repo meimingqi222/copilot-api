@@ -1,0 +1,25 @@
+Bun 1.4.4, Windows. Focused failure excerpts with synthetic values.
+The five tool variants are Chat, legacy Chat, Messages, Responses and custom.
+
+bun --no-env-file test tests/redaction-stream-progress.test.ts -t "restore path-shaped user0 HOME tokens"
+
+Base 68b9383b, original two-frame cases
+ 5 pass, 0 fail
+
+Base 68b9383b, expanded three-frame tests
+ 0 pass, 5 fail
+Expected: "cd /Users/stream-user/work"
+Received: "cd /Users/user0_bmclxwwv/work"
+
+After the prefix fix, with the new identifier check
+ 0 pass, 5 fail
+Expected: "prefix_user0_rz4ms5ku user0_rz4ms5ku_suffix stream-user"
+Received: "prefix_stream-user user0_rz4ms5ku_suffix stream-user"
+
+bun --no-env-file test tests/redaction-stream-progress.test.ts -t "interleaved Chat|Gemini object"
+
+Before handling Chat object frames
+ 1 pass, 1 fail
+(fail) interleaved Chat choices keep independent HOME boundaries in object and SSE frames
+Expected: "/home/alice"
+Received: "/home/user0_7s5xkdgv"

@@ -49,6 +49,14 @@ the exact full prefix in `homePrefixes`. Bare builtin usernames are never
 propagated as standalone prose words. Configured `homePrefixes` continue
 emitting `{{HOME_<base32>}}` bounded by `isHomePathBoundary`.
 
+In `src/lib/redaction/stream.ts`, keep partial HOME prefixes from the first
+letter even when a previous frame already sent the path separator. Remember
+whether the preceding character was a word character per channel. An empty
+delta preserves that state. A packet-level pass in `src/lib/redaction/wire.ts`
+must respect this decision, since an identifier split just before `user0_`
+would otherwise gain a false word boundary. Object and SSE Chat frames use
+the same channel logic. Only mappings allowed by the current scope can expand.
+
 ### Counters and evidence
 
 `src/lib/redaction/context.ts` separates detected, masked, warned and blocked
@@ -194,6 +202,13 @@ originals are fetched once when needed and failed loads keep the previous mode.
 - `tests/redaction-review.test.ts::ambiguous bare home paths preserve following prose regardless of case`
 - `tests/redaction-kinds.test.ts::builtin HOME paths keep OS root prefixes, isolate bare usernames from prose, and honor allowlists`
 - `tests/redaction-stream-progress.test.ts::%s tool streams restore path-shaped user0 HOME tokens across every split`
+- `tests/redaction-stream-progress.test.ts::interleaved Chat choices keep independent HOME boundaries in object and SSE frames`
+
+Proved: all five tool stream variants passed two-frame splits and failed the
+new three-frame splits before the prefix fix. The identifier check then
+caught a false expansion on all five wires. The interleaved test exposed
+unprocessed Chat object frames. See the sanitized failures in
+`.agents/notes-evidence/redaction-home-fragments-red.txt`.
 
 Proved: before the distinct-placeholder sampling fix, running
 `bun test tests/redaction-excerpts.test.ts tests/redaction-review.test.ts`
