@@ -1,0 +1,60 @@
+# Red run before the Gemini App upstream wire sync
+
+bun test v1.4.4 (38afee6c8)
+
+tests/gemini-app.test.ts:
+170 |     expect(
+171 |       buildGeminiAppTurn("Reply with exactly: pong", {
+172 |         mode: 3,
+173 |         instanceId: "11111111-2222-3333-4444-555555555555",
+174 |       }).toString("base64"),
+175 |     ).toBe(expected)
+            ^
+error: expect(received).toBe(expected)
+
+Expected: "AAAAANMIAcI+zQEKSQoCCAESBAoCZW4aDgoMMS4xMzUuMS4xMjkxIBU6AmVuKAG6ASQxMTExMTExMS0yMjIyLTMzMzMtNDQ0NC01NTU1NTU1NTU1NTXKPnwKegoaChhSZXBseSB3aXRoIGV4YWN0bHk6IHBvbmcoAWpJCgIIARIECgJlbhoOCgwxLjEzNS4xLjEyOTEgFToCZW4oAboBJDExMTExMTExLTIyMjItMzMzMy00NDQ0LTU1NTU1NTU1NTU1NXgBuAIBuAMAwAMA+AIDgAMC4j4AAAAAAB8IAfo+GgoYUmVwbHkgd2l0aCBleGFjdGx5OiBwb25nAAAAAAcIAfo+AhIA"
+Received: "AAAAANMIAcI+zQEKSQoCCAESBAoCZW4aDgoMMS4xMzUuMS4xMjkxIBU6AmVuKAG6ASQxMTExMTExMS0yMjIyLTMzMzMtNDQ0NC01NTU1NTU1NTU1NTXKPnwKegoaChhSZXBseSB3aXRoIGV4YWN0bHk6IHBvbmcoAWpJCgIIARIECgJlbhoOCgwxLjEzNS4xLjEyOTEgFToCZW4oAboBJDExMTExMTExLTIyMjItMzMzMy00NDQ0LTU1NTU1NTU1NTU1NXgB+AEBuAMAwAMA+AIDgAMC4j4AAAAAAB8IAfo+GgoYUmVwbHkgd2l0aCBleGFjdGx5OiBwb25nAAAAAAcIAfo+AhIA"
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/gemini-app.test.ts:175:7)
+(fail) gemini-app wire > a turn matches gemini-app2api's encoder byte for byte [1.11ms]
+176 |   })
+177 | 
+178 |   test("explicit modes persist, while Auto uses temporary chat and smart selection", () => {
+179 |     const explicit = buildGeminiAppTurn("hi", { mode: 3, instanceId: "id" })
+180 |     // Field 31 (isTemporaryChat) is absent for explicit modes.
+181 |     expect(explicit.includes(Buffer.from([0xf8, 0x01, 1]))).toBe(false)
+                                                                  ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/gemini-app.test.ts:181:61)
+(fail) gemini-app wire > explicit modes persist, while Auto uses temporary chat and smart selection [0.07ms]
+
+ 0 pass
+ 47 filtered out
+ 2 fail
+ 2 expect() calls
+Ran 2 tests across 1 file. [148.00ms]
+
+263 |       settled = true
+264 |     },
+265 |   )
+266 |   advance(14_999)
+267 |   await Promise.resolve()
+268 |   expect(settled).toBe(false)
+                        ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/gemini-app-transport.test.ts:268:19)
+(fail) continuation turns keep a 15s post-complete grace for late handles [0.70ms]
+
+ 0 pass
+ 18 filtered out
+ 1 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [21.00ms]

@@ -12,7 +12,8 @@ preview a route more than once, and another request may use the same history.
 Let the adapter inspect equivalent eligible native Chat targets without taking
 the handle. Hash the prefix once per lookup, scoped to the caller and session.
 At dispatch check the selected credential and account identity again and take
-the handle only once. Skip lookup and storage for `store: false`.
+the handle only once. `store: false` still uses the ephemeral RAM cursor
+(see `2026-12-28-gemini-app-store-false-continuation.md`).
 
 ## Alternatives considered
 

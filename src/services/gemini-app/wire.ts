@@ -2,15 +2,32 @@
  * Gemini App（消费级订阅）`RobinService/ProcessQuery` 的 protobuf 线格式，
  * 参照 ShawTim/gemini-app2api 的 native-wire（MIT，见 GEMINI-APP2API-LICENSE）。
  *
- * 只实现最小路径：一条用户文本、临时对话（不进账号历史）、关闭 App 内置
- * 工具、固定思考档位。请求是三个 gRPC 帧（初始请求、文本、结束标记），
- * 响应帧里的回复是累计快照，不是增量。
+ * 只实现最小路径：一条用户文本、关闭 App 内置工具、关闭个人上下文。请求是
+ * 三个 gRPC 帧（初始请求、文本、结束标记），响应帧里的回复是累计快照，不是
+ * 增量。显式模型持久化对话（不发临时对话标记），Auto 才走临时对话与智能选型。
  */
 
 import { randomUUID } from "node:crypto"
+import { gunzipSync } from "node:zlib"
 
 const CLIENT_VERSION = "1.135.1.1291"
-const MAX_FRAME_BYTES = 1024 * 1024
+export const MAX_MESSAGE_BYTES = 1024 * 1024
+export const MAX_NATIVE_TOOL_STATUS_REPORTS = 256
+
+/** A protocol violation in an upstream reply; transport maps it to HTTP. */
+export class GeminiAppProtocolError extends Error {
+  readonly code: string
+  readonly status: number
+  readonly reason: string | undefined
+
+  constructor(code: string, message: string, status = 502, reason?: string) {
+    super(message)
+    this.name = "GeminiAppProtocolError"
+    this.code = code
+    this.status = status
+    this.reason = reason
+  }
+}
 
 function varint(value: number): Buffer {
   let n = BigInt(value)
@@ -96,35 +113,69 @@ function attachment(file: GeminiAppAttachment): Buffer {
   return bytes(3, Buffer.concat([bytes(1, blob), str(2, file.name)]))
 }
 
+interface GeminiAppTurnOptions {
+  /** Native ModeCategory; null/omitted = Auto (no mode field, smart selection). */
+  mode?: number | null
+  /** Robin thinking level 0/1/2/4; null omits it (Auto). Default 2 for explicit modes. */
+  thinkingLevel?: number | null
+  /** Defaults to true only for Auto-equivalent turns (see models.ts). */
+  temporaryChat?: boolean
+  smartModelSelection?: boolean
+  instanceId?: string
+  continuation?: Buffer
+  attachments?: Array<GeminiAppAttachment>
+}
+
 /**
  * The whole request body for one turn. `mode` picks the model
- * (neon 3, carbon 8, hydrogen 1, flash-lite 6). `continuation` is the
+ * (neon 3, carbon 8, helium 1); null omits it for Auto. `continuation` is the
  * opaque handle a previous turn returned; with it the upstream conversation
  * already holds the history and `text` only carries what came after it.
  * `attachments` are the images this turn adds.
  */
 export function buildGeminiAppTurn(
   text: string,
-  mode: number,
-  instanceId: string = randomUUID(),
-  continuation?: Buffer,
-  attachments: Array<GeminiAppAttachment> = [],
+  options: GeminiAppTurnOptions = {},
 ): Buffer {
+  const mode = options.mode ?? null
+  if (mode !== null && (!Number.isInteger(mode) || mode < 0 || mode > 255)) {
+    throw new RangeError(`Gemini App: invalid mode category ${mode}`)
+  }
+  const thinkingLevel =
+    options.thinkingLevel === undefined ?
+      mode === null ?
+        null
+      : 2
+    : options.thinkingLevel
+  if (
+    thinkingLevel !== null
+    && (!Number.isInteger(thinkingLevel)
+      || thinkingLevel < 0
+      || thinkingLevel > 4
+      || thinkingLevel === 3)
+  ) {
+    throw new RangeError(`Gemini App: invalid thinking level ${thinkingLevel}`)
+  }
+  const temporaryChat = options.temporaryChat ?? (mode === null || mode === 6)
+  const smartModelSelection = options.smartModelSelection ?? mode === null
+  const instanceId = options.instanceId ?? randomUUID()
+  const attachments = options.attachments ?? []
   const metadata = requestMetadata(instanceId)
   const generate = Buffer.concat([
     bytes(1, Buffer.concat([str(1, text), ...attachments.map(attachment)])),
     num(5, 1),
     bytes(13, metadata),
     num(15, 1), // App built-in tools off
-    num(31, 1), // temporary chat: kept out of the account's history
+    ...(temporaryChat ? [num(31, 1)] : []),
+    num(39, 1), // isPersonalContextDisabled: request-scoped privacy guard
     num(55, 0),
-    num(56, 0), // no smart model selection
-    num(47, mode),
-    num(48, 2), // thinking level
+    num(56, smartModelSelection ? 1 : 0),
+    ...(mode !== null ? [num(47, mode)] : []),
+    ...(thinkingLevel !== null ? [num(48, thinkingLevel)] : []),
   ])
   const initial = Buffer.concat([
     bytes(1, metadata),
-    ...(continuation ? [bytes(6, continuation)] : []),
+    ...(options.continuation ? [bytes(6, options.continuation)] : []),
     bytes(1001, bytes(1, generate)),
     bytes(1004, Buffer.alloc(0)),
   ])
@@ -201,10 +252,39 @@ function parseFields(buf: Buffer): Array<Field> {
   return fields
 }
 
+const UTF8 = new TextDecoder("utf-8", { fatal: true })
+
+function utf8(payload: Buffer): string {
+  return UTF8.decode(payload)
+}
+
+function invalidResponse(): never {
+  throw new GeminiAppProtocolError(
+    "INVALID_NATIVE_RESPONSE",
+    "Gemini App sent an invalid native response",
+    502,
+  )
+}
+
+/** One unambiguous field of the given number (and wire type, when checked). */
+function uniqueField(
+  fields: Array<Field>,
+  number: number,
+  wire?: number,
+): Field | undefined {
+  const found = fields.filter((field) => field.number === number)
+  if (
+    found.length > 1
+    || found.some((field) => wire !== undefined && field.wire !== wire)
+  )
+    invalidResponse()
+  return found[0]
+}
+
 const message = (fields: Array<Field>, number: number) =>
-  fields.find((f) => f.number === number && f.wire === 2)
+  uniqueField(fields, number, 2)
 const scalar = (fields: Array<Field>, number: number) =>
-  fields.find((f) => f.number === number && f.wire === 0)?.value
+  uniqueField(fields, number, 0)?.value
 
 export interface GeminiAppHandle {
   conversationId: string
@@ -227,56 +307,322 @@ export interface GeminiAppFrame {
   conversationId?: string
   /** Extension 1014: the handle that continues this conversation. */
   handle?: GeminiAppHandle
+  /** Model response field 13/17: the model refused the request. */
+  refused?: boolean
+  /** Model response field 7: the model produced shareable non-text output. */
+  nativeShareableTextBytes?: number
+  /** Model response field 12: thoughts were present without answer text. */
+  nativeThoughtsPresent?: boolean
+  /** Model response native media/tree/artifact/goal channels. */
+  nativeStructuredOutputPresent?: boolean
+  /** Number of native tool status reports consumed by this frame. */
+  toolStatusCount?: number
 }
 
 const MAX_HANDLE_BYTES = 4096
+const MAX_THOUGHT_SUMMARY_BYTES = 16_384
 
 function decodeHandle(field: Field): GeminiAppHandle | undefined {
-  const raw = message(parseFields(field.payload), 1)
-  if (!raw || !raw.payload.length || raw.payload.length > MAX_HANDLE_BYTES)
+  try {
+    const raw = message(parseFields(field.payload), 1)
+    if (!raw || !raw.payload.length || raw.payload.length > MAX_HANDLE_BYTES)
+      return undefined
+    const idField = message(parseFields(raw.payload), 1)
+    if (!idField || idField.payload.length > 256) return undefined
+    const id = utf8(idField.payload)
+    if (!id) return undefined
+    return { conversationId: id, bytes: Buffer.from(raw.payload) }
+  } catch {
     return undefined
-  const id = message(parseFields(raw.payload), 1)?.payload.toString("utf8")
-  if (!id || id.length > 256) return undefined
-  return { conversationId: id, bytes: Buffer.from(raw.payload) }
+  }
+}
+
+function isThoughtSummaryStatus(parts: Array<Field>): boolean {
+  if (parts.length !== 2) return false
+  const label = parts.find((field) => field.number === 1 && field.wire === 2)
+  const wrapper = parts.find((field) => field.number === 6 && field.wire === 2)
+  if (
+    !label
+    || label.payload.length === 0
+    || label.payload.length > MAX_THOUGHT_SUMMARY_BYTES
+    || !wrapper
+    || wrapper.payload.length > label.payload.length + 16
+  )
+    return false
+  try {
+    const text = utf8(label.payload)
+    if (!text.trim() || !Buffer.from(text, "utf8").equals(label.payload))
+      return false
+    let visible = false
+    for (const char of text) {
+      const code = char.codePointAt(0)!
+      if (
+        code <= 0x08
+        || code === 0x0b
+        || code === 0x0c
+        || (code >= 0x0e && code <= 0x1f)
+        || (code >= 0x7f && code <= 0x9f)
+      )
+        return false
+      if (!/\s/u.test(char) && !/\p{Cf}/u.test(char)) visible = true
+    }
+    if (!visible) return false
+    const wrapped = parseFields(wrapper.payload)
+    return (
+      wrapped.length === 1
+      && wrapped[0]!.number === 1
+      && wrapped[0]!.wire === 2
+      && wrapped[0]!.payload.equals(label.payload)
+    )
+  } catch {
+    return false
+  }
+}
+
+function reportError(reason: string): never {
+  const message =
+    reason === "report_limit" ?
+      "Gemini App sent too many native status reports; the turn was stopped"
+    : reason === "unexpected_tool" ?
+      "Gemini App tried to run a built-in native tool (image, music, video, or code execution), which is disabled in text chat. Rephrase for text or code output"
+    : reason === "invalid_report" ?
+      "Gemini App sent an invalid native status report; the turn was stopped"
+    : "Gemini App sent a native status report that could not be verified; the turn was stopped"
+  throw new GeminiAppProtocolError(
+    "UNSUPPORTED_NATIVE_TOOL_REPORT",
+    message,
+    502,
+    reason,
+  )
+}
+
+/**
+ * Ordinary text chat disables native tools but tolerates typed read-only
+ * `google` grounding reports with zero mutations. Any tool invocation, mutation
+ * or unverified report fails closed (gemini-app2api #60/#82).
+ */
+function inspectNativeToolReports(
+  fields: Array<Field>,
+  remaining: number,
+): number {
+  const progressField = 6
+  const finalField = 8
+  try {
+    uniqueField(fields, progressField, 2)
+  } catch {
+    reportError("invalid_report")
+  }
+  let count = 0
+  let unexpected = 0
+  let unexpectedToolInvocations = 0
+  for (const status of fields) {
+    if (status.number !== progressField && status.number !== finalField)
+      continue
+    if (++count > remaining) reportError("report_limit")
+    if (status.wire !== 2) reportError("invalid_report")
+    const final = status.number === finalField
+    let parts: Array<Field>
+    try {
+      parts = parseFields(status.payload)
+    } catch {
+      reportError("invalid_report")
+    }
+    let mutation: Field | undefined
+    let invocation: Field | undefined
+    try {
+      mutation = uniqueField(parts, 4, 0)
+      invocation = uniqueField(parts, 2, 2)
+    } catch {
+      reportError("invalid_report")
+    }
+    if (
+      mutation
+      && (mutation.payload.length !== 1 || mutation.payload[0] !== 0)
+    ) {
+      unexpected++
+      if (mutation.payload.length === 1 && mutation.payload[0] === 1)
+        unexpectedToolInvocations++
+    }
+    if (!invocation) {
+      if (final && !isThoughtSummaryStatus(parts)) unexpected++
+      continue
+    }
+    let tool: Array<Field>
+    let id: Field | undefined
+    let state: Field | undefined
+    try {
+      tool = parseFields(invocation.payload)
+      id = uniqueField(tool, 1, 2)
+      state = uniqueField(tool, 3, 0)
+    } catch {
+      reportError("invalid_report")
+    }
+    if (id && id.payload.length > 128) reportError("invalid_report")
+    let toolId: string | null = null
+    if (id) {
+      try {
+        toolId = utf8(id.payload)
+      } catch {
+        reportError("invalid_report")
+      }
+    }
+    const validToolId = Boolean(
+      toolId && id && Buffer.from(toolId, "utf8").equals(id.payload),
+    )
+    if (!validToolId || toolId !== "google") {
+      unexpected++
+      if (validToolId) unexpectedToolInvocations++
+      continue
+    }
+    if (state) {
+      const stateEnum = scalar(tool, 3)
+      if (
+        stateEnum === undefined
+        || !Number.isSafeInteger(stateEnum)
+        || stateEnum > 0x7fffffff
+      )
+        reportError("invalid_report")
+    }
+  }
+  if (unexpected > 0)
+    reportError(
+      unexpectedToolInvocations > 0 ? "unexpected_tool" : "unverified_report",
+    )
+  return count
 }
 
 /** One response message, or undefined for frames that carry nothing we read. */
-export function decodeGeminiAppFrame(buf: Buffer): GeminiAppFrame | undefined {
+export function decodeGeminiAppFrame(
+  buf: Buffer,
+  options: { toolStatusRemaining?: number } = {},
+): GeminiAppFrame | undefined {
   const outer = parseFields(buf)
-  const extension = message(outer, 1014)
+  const extension = outer.find(
+    (field) => field.number === 1014 && field.wire === 2,
+  )
   const handle = extension && decodeHandle(extension)
-  const wrapper = message(outer, 1003)
+  const wrapper = uniqueField(outer, 1003, 2)
   const client = wrapper && message(parseFields(wrapper.payload), 1)
   if (!client) return handle ? { completed: false, handle } : undefined
   const fields = parseFields(client.payload)
-  const ids = message(fields, 2)
-  const conversationId =
-    ids && message(parseFields(ids.payload), 1)?.payload.toString("utf8")
+  // Ambiguous evidence must not be resolved by first/last field order.
+  for (const number of [1, 9, 11, 30, 31, 41, 42]) uniqueField(fields, number)
+  if (fields.some((field) => field.number === 7)) {
+    throw new GeminiAppProtocolError(
+      "UNSUPPORTED_NATIVE_TOOL_EVENT",
+      "Gemini App tried to run a built-in native tool operation, which is disabled in text chat",
+      502,
+    )
+  }
+  const hasReports = fields.some(
+    (field) => field.number === 6 || field.number === 8,
+  )
+  const toolStatusCount =
+    hasReports ?
+      inspectNativeToolReports(
+        fields,
+        options.toolStatusRemaining ?? MAX_NATIVE_TOOL_STATUS_REPORTS,
+      )
+    : 0
+  const attributionField = uniqueField(fields, 30, 2)
+  let attribution: string | undefined
+  if (attributionField) {
+    if (attributionField.payload.length > 4096) invalidResponse()
+    try {
+      attribution = utf8(attributionField.payload)
+    } catch {
+      invalidResponse()
+    }
+  }
+  const ids = uniqueField(fields, 2, 2)
+  let conversationId: string | undefined
+  if (ids) {
+    const responseIds = parseFields(ids.payload)
+    const idField = uniqueField(responseIds, 1, 2)
+    if (idField) {
+      if (idField.payload.length > 4096) invalidResponse()
+      try {
+        conversationId = utf8(idField.payload)
+      } catch {
+        invalidResponse()
+      }
+    }
+  }
+  for (const number of [9, 11]) {
+    const flag = uniqueField(fields, number, 0)
+    if (flag && (flag.payload.length !== 1 || flag.payload[0]! > 1))
+      invalidResponse()
+  }
   let text: string | undefined
   let responseId: string | undefined
-  for (const model of fields.filter((f) => f.number === 1 && f.wire === 2)) {
-    const item = parseFields(model.payload)
-    const id = message(item, 1)?.payload.toString("utf8")
-    responseId ??= id
-    const display = message(item, 2)
-    const value = display && message(parseFields(display.payload), 1)
-    if (value) {
-      responseId = id
-      text = value.payload.toString("utf8")
-      break
+  const modelField = uniqueField(fields, 1, 2)
+  let modelFields: Array<Field> | undefined
+  if (modelField) {
+    modelFields = parseFields(modelField.payload)
+    const idField = uniqueField(modelFields, 1, 2)
+    if (idField) {
+      if (idField.payload.length > 4096) invalidResponse()
+      try {
+        responseId = utf8(idField.payload)
+      } catch {
+        invalidResponse()
+      }
     }
+    const display = uniqueField(modelFields, 2, 2)
+    if (display) {
+      const displayFields = parseFields(display.payload)
+      const value = uniqueField(displayFields, 1, 2)
+      if (value) {
+        try {
+          text = utf8(value.payload)
+        } catch {
+          invalidResponse()
+        }
+      }
+    }
+  }
+  const refusal =
+    uniqueField(fields, 13, 2) !== undefined
+    || uniqueField(fields, 17, 2) !== undefined
+  let shareableBytes = 0
+  let thoughtsPresent = false
+  let structuredOutputPresent = false
+  if (modelFields) {
+    const shareable = uniqueField(modelFields, 7, 2)
+    shareableBytes = shareable?.payload.length ?? 0
+    const thoughts = uniqueField(modelFields, 12, 2)
+    if (thoughts) {
+      const thoughtFields = parseFields(thoughts.payload)
+      const thoughtText = uniqueField(thoughtFields, 1, 2)
+      let thoughtBytes = thoughtText?.payload.length ?? 0
+      for (const field of thoughtFields) {
+        if (field.number === 3 && field.wire === 2 && field.payload.length > 0)
+          thoughtBytes += field.payload.length
+      }
+      thoughtsPresent = thoughtBytes > 0
+    }
+    structuredOutputPresent = modelFields.some(
+      (field) =>
+        [4, 5, 13, 21, 23, 24, 25].includes(field.number)
+        && field.payload.length > 0,
+    )
   }
   return {
     text,
     responseId,
     fallback: scalar(fields, 11),
-    attribution: message(fields, 30)?.payload.toString("utf8"),
+    attribution,
     resolvedModeCategory: scalar(fields, 41),
     thinkingLevel: scalar(fields, 42),
     completed: scalar(fields, 9) === 1,
     downgradeReason: scalar(fields, 31),
     ...(conversationId ? { conversationId } : {}),
     ...(handle ? { handle } : {}),
+    ...(refusal ? { refused: true } : {}),
+    ...(shareableBytes ? { nativeShareableTextBytes: shareableBytes } : {}),
+    ...(thoughtsPresent ? { nativeThoughtsPresent: true } : {}),
+    ...(structuredOutputPresent ? { nativeStructuredOutputPresent: true } : {}),
+    ...(toolStatusCount ? { toolStatusCount } : {}),
   }
 }
 
@@ -305,7 +651,15 @@ export function decodeGeminiAppUsage(buf: Buffer): Array<GeminiAppUsageRow> {
       const used = pct?.payload.readFloatLE(0)
       const time = message(fields, 1)
       const seconds = time && scalar(parseFields(time.payload), 1)
-      const title = message(fields, 3)?.payload.toString("utf8") ?? ""
+      const titleField = message(fields, 3)
+      let title = ""
+      if (titleField) {
+        try {
+          title = utf8(titleField.payload)
+        } catch {
+          invalidResponse()
+        }
+      }
       if (!title && used === undefined) continue
       rows.push({
         title,
@@ -316,39 +670,92 @@ export function decodeGeminiAppUsage(buf: Buffer): Array<GeminiAppUsageRow> {
       })
     }
   }
+  // Deterministic order: Current usage first, Weekly limit second, others as-is.
+  const rank = (title: string): number => {
+    const key = title.trim().toLowerCase()
+    return (
+      key === "current usage" ? 0
+      : key === "weekly limit" ? 1
+      : 2
+    )
+  }
   return rows
+    .map((row, index) => ({ row, index, rank: rank(row.title) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.row)
 }
 
-/** Splits a byte stream into gRPC messages. */
+/** Splits a byte stream into gRPC messages (including gzip-compressed frames). */
 export class GrpcFrameReader {
   private readonly header = Buffer.alloc(5)
   private body?: Buffer
   private filled = 0
+  private compressed = false
+
+  private decodeFrame(payload: Buffer, remainingBytes: number): Buffer {
+    if (!this.compressed) return payload
+    if (payload.length === 0)
+      throw new Error("Gemini App: compressed gRPC frame is empty")
+    if (remainingBytes < 1)
+      throw new Error("Gemini App: decoded gRPC frame budget exceeded")
+    return gunzipSync(payload, { maxOutputLength: remainingBytes })
+  }
 
   push(chunk: Buffer): Array<Buffer> {
     const out: Array<Buffer> = []
     let offset = 0
+    let decodedBytes = 0
     while (offset < chunk.length) {
-      const target = this.body ?? this.header
-      const copied = chunk.copy(target, this.filled, offset)
-      offset += copied
-      this.filled += copied
-      if (this.filled < target.length) break
-      this.filled = 0
       if (this.body) {
-        out.push(this.body)
+        const copied = chunk.copy(this.body, this.filled, offset)
+        offset += copied
+        this.filled += copied
+        if (this.filled < this.body.length) break
+        const payload = this.decodeFrame(
+          this.body,
+          MAX_MESSAGE_BYTES - decodedBytes,
+        )
+        if (this.compressed) decodedBytes += payload.length
+        out.push(payload)
         this.body = undefined
+        this.filled = 0
+        this.compressed = false
         continue
       }
-      if (this.header[0] !== 0)
-        throw new Error("Gemini App: compressed gRPC frame")
+      const copied = chunk.copy(this.header, this.filled, offset)
+      offset += copied
+      this.filled += copied
+      if (this.filled < this.header.length) break
+      const flag = this.header[0]
+      if (flag !== 0 && flag !== 1)
+        throw new Error("Gemini App: invalid gRPC frame flag")
       const length = this.header.readUInt32BE(1)
-      if (length > MAX_FRAME_BYTES)
+      if (length > MAX_MESSAGE_BYTES)
         throw new Error("Gemini App: frame too large")
+      this.compressed = flag === 1
+      this.filled = 0
+      if (length === 0) {
+        if (this.compressed)
+          throw new Error("Gemini App: compressed gRPC frame is empty")
+        out.push(Buffer.alloc(0))
+        this.compressed = false
+        continue
+      }
       if (offset + length <= chunk.length) {
-        out.push(chunk.subarray(offset, offset + length))
+        const payload = this.decodeFrame(
+          chunk.subarray(offset, offset + length),
+          MAX_MESSAGE_BYTES - decodedBytes,
+        )
         offset += length
-      } else this.body = Buffer.allocUnsafe(length)
+        if (this.compressed) decodedBytes += payload.length
+        out.push(payload)
+        this.compressed = false
+      } else {
+        this.body = Buffer.allocUnsafe(length)
+        const bodyCopied = chunk.copy(this.body, 0, offset)
+        offset += bodyCopied
+        this.filled = bodyCopied
+      }
     }
     return out
   }

@@ -21,11 +21,21 @@ const WINDOW_IDS: Record<string, string> = {
 export function geminiAppQuotaWindows(
   rows: Array<GeminiAppUsageRow>,
 ): Array<QuotaWindow> {
+  const rank = (title: string): number => {
+    const key = title.trim().toLowerCase()
+    return (
+      key === "current usage" ? 0
+      : key === "weekly limit" ? 1
+      : 2
+    )
+  }
   return rows
     .filter((row) => row.used !== undefined)
-    .map((row) => ({
+    .map((row, index) => ({ row, index, rank: rank(row.title) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ row }) => ({
       id: WINDOW_IDS[row.title.trim().toLowerCase()] ?? row.title.trim(),
-      used: row.used,
+      used: row.used!,
       unit: "percent" as const,
       ...(row.refreshesAtMs ? { resetsAtMs: row.refreshesAtMs } : {}),
     }))

@@ -1,0 +1,148 @@
+bun test v1.4.4 (38afee6c8)
+
+tests/gemini-app.test.ts:
+(pass) gemini-app wire > a close without end or a partial gRPC frame cannot finish a turn [0.72ms]
+(pass) gemini-app wire > a turn matches gemini-app2api's encoder byte for byte [0.10ms]
+(pass) gemini-app wire > explicit modes persist, while Auto uses temporary chat and smart selection [0.06ms]
+(pass) gemini-app wire > decodes the reply text, completion and downgrade reason [0.17ms]
+(pass) gemini-app continuation wire > a continued turn carries the handle as InitialRequest field 6 [0.04ms]
+(pass) gemini-app continuation wire > images ride in the query as gemini-app2api attaches them [0.04ms]
+(pass) gemini-app continuation wire > reads the 1014 handle and the reply's conversation id [0.06ms]
+(pass) gemini-app continuation wire > GetUsageInfo rows map to the 5-hour and weekly windows [0.13ms]
+(pass) gemini-app continuation wire > a gRPC precondition maps to an actionable terms hint [0.09ms]
+(pass) gemini-app continuation wire > opt-in request gzip compresses large frames and the reader accepts them [0.88ms]
+445 |     )
+446 | 
+447 |   test("rejects native tool operations and classifies status reports", () => {
+448 |     expect(() =>
+449 |       decodeGeminiAppFrame(replyFrame([field(7, Buffer.from("x"))])),
+450 |     ).toThrow(GeminiAppProtocolError)
+            ^
+error: expect(received).toThrow(expected)
+
+Expected constructor: GeminiAppProtocolError
+
+Received function did not throw
+Received value: {
+  text: undefined,
+  responseId: undefined,
+  fallback: undefined,
+  attribution: undefined,
+  resolvedModeCategory: undefined,
+  thinkingLevel: undefined,
+  completed: false,
+  downgradeReason: undefined,
+}
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/gemini-app.test.ts:450:7)
+(fail) gemini-app native frame hardening > rejects native tool operations and classifies status reports [0.19ms]
+(pass) gemini-app native frame hardening > rejects ambiguous fields and refusal frames [0.25ms]
+(pass) gemini-app native frame hardening > distinguishes non-text, thought-only and deep-think placeholder replies [0.10ms]
+(pass) gemini-app prefix reuse > store opt-out keeps the ephemeral cursor and owner quotas apply separately from session isolation [0.63ms]
+(pass) gemini-app prefix reuse > the next request finds the handle the reply was stored under [0.45ms]
+(pass) gemini-app prefix reuse > reordered parallel calls reuse the head and keep their original result indexes [1.08ms]
+(pass) gemini-app prefix reuse > another connection, model or edited history misses [0.05ms]
+(pass) gemini-app prefix reuse > parallel calls still continue when the client drops the blank lines between fences [0.04ms]
+(pass) gemini-app prefix reuse > changing the thinking level misses and keeps separate heads [0.07ms]
+(pass) gemini-app prefix reuse > images continue the conversation; only new ones are sent, a swapped one misses [0.22ms]
+(pass) gemini-app prefix reuse > a miss names where the client's history left the stored one [0.15ms]
+(pass) gemini-app prefix reuse > a miss on our reply's tool calls says how the client changed them [0.13ms]
+(pass) gemini-app prefix reuse > a request ending in an assistant message neither continues nor seeds
+(pass) gemini-app prompt > replays the conversation and links tool results to their call [0.10ms]
+(pass) gemini-app prompt > names each image where it appeared and refuses formats it cannot take [0.11ms]
+(pass) gemini-app prompt > validates image structure and strips trailing vendor metadata [0.08ms]
+(pass) gemini-app prompt > strips schema annotations from prompt tools and caps attachments [1.58ms]
+(pass) gemini-app image upload > uploads through the resumable protocol once per image and account [0.26ms]
+(pass) gemini-app image upload > an upload URL off Google's host is refused before the image is sent [0.04ms]
+(pass) gemini-app GIF and PDF input > a PDF shares the image numbering and is attached as a document [0.14ms]
+(pass) gemini-app GIF and PDF input > refuses files that are not a whole PDF [0.03ms]
+(pass) gemini-app tool splitter > strips grounding span markers from prose, even split across chunks [0.19ms]
+(pass) gemini-app tool splitter > lifts a fence split across chunks and keeps the text around it [0.07ms]
+(pass) gemini-app tool splitter > a tool_call fence quoted inside another code block stays text [0.03ms]
+(pass) gemini-app tool splitter > a fence cut off before its closing line still yields the call [0.04ms]
+(pass) gemini-app tool splitter > an undeclared tool is a 502, not text [0.04ms]
+(pass) gemini-app tool splitter > rejects duplicate keys, raw newlines and other malformed tool JSON [0.27ms]
+(pass) gemini-app tool splitter > checks tool arguments against the declared JSON Schema [0.77ms]
+(pass) gemini-app tool splitter > rejects invalid tool declarations, limits and choices before prompting [0.26ms]
+(pass) gemini-app tool splitter > rejects leading and suppresses trailing simulated caller results [0.24ms]
+(pass) gemini-app continued turn > a reply that follows the conversation's confirmation is kept [0.20ms]
+(pass) gemini-app continued turn > a downgrade before conversation confirmation never resends history [0.04ms]
+(pass) gemini-app continued turn > an EOF without a reply does not trigger a full replay [0.02ms]
+(pass) gemini-app continued turn > a reply the App never tied to the conversation replays the history [0.05ms]
+(pass) gemini-app reply stream > cumulative snapshots become deltas ending in tool_calls [0.12ms]
+(pass) gemini-app reply stream > estimates usage in bytes with image tokens and cached text/image tokens [0.12ms]
+(pass) gemini-app reply stream > partial replies never finish or seed continuation, including non-streaming [0.22ms]
+(pass) gemini-app reply stream > a changed snapshot cannot inherit completion or another reply's identity [0.07ms]
+(pass) gemini-app reply stream > rejects positive downgrade evidence, not absent or tentative setup metadata [0.11ms]
+(pass) gemini-app reply stream > completion may arrive alone but cannot hide a late failure or empty reply [0.08ms]
+(pass) gemini-app reply stream > downgrade 8 is transient; only 2, 3 and 6 exhaust quota [0.28ms]
+(pass) Chat admission prefers a live continuation only for its caller, session and eligible account [5.21ms]
+(pass) continuation usage credits cached text and image tokens [0.72ms]
+(pass) an account Google confirms as Free or Plus is not offered Neon or Carbon [0.26ms]
+(pass) the User-Agent names no project unless the operator sets one [0.02ms]
+(pass) gemini-app thinking levels and client identity > maps reasoning effort and thinking budgets to Robin's non-linear levels [0.04ms]
+2415 |         return undefined
+2416 |       } catch (error) {
+2417 |         return error
+2418 |       }
+2419 |     })()
+2420 |     expect(deep).toBeInstanceOf(HTTPError)
+                        ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class HTTPError extends Error]
+Received value: undefined
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/gemini-app.test.ts:2420:18)
+(fail) gemini-app thinking levels and client identity > validates thinking settings and rejects unsupported request fields [0.22ms]
+(pass) gemini-app thinking levels and client identity > keeps one client instance id per account and separates accounts
+(pass) gemini-app prefix cache configuration > uses gemini-app2api defaults and reads bounded env overrides [0.03ms]
+(pass) gemini-app granted scopes > keeps only concrete profile scopes and rejects unknown grants [0.04ms]
+(pass) gemini-app granted scopes > refresh uses the stored grant intersection and fails fast when empty [0.03ms]
+(pass) gemini-app sign-in > exchanges the code, then refreshes for the App's full scopes [0.30ms]
+(pass) gemini-app sign-in > stores a narrower granted scope and refreshes with its intersection [0.24ms]
+
+tests/gemini-app-transport.test.ts:
+(pass) initial deadline covers a partial first frame [0.10ms]
+ 98 |   ])
+ 99 |   const frame = Buffer.alloc(5 + wrapper.length)
+100 |   frame.writeUInt32BE(wrapper.length, 1)
+101 |   wrapper.copy(frame, 5)
+102 |   send(frame)
+103 |   await expect(pending).rejects.toMatchObject({
+                                      ^
+error: expect(received).rejects.toMatchObject(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/Users/meimingqi222/Developer/amp-workspace/copilot-api/tests/gemini-app-transport.test.ts:103:33)
+(fail) native tool operations fail with their protocol code [0.09ms]
+(pass) empty frames start generation but cannot keep it alive [0.04ms]
+(pass) only growing text resets progress, even with a paused consumer [0.09ms]
+(pass) tool stall applies after the closing fence [0.05ms]
+(pass) duplicate completion does not replace clean end [0.03ms]
+(pass) longer unfinished text supersedes completion; duplicates and metadata do not renew progress [0.07ms]
+(pass) late status after completion still fails the turn [0.05ms]
+(pass) total deadline survives progress [0.04ms]
+(pass) abort discards the backlog and immediately closes the session [0.06ms]
+(pass) unrecognised messages count against the frame budget [0.81ms]
+(pass) split headers and UTF-8 bodies survive bytewise delivery [0.11ms]
+(pass) rejects oversized frames before protobuf decoding [0.04ms]
+(pass) queue includes partial packets and limits slow readers [0.12ms]
+(pass) dequeue releases backlog bytes but not lifetime wire bytes [0.92ms]
+(pass) usage does not require a completion marker [0.06ms]
+(pass) continuation turns keep a 15s post-complete grace for late handles [0.05ms]
+(pass) a stalled HTTP/2 handshake times out separately from the turn budget [0.04ms]
+(pass) keepalive PING runs only while silent and fails on a missing ack [0.12ms]
+(pass) a truncated stream reports GOAWAY and RST provenance [0.05ms]
+
+3 tests failed:
+(fail) gemini-app native frame hardening > rejects native tool operations and classifies status reports [0.19ms]
+(fail) gemini-app thinking levels and client identity > validates thinking settings and rejects unsupported request fields [0.22ms]
+(fail) native tool operations fail with their protocol code [0.09ms]
+
+ 80 pass
+ 3 fail
+ 357 expect() calls
+Ran 83 tests across 2 files. [124.00ms]

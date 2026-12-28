@@ -37,6 +37,12 @@ import {
   buildGeminiAppPrompt,
   type GeminiAppImage,
 } from "~/services/gemini-app/prompt"
+import {
+  geminiAppRequestError,
+  geminiAppTemporaryChat,
+  geminiAppThinkingLevel,
+  resolveGeminiAppModel,
+} from "~/services/gemini-app/models"
 import { validatedGeminiAppFragments } from "~/services/gemini-app/output"
 import { openGeminiAppTurn } from "~/services/gemini-app/transport"
 import { uploadGeminiAppImages } from "~/services/gemini-app/upload"
@@ -51,14 +57,6 @@ import { inlineCompatImageReferences } from "./openai-compat-payload"
 import { connectionFetch } from "./shared"
 import { aggregateSseToResponse } from "./sse-aggregate"
 
-/** Native ModeCategory per model. */
-export const GEMINI_APP_MODES: Readonly<Record<string, number>> = {
-  "gemini-neon": 3,
-  "gemini-carbon": 8,
-  "gemini-hydrogen": 1,
-  "gemini-flash-lite": 6,
-}
-
 const QUOTA_DOWNGRADES = new Map([
   [2, "QUOTA_EXHAUSTED"],
   [3, "FAST_FLASH_QUOTA_EXHAUSTED"],
@@ -67,17 +65,30 @@ const QUOTA_DOWNGRADES = new Map([
 ])
 
 const ATTRIBUTIONS = new Map([
-  [1, /\bhydrogen\b/i],
+  [1, /\b(?:helium|hydrogen)\b/i],
   [3, /\bneon\b/i],
   [8, /\bcarbon\b/i],
 ])
 
-function checkDowngrade(frame: GeminiAppFrame, mode?: number): void {
+function checkDowngrade(frame: GeminiAppFrame, mode?: number | null): void {
   const { downgradeReason, resolvedModeCategory: actual, attribution } = frame
+  if (frame.refused)
+    throw invalidReply(
+      "Gemini App refused the request",
+      422,
+      "NATIVE_RESPONSE_REFUSED",
+    )
+  if (
+    frame.thinkingLevel !== undefined
+    && (!Number.isSafeInteger(frame.thinkingLevel)
+      || frame.thinkingLevel < 0
+      || frame.thinkingLevel > 4)
+  )
+    throw invalidReply("Gemini App invalid thinking level")
+  // Auto resolves to whichever mode upstream picks; no requested mode to defend.
+  if (mode === null) return
   const code = downgradeReason && QUOTA_DOWNGRADES.get(downgradeReason)
   if (!code) {
-    if (frame.thinkingLevel !== undefined && frame.thinkingLevel > 4)
-      throw invalidReply("Gemini App invalid thinking level")
     const expected = mode && ATTRIBUTIONS.get(mode)
     // Setup frames can have mode zero and placeholder attribution.
     const resolved = actual || frame.text || frame.completed
@@ -88,7 +99,7 @@ function checkDowngrade(frame: GeminiAppFrame, mode?: number): void {
       || (resolved && attribution && expected && !expected.test(attribution))
     ) {
       throw invalidReply(
-        `Gemini App model mismatch: requested=${mode ?? "-"} actual=${actual ?? "-"} fallback=${frame.fallback ?? 0} reason=${downgradeReason ?? 0}`,
+        `Gemini App model mismatch: requested=${mode ?? "-"} actual=${actual ?? "-"} fallback=${frame.fallback ?? 0} reason=${downgradeReason ?? 0}; explicit models need Gemini Apps Activity (History) ON`,
       )
     }
     return
@@ -100,19 +111,39 @@ function checkDowngrade(frame: GeminiAppFrame, mode?: number): void {
   throw new HTTPError(message, new Response(body, { status: 429 }), body)
 }
 
-function invalidReply(message: string): HTTPError {
-  return new HTTPError(message, new Response(message, { status: 502 }), message)
+function invalidReply(
+  message: string,
+  status = 502,
+  code = "INVALID_NATIVE_RESPONSE",
+): HTTPError {
+  const body = JSON.stringify({
+    error: {
+      message,
+      type:
+        status >= 400 && status < 500 ?
+          "invalid_request_error"
+        : "upstream_error",
+      code,
+    },
+  })
+  return new HTTPError(message, new Response(body, { status }), body)
 }
+
+const ASYNC_DEEP_THINK_PLACEHOLDER_RE =
+  /^\s*I'm on it\.\s*Responses with Deep Think can take some time, so check back in a bit\.\s*https?:\/\/googleusercontent\.com\/agentic_processing_chip\/\d+\s*$/i
 
 /** Cumulative reply snapshots → appended text. */
 export async function* geminiAppDeltas(
   frames: AsyncIterable<GeminiAppFrame>,
-  mode?: number,
+  mode?: number | null,
 ): AsyncGenerator<string> {
   let seen = ""
   let completed = false
   let responseId: string | undefined
   let conversationId: string | undefined
+  let shareableBytes = 0
+  let structuredOutput = false
+  let thoughtsPresent = false
   for await (const frame of frames) {
     checkDowngrade(frame, mode)
     if (frame.responseId && responseId && frame.responseId !== responseId) {
@@ -126,6 +157,12 @@ export async function* geminiAppDeltas(
     ) {
       throw invalidReply("Gemini App changed conversation identity")
     }
+    shareableBytes = Math.max(
+      shareableBytes,
+      frame.nativeShareableTextBytes ?? 0,
+    )
+    structuredOutput ||= frame.nativeStructuredOutputPresent === true
+    thoughtsPresent ||= frame.nativeThoughtsPresent === true
     const text = frame.text
     if (text === undefined || text === seen) {
       completed ||= frame.completed
@@ -140,26 +177,62 @@ export async function* geminiAppDeltas(
     seen = text
   }
   if (!completed) throw invalidReply("Gemini App reply ended before completion")
-  if (!seen.trim()) throw invalidReply("Gemini App returned an empty reply")
+  if (!seen.trim()) {
+    if (shareableBytes || structuredOutput)
+      throw invalidReply(
+        "Gemini App returned non-text native output",
+        422,
+        "NATIVE_OUTPUT_NOT_TEXT",
+      )
+    if (thoughtsPresent)
+      throw invalidReply(
+        "Gemini App returned only thoughts without answer text",
+        502,
+        "EMPTY_NATIVE_RESPONSE",
+      )
+    throw invalidReply(
+      "Gemini App returned an empty reply",
+      502,
+      "EMPTY_NATIVE_RESPONSE",
+    )
+  }
+  if (ASYNC_DEEP_THINK_PLACEHOLDER_RE.test(seen))
+    throw invalidReply(
+      "Gemini App returned an asynchronous Deep Think placeholder",
+      422,
+      "NATIVE_ASYNC_RESPONSE_UNSUPPORTED",
+    )
 }
 
 /** gemini-app2api's ratio; the App reports no token counts of its own. */
 const CHARS_PER_TOKEN = 3.5
-const tokens = (chars: number) => Math.ceil(chars / CHARS_PER_TOKEN)
+/** Standard Gemini vision tile estimate; base64 payloads must not inflate prompt tokens. */
+const TOKENS_PER_IMAGE = 258
+const tokens = (bytes: number) => Math.ceil(bytes / CHARS_PER_TOKEN)
+
+/** Images are billed per vision tile; PDFs are attachments, not image tiles. */
+function geminiAppImageCount(images: Array<GeminiAppImage>): number {
+  return images.filter((image) => image.mimeType.startsWith("image/")).length
+}
 
 interface ChatEventOptions {
-  /** Length of the full-history prompt, for the estimated usage. */
-  promptChars?: number
-  /** How much of it the continued conversation already held (read at the end). */
-  cachedChars?: () => number
+  /** UTF-8 bytes of the full-history prompt, for the estimated usage. */
+  promptBytes?: number
+  /** Images in the full-history prompt (258 tokens each). */
+  imageCount?: number
+  /** Bytes the continued conversation already held (read at the end). */
+  cachedBytes?: () => number
+  /** Images the continued conversation already held (read at the end). */
+  cachedImageCount?: () => number
   /** The reply as the client will see it, once the stream ends cleanly. */
   onReply?: (reply: GeminiAppReply) => void
 }
 
 /**
  * Reply text → Chat Completions SSE events, ending with `[DONE]`. Usage is a
- * local estimate (characters / 3.5); `cached_tokens` is the part of the
- * history a continued conversation did not need resent.
+ * local estimate (UTF-8 bytes / 3.5 plus 258 tokens per image); `cached_tokens`
+ * is the text and image part of the history a continued conversation did not
+ * need resent.
  */
 export async function* geminiAppChatEvents(
   deltas: AsyncIterable<string>,
@@ -167,7 +240,7 @@ export async function* geminiAppChatEvents(
   options: ChatEventOptions = {},
 ): AsyncGenerator<CopilotStreamEvent> {
   const reply: GeminiAppReply = { content: "", calls: [] }
-  let outputChars = 0
+  let outputBytes = 0
   const id = `chatcmpl-${randomUUID()}`
   const created = Math.floor(Date.now() / 1000)
   let calls = 0
@@ -199,11 +272,13 @@ export async function* geminiAppChatEvents(
   for await (const fragment of validatedGeminiAppFragments(deltas, payload)) {
     if (fragment.kind === "text") {
       reply.content += fragment.text
-      outputChars += fragment.text.length
+      outputBytes += Buffer.byteLength(fragment.text)
       yield chunk({ content: fragment.text })
     } else {
       reply.calls.push(fragment.call)
-      outputChars += fragment.call.name.length + fragment.call.arguments.length
+      outputBytes +=
+        Buffer.byteLength(fragment.call.name)
+        + Buffer.byteLength(fragment.call.arguments)
       yield chunk({
         tool_calls: [
           {
@@ -220,9 +295,40 @@ export async function* geminiAppChatEvents(
     }
   }
   options.onReply?.(reply)
-  const prompt = tokens(options.promptChars ?? 0)
-  const completion = tokens(outputChars)
-  const cached = Math.min(prompt, tokens(options.cachedChars?.() ?? 0))
+  const rawPromptBytes = options.promptBytes
+  const promptBytes =
+    (
+      typeof rawPromptBytes === "number"
+      && Number.isFinite(rawPromptBytes)
+      && rawPromptBytes > 0
+    ) ?
+      rawPromptBytes
+    : 0
+  const rawImageCount = options.imageCount
+  const imageCount =
+    (
+      typeof rawImageCount === "number"
+      && Number.isInteger(rawImageCount)
+      && rawImageCount > 0
+    ) ?
+      rawImageCount
+    : 0
+  const prompt = tokens(promptBytes) + imageCount * TOKENS_PER_IMAGE
+  const completion = tokens(outputBytes)
+  const rawCachedBytes = options.cachedBytes?.() ?? 0
+  const cachedBytes =
+    Number.isFinite(rawCachedBytes) && rawCachedBytes > 0 ? rawCachedBytes : 0
+  const rawCachedImages = options.cachedImageCount?.() ?? 0
+  const cachedImages = Math.min(
+    imageCount,
+    Number.isInteger(rawCachedImages) && rawCachedImages > 0 ?
+      rawCachedImages
+    : 0,
+  )
+  const rawCached =
+    (cachedBytes > 0 ? Math.floor(cachedBytes / CHARS_PER_TOKEN) : 0)
+    + cachedImages * TOKENS_PER_IMAGE
+  const cached = rawCached > 0 ? Math.min(prompt, rawCached) : 0
   yield chunk({}, calls ? "tool_calls" : "stop", {
     prompt_tokens: prompt,
     completion_tokens: completion,
@@ -252,10 +358,17 @@ async function* turnFrames(
   credential: ApiCredential,
   body: Buffer,
   signal?: AbortSignal,
+  continuation = false,
 ): AsyncGenerator<GeminiAppFrame> {
   const proxyUrl = getConnectionProxyUrl(connection)
   const token = await accessToken(connection, credential)
-  const first = openGeminiAppTurn({ token, body, proxyUrl, signal })
+  const first = openGeminiAppTurn({
+    token,
+    body,
+    proxyUrl,
+    signal,
+    continuation,
+  })
   let head: IteratorResult<GeminiAppFrame>
   try {
     head = await first.next()
@@ -271,7 +384,13 @@ async function* turnFrames(
       },
     )
     if (!renewed || renewed === token) throw error
-    yield* openGeminiAppTurn({ token: renewed, body, proxyUrl, signal })
+    yield* openGeminiAppTurn({
+      token: renewed,
+      body,
+      proxyUrl,
+      signal,
+      continuation,
+    })
     return
   }
   if (head.done) return
@@ -289,11 +408,14 @@ async function* turnFrames(
  * Frames are held until then, so a refused attempt leaves no handle behind.
  */
 export async function* continuedGeminiAppFrames(input: {
-  open: (body: () => Promise<Buffer>) => AsyncGenerator<GeminiAppFrame>
+  open: (
+    body: () => Promise<Buffer>,
+    continuation?: boolean,
+  ) => AsyncGenerator<GeminiAppFrame>
   delta: () => Promise<Buffer>
   full: () => Promise<Buffer>
   conversationId: string
-  mode?: number
+  mode?: number | null
   onFallback: () => void
   signal?: AbortSignal
 }): AsyncGenerator<GeminiAppFrame> {
@@ -303,7 +425,7 @@ export async function* continuedGeminiAppFrames(input: {
   // a reply without it may come from a conversation that lost the history.
   let verified = false
   let refused = false
-  for await (const frame of input.open(input.delta)) {
+  for await (const frame of input.open(input.delta, true)) {
     if (started) {
       yield frame
       continue
@@ -332,7 +454,7 @@ export async function* continuedGeminiAppFrames(input: {
   if (refused) {
     input.signal?.throwIfAborted()
     input.onFallback()
-    yield* input.open(input.full)
+    yield* input.open(input.full, false)
   }
 }
 
@@ -367,6 +489,19 @@ function accountScope(connectionId: string, credential: ApiCredential): string {
     .digest("hex")
 }
 
+// Field 23 clientInstanceId stays stable for one account's runtime session
+// (ephemeral, never persisted), as gemini-app2api does per account.
+const clientInstanceIds = new Map<string, string>()
+
+export function geminiAppClientInstanceId(account: string): string {
+  let id = clientInstanceIds.get(account)
+  if (!id) {
+    id = randomUUID()
+    clientInstanceIds.set(account, id)
+  }
+  return id
+}
+
 export const geminiAppNativeAdapter = createOnceAdapter({
   protocol: "gemini-app-native",
   // PDFs from Responses `input_file` or Messages `document` reach it as Chat `file` parts.
@@ -378,11 +513,9 @@ export const geminiAppNativeAdapter = createOnceAdapter({
     )
       return
     try {
-      const plan = planGeminiAppPrefix(
-        "",
-        { ...payload, model: candidates[0]!.upstreamModelId },
-        ctx,
-      )
+      const model = resolveGeminiAppModel(candidates[0]!.upstreamModelId)
+      if (!model) return
+      const plan = planGeminiAppPrefix("", { ...payload, model: model.id }, ctx)
       if (!plan?.key) return
       return candidates.find((target) => {
         const credential = getProviderConnection(
@@ -400,21 +533,62 @@ export const geminiAppNativeAdapter = createOnceAdapter({
     }
   },
   async chat({ connection, credential }, payload, signal, ctx) {
-    const mode = GEMINI_APP_MODES[payload.model]
-    if (mode === undefined) {
+    if (payload.store === true)
+      throw geminiAppRequestError(
+        "UNSUPPORTED_STORE",
+        "Gemini App does not support stored responses (store: true)",
+        400,
+        "store",
+      )
+    if (
+      payload.parallel_tool_calls !== undefined
+      && payload.parallel_tool_calls !== null
+      && typeof payload.parallel_tool_calls !== "boolean"
+    )
+      throw geminiAppRequestError(
+        "INVALID_PARALLEL_TOOL_CALLS",
+        "Invalid parallel_tool_calls",
+        400,
+        "parallel_tool_calls",
+      )
+    if (
+      payload.prompt_cache_key !== undefined
+      && payload.prompt_cache_key !== null
+    ) {
+      if (
+        typeof payload.prompt_cache_key !== "string"
+        || !payload.prompt_cache_key.length
+        || Buffer.byteLength(payload.prompt_cache_key) > 128
+      )
+        throw geminiAppRequestError(
+          "INVALID_PROMPT_CACHE_KEY",
+          "Invalid prompt_cache_key",
+          400,
+          "prompt_cache_key",
+        )
+    }
+    const model = resolveGeminiAppModel(payload.model)
+    if (!model) {
       throw new HTTPError(
         `Unknown Gemini App model "${payload.model}"`,
         new Response(null, { status: 400 }),
       )
     }
+    const requestPayload =
+      model.id === payload.model ? payload : { ...payload, model: model.id }
+    const mode = model.mode
+    const thinkingLevel =
+      mode === null ? null : geminiAppThinkingLevel(requestPayload)
+    const temporaryChat = geminiAppTemporaryChat(mode)
     // Image links become data URLs the way CodeBuddy's are: fetched through
     // the connection's proxy, with private hosts refused.
-    await inlineCompatImageReferences(payload.messages, {
+    await inlineCompatImageReferences(requestPayload.messages, {
       fetch: connectionFetch(connection),
     })
     const images: Array<GeminiAppImage> = []
-    const prompt = buildGeminiAppPrompt(payload, images)
+    const prompt = buildGeminiAppPrompt(requestPayload, images)
     const account = accountScope(connection.id, credential)
+    const instanceId = geminiAppClientInstanceId(account)
     const attach = async (
       list: Array<GeminiAppImage>,
     ): Promise<Array<GeminiAppAttachment>> => {
@@ -443,17 +617,23 @@ export const geminiAppNativeAdapter = createOnceAdapter({
       }
     }
     const full = async () =>
-      buildGeminiAppTurn(
-        prompt,
+      buildGeminiAppTurn(prompt, {
         mode,
-        undefined,
-        undefined,
-        await attach(images),
+        thinkingLevel,
+        temporaryChat,
+        instanceId,
+        attachments: await attach(images),
+      })
+    async function* open(body: () => Promise<Buffer>, continuation = false) {
+      yield* turnFrames(
+        connection,
+        credential,
+        await body(),
+        signal,
+        continuation,
       )
-    async function* open(body: () => Promise<Buffer>) {
-      yield* turnFrames(connection, credential, await body(), signal)
     }
-    const plan = planGeminiAppPrefix(account, payload, ctx)
+    const plan = planGeminiAppPrefix(account, requestPayload, ctx)
     const head = plan?.key ? takeGeminiAppHead(plan.key) : undefined
     const why = plan?.key && !head ? `; ${plan.explainMiss()}` : ""
     // A continued conversation already holds the earlier images: only the
@@ -463,7 +643,7 @@ export const geminiAppNativeAdapter = createOnceAdapter({
       head
       && plan
       && buildGeminiAppDeltaPrompt(
-        payload,
+        requestPayload,
         plan.from,
         deltaImages,
         head.trail?.reply?.calls?.map((call) => call.id),
@@ -480,13 +660,14 @@ export const geminiAppNativeAdapter = createOnceAdapter({
         continuedGeminiAppFrames({
           open,
           delta: async () =>
-            buildGeminiAppTurn(
-              delta,
+            buildGeminiAppTurn(delta, {
               mode,
-              undefined,
-              head.bytes,
-              await attach(deltaImages),
-            ),
+              thinkingLevel,
+              temporaryChat,
+              instanceId,
+              continuation: head.bytes,
+              attachments: await attach(deltaImages),
+            }),
           full,
           conversationId: head.conversationId,
           mode,
@@ -512,15 +693,21 @@ export const geminiAppNativeAdapter = createOnceAdapter({
         )
       }
       logger.info(
-        `Gemini App prefix ${status}: sent ${continued ? delta!.length : prompt.length} of ${prompt.length} chars${plan && !handle ? ", no handle to keep" : ""}${status === "miss" ? why : ""}; requested=${mode} actual=${seen.mode ?? "unknown"} thinking=${seen.thinking ?? "unknown"}`,
+        `Gemini App prefix ${status}: sent ${continued ? delta!.length : prompt.length} of ${prompt.length} chars${plan && !handle ? ", no handle to keep" : ""}${status === "miss" ? why : ""}; requested=${model.id} thinking=${thinkingLevel ?? "auto"} actual=${seen.mode ?? "unknown"} observedThinking=${seen.thinking ?? "unknown"}`,
       )
     }
+    const promptBytes = Buffer.byteLength(prompt)
+    const deltaBytes = delta ? Buffer.byteLength(delta) : 0
+    const imageCount = geminiAppImageCount(images)
+    const deltaImageCount = geminiAppImageCount(deltaImages)
     const events = geminiAppChatEvents(
       geminiAppDeltas(tapHandle(frames, seen), mode),
       payload,
       {
-        promptChars: prompt.length,
-        cachedChars: () => (continued ? prompt.length - delta!.length : 0),
+        promptBytes,
+        imageCount,
+        cachedBytes: () => (continued ? promptBytes - deltaBytes : 0),
+        cachedImageCount: () => (continued ? imageCount - deltaImageCount : 0),
         onReply,
       },
     )

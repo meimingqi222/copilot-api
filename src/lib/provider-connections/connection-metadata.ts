@@ -586,7 +586,7 @@ export function setCredentialValue(
 export function setCredentialContextField(
   conn: ProviderConnection,
   key: string,
-  value: string | number | boolean | undefined,
+  value: string | number | boolean | ReadonlyArray<string> | undefined,
 ): void {
   const cred = conn.credentials[0]
   if (!cred) return

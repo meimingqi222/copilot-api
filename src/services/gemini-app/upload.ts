@@ -7,6 +7,8 @@
  * connection for 15 minutes, as gemini-app2api does; image bytes are not kept.
  */
 
+import { createHash } from "node:crypto"
+
 import { HTTPError } from "~/lib/error"
 
 import type { GeminiAppImage } from "./prompt"
@@ -16,7 +18,7 @@ import type { GeminiAppAttachment } from "./wire"
 const ORIGIN = "https://push.clients6.google.com"
 const BLOB_TTL_MS = 15 * 60_000
 const MAX_BLOBS = 1024
-const CONCURRENCY = 4
+const CONCURRENCY = 8
 
 /** Insertion order is recency: the first entry is the least recently used. */
 const blobs = new Map<string, { blobId: string; expiresAt: number }>()
@@ -108,7 +110,11 @@ async function blobFor(
   image: GeminiAppImage,
   options: UploadOptions,
 ): Promise<string> {
-  const key = `${options.connectionId}\0${image.mimeType}\0${image.digest}`
+  const tokenKey = createHash("sha256")
+    .update(options.token)
+    .digest("hex")
+    .slice(0, 16)
+  const key = `${options.connectionId}\0${tokenKey}\0${image.mimeType}\0${image.digest}`
   const known = blobs.get(key)
   blobs.delete(key)
   if (known && known.expiresAt > Date.now()) {

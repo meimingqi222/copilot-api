@@ -319,8 +319,6 @@ function buildExecutionContext(
     initiator: current.initiator,
     c: options.c,
     conversationScopeId: current.fallbackSessionId ?? current.sessionId,
-    ...("store" in options.payload
-      && options.payload.store === false && { disableContinuation: true }),
     ...(options.routeKind === "messages" ?
       { forwardedHeaders: options.forwardedHeaders }
     : options.executionContext),

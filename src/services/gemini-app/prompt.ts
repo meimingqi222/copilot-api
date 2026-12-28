@@ -13,14 +13,28 @@
 import { createHash, randomUUID } from "node:crypto"
 
 import { HTTPError, LocalPayloadUnsupportedError } from "~/lib/error"
-import { asRecord } from "~/lib/json-shape"
 import type {
   ChatCompletionsPayload,
   Message,
 } from "~/services/protocols/chat/types"
 import { detectCompatImageMimeType } from "~/services/protocols/openai-compat-payload"
 
+import { decodeGeminiAppImage, MAX_IMAGE_BYTES } from "./image"
+import {
+  compileGeminiAppToolPolicy,
+  GeminiAppToolProtocolError,
+  isPlainRecord,
+  normalizeGeminiAppResponseFormat,
+  parseBoundedJson,
+  stripGeminiAppToolAnnotations,
+  TOOL_LIMITS,
+  validateGeminiAppToolArguments,
+  type GeminiAppToolPolicy,
+} from "./tool-protocol"
+
 const PROMPT_MAX_BYTES = 4 * 1024 * 1024
+const MAX_ATTACHMENTS = 256
+const MAX_TOTAL_ATTACHMENT_BYTES = 256 * 1024 * 1024
 
 type Tools = NonNullable<ChatCompletionsPayload["tools"]>
 
@@ -30,7 +44,6 @@ const IMAGE_EXTENSIONS: Readonly<Record<string, string>> = {
   "image/webp": "webp",
   "image/gif": "gif",
 }
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 /** An image part's bytes, named after its place in the conversation. */
 export interface GeminiAppImage {
@@ -47,6 +60,8 @@ export interface GeminiAppImage {
 interface ImageSink {
   first: number
   images: Array<GeminiAppImage>
+  /** Decoded bytes of the attachments collected by this sink. */
+  bytes: number
 }
 
 type ImagePart = Extract<
@@ -67,25 +82,26 @@ function decodeImage(part: ImagePart): Omit<GeminiAppImage, "name"> {
       "Gemini App could not read an image that is not a base64 data URL",
     )
   }
-  const data = Buffer.from(url.slice(marker + 8), "base64")
-  if (!data.length || data.length > MAX_IMAGE_BYTES) {
+  const raw = Buffer.from(url.slice(marker + 8), "base64")
+  if (!raw.length || raw.length > MAX_IMAGE_BYTES) {
     throw new LocalPayloadUnsupportedError(
       "Gemini App takes images up to 20 MB",
     )
   }
   // Clients mislabel images (a JPEG sent as image/png); the bytes decide.
   let mimeType =
-    detectCompatImageMimeType(data) ?? url.slice(5, marker).toLowerCase()
+    detectCompatImageMimeType(raw) ?? url.slice(5, marker).toLowerCase()
   if (mimeType === "image/jpg") mimeType = "image/jpeg"
   if (!IMAGE_EXTENSIONS[mimeType]) {
     throw new LocalPayloadUnsupportedError(
       `Gemini App takes PNG, JPEG, WebP or GIF images, not ${mimeType || "unknown"}`,
     )
   }
+  const imageBytes = decodeGeminiAppImage(raw, mimeType)
   const image = {
     mimeType,
-    data,
-    digest: createHash("sha256").update(data).digest("hex"),
+    data: imageBytes.data,
+    digest: createHash("sha256").update(imageBytes.data).digest("hex"),
   }
   decoded.set(part, image)
   return image
@@ -146,6 +162,15 @@ export function messageText(message: Message, sink?: ImageSink): string {
         }
         const image = decodeImage(part)
         const n = sink.first + sink.images.length + 1
+        if (n > MAX_ATTACHMENTS)
+          throw new LocalPayloadUnsupportedError(
+            "Gemini App takes at most 256 attachments",
+          )
+        if (sink.bytes + image.data.length > MAX_TOTAL_ATTACHMENT_BYTES)
+          throw new LocalPayloadUnsupportedError(
+            "Gemini App attachments exceed 256 MB",
+          )
+        sink.bytes += image.data.length
         const name = `image-${n}.${IMAGE_EXTENSIONS[image.mimeType]}`
         sink.images.push({ ...image, name })
         return `\n[Attached user image ${n}: ${name}]\n`
@@ -159,6 +184,15 @@ export function messageText(message: Message, sink?: ImageSink): string {
         // Documents share the image numbering, as gemini-app2api's do.
         const file = decodeDocument(part)
         const n = sink.first + sink.images.length + 1
+        if (n > MAX_ATTACHMENTS)
+          throw new LocalPayloadUnsupportedError(
+            "Gemini App takes at most 256 attachments",
+          )
+        if (sink.bytes + file.data.length > MAX_TOTAL_ATTACHMENT_BYTES)
+          throw new LocalPayloadUnsupportedError(
+            "Gemini App attachments exceed 256 MB",
+          )
+        sink.bytes += file.data.length
         const name = `document-${n}.pdf`
         sink.images.push({ ...file, name })
         return `\n[Attached user document ${n}: ${name}]\n`
@@ -202,13 +236,13 @@ function toolResult(
 function toolInstruction(
   payload: ChatCompletionsPayload,
   tools: Tools,
+  policy: GeminiAppToolPolicy,
 ): string {
   if (!tools.length) {
     return "Answer the latest user request now as the assistant. If caller tool results are present, use them to complete your answer. Never invent tool outputs. Never emit transcript role markers such as [Caller tool result], [User], or [Assistant]. Tool calls are prohibited for this turn. Do not emit a tool_call fence. For literal examples use a json fence."
   }
-  const choice = payload.tool_choice
-  const forced =
-    typeof choice === "object" && choice ? choice.function.name : undefined
+  const choice = policy.choice
+  const forced = policy.forced
   return [
     "# Available Local Tools (caller-owned prompt protocol, NOT native function calling)",
     JSON.stringify(tools),
@@ -232,20 +266,32 @@ function toolInstruction(
 }
 
 function formatInstruction(payload: ChatCompletionsPayload): string {
-  const format = asRecord(payload.response_format)
-  if (format?.type === "json_object") {
-    return "Reply with only one valid JSON object and nothing else."
+  const format = normalizeGeminiAppResponseFormat(payload.response_format)
+  if (!format) return ""
+  if (format.type === "json_object") {
+    return [
+      "# Output Format Constraint (response_format: json_object)",
+      "When providing your final assistant answer (not emitting a tool_call fence), output ONLY a single valid UTF-8 JSON object.",
+      "Do not include surrounding prose, explanations, or markdown code fences.",
+    ].join("\n")
   }
-  if (format?.type === "json_schema") {
-    const schema = asRecord(format.json_schema)?.schema
-    return `Reply with only one valid JSON value matching this JSON Schema, and nothing else:\n${JSON.stringify(schema)}`
-  }
-  return ""
+  const spec = format.json_schema
+  return [
+    "# Output Format Constraint (response_format: json_schema)",
+    ...(spec.name !== undefined ? [`Schema name: ${spec.name}`] : []),
+    ...(spec.description ? [`Description: ${spec.description}`] : []),
+    ...(spec.strict !== undefined ? [`Strict: ${String(spec.strict)}`] : []),
+    "When providing your final assistant answer (not emitting a tool_call fence), output ONLY a single valid UTF-8 JSON value strictly conforming to this JSON Schema.",
+    "Do not include surrounding prose, explanations, or markdown code fences:",
+    JSON.stringify(spec.schema),
+  ].join("\n")
 }
 
 /** Tools the model may call this turn (none when tool_choice is "none"). */
 export function geminiAppTools(payload: ChatCompletionsPayload): Tools {
-  return payload.tool_choice === "none" ? [] : (payload.tools ?? [])
+  return payload.tool_choice === "none" ?
+      []
+    : (stripGeminiAppToolAnnotations(payload.tools ?? []) as Tools)
 }
 
 /** The whole conversation as one prompt; its images are added to `images`. */
@@ -253,8 +299,12 @@ export function buildGeminiAppPrompt(
   payload: ChatCompletionsPayload,
   images: Array<GeminiAppImage> = [],
 ): string {
-  const tools = geminiAppTools(payload)
-  const sink = { first: 0, images }
+  const policy = compileGeminiAppToolPolicy(
+    payload.tools ?? [],
+    payload.tool_choice,
+  )
+  const tools = policy.enabled ? geminiAppTools(payload) : []
+  const sink = { first: 0, images, bytes: 0 }
   const systems: Array<string> = []
   const transcript: Array<string> = []
   const names = new Map<string, string>()
@@ -297,7 +347,7 @@ export function buildGeminiAppPrompt(
   }
   const preamble = [
     systems.join("\n\n"),
-    toolInstruction(payload, tools),
+    toolInstruction(payload, tools, policy),
     formatInstruction(payload),
   ]
     .filter(Boolean)
@@ -319,8 +369,16 @@ export function buildGeminiAppDeltaPrompt(
   images: Array<GeminiAppImage> = [],
   originalCallIds?: ReadonlyArray<string>,
 ): string {
-  const tools = geminiAppTools(payload)
-  const sink = { first: countImages(payload.messages.slice(0, from)), images }
+  const policy = compileGeminiAppToolPolicy(
+    payload.tools ?? [],
+    payload.tool_choice,
+  )
+  const tools = policy.enabled ? geminiAppTools(payload) : []
+  const sink = {
+    first: countImages(payload.messages.slice(0, from)),
+    images,
+    bytes: 0,
+  }
   const names = new Map(
     (payload.messages[from - 1]?.tool_calls ?? []).map((call) => [
       call.id,
@@ -344,7 +402,7 @@ export function buildGeminiAppDeltaPrompt(
   const hasResults = payload.messages.slice(from).some((m) => m.role === "tool")
   const tail =
     tools.length ? toolReminder(tools)
-    : hasResults ? `\n\n${toolInstruction(payload, tools)}`
+    : hasResults ? `\n\n${toolInstruction(payload, tools, policy)}`
     : ""
   return checkSize(parts.join("\n\n") + tail)
 }
@@ -383,10 +441,11 @@ function unreadable(reason: string): never {
 
 const TOOL_FENCE = /^ {0,3}```[ \t]*tool_call[ \t]*$/
 const FENCE = /^ {0,3}```/
+const CALLER_RESULT_MARKER = "[Caller tool result]"
 
 // The App sometimes leaves its grounding markers in the prose:
 // `[span_0](start_span)…[span_0](end_span)` (gemini-app2api #29).
-const SPAN_MARKER = /\[span_\d{1,6}\]\((?:start|end)_span\)/g
+const SPAN_AT = /\[span_\d{1,6}\]\((?:start|end)_span\)/y
 const SPAN_HEAD = "[span_"
 
 /** Whether `tail` could still grow into a span marker. */
@@ -403,10 +462,75 @@ function couldBeSpanMarker(tail: string): boolean {
   )
 }
 
+type WireState = "match" | "pending" | "none"
+type LiteralState = "ok" | WireState
+
+/**
+ * Classifies an unquoted buffer against the internal `[Caller tool result]`
+ * + `{"tool_call_id":` wire format (spaces, tabs, LF, CRLF and up to three
+ * leading spaces). Returns "match" for a confirmed synthetic wire block,
+ * "pending" for a valid prefix and "none" for ordinary text.
+ */
+function classifyCallerResultWire(str: string, jsonOnly = false): WireState {
+  let i = 0
+  const skipIndent = () => {
+    let spaces = 0
+    while (i < str.length && spaces < 3 && str[i] === " ") {
+      i++
+      spaces++
+    }
+  }
+  const matchLiteral = (literal: string): LiteralState => {
+    const rem = str.length - i
+    if (rem <= 0) return "pending"
+    if (rem < literal.length) {
+      return literal.startsWith(str.slice(i)) ? "pending" : "none"
+    }
+    if (!str.startsWith(literal, i)) return "none"
+    i += literal.length
+    return "ok"
+  }
+  if (!jsonOnly) {
+    skipIndent()
+    if (i >= str.length) return "pending"
+    const marker = matchLiteral(CALLER_RESULT_MARKER)
+    if (marker !== "ok") return marker
+    let sawSep = false
+    while (i < str.length && (str[i] === " " || str[i] === "\t")) {
+      i++
+      sawSep = true
+    }
+    if (i < str.length && str[i] === "\r") {
+      i++
+      if (i === str.length) return "pending"
+      if (str[i] !== "\n") return "none"
+      i++
+      sawSep = true
+      skipIndent()
+    } else if (i < str.length && str[i] === "\n") {
+      i++
+      sawSep = true
+      skipIndent()
+    }
+    if (i === str.length) return "pending"
+    if (!sawSep) return "none"
+  } else {
+    skipIndent()
+    if (i >= str.length) return "pending"
+  }
+  const key = matchLiteral('{"tool_call_id"')
+  if (key !== "ok") return key
+  while (i < str.length && (str[i] === " " || str[i] === "\t")) i++
+  if (i === str.length) return "pending"
+  return str[i] === ":" ? "match" : "none"
+}
+
 /**
  * Splits streamed reply text into text and ```tool_call requests. A fence
  * opener is only recognised at a line start outside other code fences, so a
- * line that might open one is held until its newline arrives.
+ * line that might open one is held until its newline arrives. Tool calls are
+ * bounded-JSON and schema checked; simulated `[Caller tool result]` wire
+ * blocks are rejected when leading and suppressed after real output.
  */
 export class GeminiAppToolSplitter {
   private pending = ""
@@ -414,71 +538,215 @@ export class GeminiAppToolSplitter {
   private inFence = false
   private inTool = false
   private body = ""
-  /** The start of a span marker cut off at the end of the last chunk. */
+  /** The start of a span marker, marker prefix or backtick run cut off at the end of the last chunk. */
   private held = ""
+  private leadingWhitespace = ""
+  private hasVisibleContent = false
+  private inlineTicks = 0
+  private heldMarkerLine: string | null = null
+  private suppressed = false
+  private seen = 0
 
   private readonly tools: Tools
   private readonly stripSpans: boolean
+  private readonly policy: GeminiAppToolPolicy
 
   /** `stripSpans` is off for structured output, which is returned verbatim. */
-  constructor(tools: Tools, { stripSpans = true } = {}) {
+  constructor(
+    tools: Tools,
+    options: { stripSpans?: boolean; policy?: GeminiAppToolPolicy } = {},
+  ) {
     this.tools = tools
-    this.stripSpans = stripSpans
+    this.stripSpans = options.stripSpans ?? true
+    this.policy = options.policy ?? compileGeminiAppToolPolicy(tools, "auto")
   }
 
-  /** Prose without span markers; code fences are left as written. */
+  private pushContent(out: Array<GeminiAppFragment>, chunk: string): void {
+    if (!chunk) return
+    if (!this.hasVisibleContent && this.seen === 0) {
+      if (!chunk.trim().length) {
+        this.leadingWhitespace += chunk
+        return
+      }
+      this.hasVisibleContent = true
+      const text = this.leadingWhitespace + chunk
+      this.leadingWhitespace = ""
+      out.push({ kind: "text", text })
+      return
+    }
+    if (chunk.trim().length > 0) this.hasVisibleContent = true
+    out.push({ kind: "text", text: chunk })
+  }
+
+  /**
+   * Prose without span markers, holding a trailing partial marker/backtick
+   * run for the next chunk. Code fences are left as written.
+   */
   private prose(value: string): string {
-    if (!this.stripSpans || this.inFence) {
-      const out = this.held + value
-      this.held = ""
+    const input = this.held + value
+    this.held = ""
+    if (!input || this.suppressed) return ""
+    if (this.inFence) return input
+    return this.scanContent(input, false)
+  }
+
+  private scanContent(input: string, final: boolean): string {
+    if (this.suppressed) return ""
+    let ticks = this.inlineTicks
+    let out = ""
+    let i = 0
+    const hold = (from: number): string => {
+      this.held = input.slice(from)
+      this.inlineTicks = ticks
       return out
     }
-    const text = (this.held + value).replaceAll(SPAN_MARKER, "")
-    const open = text.lastIndexOf("[")
-    this.held =
-      open >= 0 && couldBeSpanMarker(text.slice(open)) ? text.slice(open) : ""
-    return this.held ? text.slice(0, open) : text
+    while (i < input.length) {
+      const ch = input[i]!
+      if (this.seen > 0 && ticks === 0 && ch === "[") {
+        if (input.startsWith(CALLER_RESULT_MARKER, i)) {
+          this.suppressed = true
+          this.inlineTicks = 0
+          return out
+        }
+        const suffix = input.slice(i)
+        if (
+          !final
+          && suffix.length < CALLER_RESULT_MARKER.length
+          && CALLER_RESULT_MARKER.startsWith(suffix)
+        ) {
+          return hold(i)
+        }
+      }
+      if (ch === "\\" && ticks === 0) {
+        if (i + 1 >= input.length) {
+          if (!final) return hold(i)
+          out += ch
+          i++
+          continue
+        }
+        let end = i + 2
+        while (
+          end < input.length
+          && input[end] === "`"
+          && input[end - 1] === "`"
+        )
+          end++
+        out += input.slice(i, end)
+        i = end
+        continue
+      }
+      if (ch === "`") {
+        let end = i
+        while (end < input.length && input[end] === "`") end++
+        if (end === input.length && !final) return hold(i)
+        const run = end - i
+        if (ticks === 0) ticks = run
+        else if (ticks === run) ticks = 0
+        out += input.slice(i, end)
+        i = end
+        continue
+      }
+      if (ticks === 0 && this.stripSpans && ch === "[") {
+        SPAN_AT.lastIndex = i
+        const span = SPAN_AT.exec(input)
+        if (span) {
+          i += span[0].length
+          continue
+        }
+        const suffix = input.slice(i)
+        if (!final && couldBeSpanMarker(suffix)) return hold(i)
+      }
+      out += ch
+      i++
+    }
+    this.inlineTicks = ticks
+    return out
   }
 
-  private call(body: string): GeminiAppFragment {
-    let framed: Record<string, unknown> | undefined
+  private parseCall(body: string): GeminiAppToolCall {
+    let parsed: unknown
     try {
-      framed = asRecord(JSON.parse(body))
-    } catch {
+      parsed = parseBoundedJson(body.trim(), 502)
+    } catch (error) {
+      if (error instanceof GeminiAppToolProtocolError) {
+        unreadable(`an unreadable tool call (${error.reason ?? error.message})`)
+      }
       unreadable("an unreadable tool call")
     }
-    const name = typeof framed?.name === "string" ? framed.name.trim() : ""
-    if (!this.tools.some((tool) => tool.function.name === name)) {
-      unreadable(`a call to an undeclared tool "${name}"`)
+    if (
+      !isPlainRecord(parsed)
+      || Object.keys(parsed).some(
+        (key) => key !== "name" && key !== "arguments",
+      )
+    ) {
+      unreadable("a malformed tool call")
     }
-    let args = framed?.arguments ?? {}
+    const name = typeof parsed.name === "string" ? parsed.name.trim() : ""
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) unreadable("a malformed tool call")
+    if (!this.policy.enabled) unreadable("a tool call when tool_choice is none")
+    const compiled = this.policy.registry.get(name)
+    if (!compiled) unreadable(`a call to an undeclared tool "${name}"`)
+    let args: unknown = parsed.arguments ?? {}
     if (typeof args === "string") {
       try {
-        args = JSON.parse(args)
+        args = parseBoundedJson(args, 502)
       } catch {
         unreadable("unreadable tool arguments")
       }
     }
-    if (!asRecord(args)) unreadable("tool arguments that are not an object")
-    return {
-      kind: "call",
-      call: {
-        id: `call_${randomUUID()}`,
-        name,
-        arguments: JSON.stringify(args),
-      },
+    if (!isPlainRecord(args))
+      unreadable("tool arguments that are not an object")
+    if (!validateGeminiAppToolArguments(args, compiled.parameters)) {
+      unreadable(`tool arguments that do not match the schema for "${name}"`)
     }
+    return {
+      id: `call_${randomUUID()}`,
+      name,
+      arguments: JSON.stringify(args),
+    }
+  }
+
+  private emitCall(body: string, out: Array<GeminiAppFragment>): void {
+    const call = this.parseCall(body)
+    if (++this.seen > TOOL_LIMITS.calls) unreadable("too many tool calls")
+    if (this.leadingWhitespace) {
+      out.push({ kind: "text", text: this.leadingWhitespace })
+      this.leadingWhitespace = ""
+    }
+    out.push({ kind: "call", call })
+  }
+
+  private handleZeroCallHallucination(): void {
+    this.heldMarkerLine = null
+    if (!this.hasVisibleContent) {
+      this.leadingWhitespace = ""
+      unreadable("a hallucinated caller tool result")
+    }
+    this.suppressed = true
+  }
+
+  private releaseHeldMarkerLine(emit: (value: string) => void): void {
+    const line = this.heldMarkerLine
+    this.heldMarkerLine = null
+    if (line) emit(line)
   }
 
   feed(input: string): Array<GeminiAppFragment> {
     const out: Array<GeminiAppFragment> = []
+    if (this.suppressed) return out
     const text = (value: string) => {
+      if (this.suppressed) return
       const prose = this.prose(value)
-      if (prose) out.push({ kind: "text", text: prose })
+      if (prose) this.pushContent(out, prose)
+    }
+    const rawText = (value: string) => {
+      if (this.suppressed) return
+      this.pushContent(out, value)
     }
     let rest = this.pending + input
     this.pending = ""
     while (rest) {
+      if (this.suppressed) break
       const newline = rest.indexOf("\n")
       if (this.inTool) {
         if (newline < 0) {
@@ -488,33 +756,84 @@ export class GeminiAppToolSplitter {
         const line = rest.slice(0, newline)
         rest = rest.slice(newline + 1)
         if (line.trim() === "```") {
-          out.push(this.call(this.body))
+          this.emitCall(this.body, out)
           this.inTool = false
           this.body = ""
-        } else this.body += `${line}\n`
-      } else if (this.atLineStart) {
+        } else {
+          this.body += `${line}\n`
+          if (Buffer.byteLength(this.body) > TOOL_LIMITS.bytes + 4) {
+            unreadable("a tool call that is too large")
+          }
+        }
+        continue
+      }
+      if (this.atLineStart) {
+        if (this.heldMarkerLine !== null) {
+          if (newline < 0) {
+            const state = classifyCallerResultWire(rest, true)
+            if (state === "match") {
+              this.handleZeroCallHallucination()
+              return out
+            }
+            if (state === "pending") {
+              this.pending = rest
+              break
+            }
+            this.releaseHeldMarkerLine(text)
+          } else {
+            const line = rest.slice(0, newline)
+            if (classifyCallerResultWire(line, true) === "match") {
+              this.handleZeroCallHallucination()
+              return out
+            }
+            this.releaseHeldMarkerLine(text)
+          }
+        }
         if (newline < 0) {
           const head = rest.trimStart()
-          // Could still become a fence line: wait for the rest of it.
-          if (
-            this.tools.length
+          const couldBeFence =
+            this.tools.length > 0
             && rest.length - head.length <= 3
             && ("```".startsWith(head) || head.startsWith("```"))
-          ) {
-            this.pending = rest
-          } else {
-            text(rest)
-            this.atLineStart = false
+          const wire =
+            !this.inFence && this.inlineTicks === 0 && this.seen === 0 ?
+              classifyCallerResultWire(rest)
+            : "none"
+          if (wire === "match") {
+            this.handleZeroCallHallucination()
+            return out
           }
+          if (couldBeFence || wire === "pending") {
+            this.pending = rest
+            break
+          }
+          text(rest)
+          this.atLineStart = false
           break
         }
         const line = rest.slice(0, newline)
         rest = rest.slice(newline + 1)
         if (this.tools.length && !this.inFence && TOOL_FENCE.test(line)) {
           this.inTool = true
+          this.inlineTicks = 0
+        } else if (FENCE.test(line)) {
+          this.inFence = !this.inFence
+          this.inlineTicks = 0
+          rawText(`${line}\n`)
         } else {
-          if (FENCE.test(line)) this.inFence = !this.inFence
-          text(`${line}\n`)
+          const raw = `${line}\n`
+          if (!this.inFence && this.inlineTicks === 0 && this.seen === 0) {
+            const wire = classifyCallerResultWire(raw)
+            if (wire === "match") {
+              this.handleZeroCallHallucination()
+              return out
+            }
+            if (wire === "pending") {
+              this.heldMarkerLine = raw
+              continue
+            }
+          }
+          text(raw)
         }
       } else {
         if (newline < 0) {
@@ -531,6 +850,8 @@ export class GeminiAppToolSplitter {
 
   /** End of reply: a fence cut off before its closing line still counts if it parses. */
   flush(): Array<GeminiAppFragment> {
+    const out: Array<GeminiAppFragment> = []
+    if (this.suppressed) return out
     if (this.inTool) {
       // The closing fence often arrives without a trailing newline.
       const tail = this.pending.trim() === "```" ? "" : this.pending
@@ -538,11 +859,38 @@ export class GeminiAppToolSplitter {
       this.inTool = false
       this.pending = ""
       if (!body.trim()) unreadable("an empty tool call")
-      return [this.call(body)]
+      if (Buffer.byteLength(body) > TOOL_LIMITS.bytes + 4) {
+        unreadable("a tool call that is too large")
+      }
+      this.emitCall(body, out)
+      return out
     }
-    const rest = this.prose(this.pending) + this.held
+    if (this.heldMarkerLine !== null) {
+      if (
+        this.pending
+        && classifyCallerResultWire(this.pending, true) === "match"
+      ) {
+        this.handleZeroCallHallucination()
+        this.pending = ""
+        if (this.suppressed) return out
+      } else {
+        const line = this.heldMarkerLine
+        this.heldMarkerLine = null
+        const prose = this.prose(line)
+        if (prose) this.pushContent(out, prose)
+      }
+    }
+    const rest = this.pending + this.held
     this.pending = ""
     this.held = ""
-    return rest ? [{ kind: "text", text: rest }] : []
+    if (rest && !this.suppressed) {
+      const prose = this.scanContent(rest, true)
+      if (prose) this.pushContent(out, prose)
+    }
+    if (!this.suppressed && this.leadingWhitespace) {
+      out.push({ kind: "text", text: this.leadingWhitespace })
+      this.leadingWhitespace = ""
+    }
+    return out
   }
 }

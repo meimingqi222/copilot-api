@@ -1,13 +1,17 @@
-import Ajv from "ajv"
-import Ajv2020 from "ajv/dist/2020"
-
 import { HTTPError } from "~/lib/error"
-import { asRecord } from "~/lib/json-shape"
 import {
   type GeminiAppFragment,
   GeminiAppToolSplitter,
-  geminiAppTools,
 } from "~/services/gemini-app/prompt"
+import {
+  compileGeminiAppToolPolicy,
+  type GeminiAppResponseFormat,
+  isPlainRecord,
+  normalizeGeminiAppResponseFormat,
+  parseBoundedJson,
+  type GeminiAppToolPolicy,
+  validateGeminiAppStructuredOutputValue,
+} from "~/services/gemini-app/tool-protocol"
 import type {
   ChatCompletionsPayload,
   Message,
@@ -46,63 +50,77 @@ function isLiteral(signature: string, messages: Array<Message>): boolean {
   })
 }
 
-function fail(reason: string, status = 502): never {
+function fail(reason: string, status = 502, code = "INVALID_RESPONSE"): never {
   const message = `Gemini App: ${reason}`
-  throw new HTTPError(message, new Response(message, { status }), message)
+  const body = JSON.stringify({
+    error: {
+      message,
+      type:
+        status >= 400 && status < 500 ?
+          "invalid_request_error"
+        : "upstream_error",
+      code,
+    },
+  })
+  throw new HTTPError(message, new Response(body, { status }), body)
 }
 
-function jsonValidator(format: ChatCompletionsPayload["response_format"]) {
+function jsonValidator(format: GeminiAppResponseFormat | undefined) {
   if (format?.type === "json_object")
-    return (value: unknown) => !!asRecord(value)
+    return (value: unknown) => isPlainRecord(value)
   if (format?.type !== "json_schema") return undefined
-  try {
-    const schema = format.json_schema.schema
-    const Compiler =
-      typeof schema.$schema === "string" && schema.$schema.includes("2020-12") ?
-        Ajv2020
-      : Ajv
-    // Isolate caller-defined IDs and never run caller-provided regexes or load remote refs.
-    const compiler = new Compiler({
-      strictTypes: false,
-      strictTuples: false,
-      ownProperties: true,
-      validateFormats: false,
-      logger: false,
-      inlineRefs: false,
-    })
-    compiler.removeKeyword("pattern").removeKeyword("patternProperties")
-    const validate = compiler.compile(schema)
-    if (!("$async" in validate)) return validate
-  } catch {
-    fail("Invalid or unsupported response_format JSON Schema", 400)
-  }
-  fail("Asynchronous JSON Schema is unsupported", 400)
+  const schema = format.json_schema.schema
+  return (value: unknown) =>
+    validateGeminiAppStructuredOutputValue(value, schema)
+}
+
+function stripSoleTopLevelJsonFence(text: string): string {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith("```") || !trimmed.endsWith("```")) return trimmed
+  const firstNewline = trimmed.indexOf("\n")
+  if (firstNewline === -1) return trimmed
+  const header = trimmed.slice(3, firstNewline).replace(/\r$/, "")
+  if (header !== "" && header !== "json") return trimmed
+  const beforeClosing = trimmed.slice(firstNewline + 1, -3)
+  if (!beforeClosing.endsWith("\n")) return trimmed
+  const inner =
+    beforeClosing.endsWith("\r\n") ?
+      beforeClosing.slice(0, -2)
+    : beforeClosing.slice(0, -1)
+  return inner.trim()
 }
 
 function checkedJson(
   text: string,
   validate: (value: unknown) => boolean,
 ): string {
-  const trimmed = text.trim()
-  const fence = /^```(?:json)?\r?\n([\s\S]*)\r?\n```$/.exec(trimmed)
-  const candidate = fence ? fence[1].trim() : trimmed
+  const candidate = stripSoleTopLevelJsonFence(text)
   let valid: boolean
   try {
-    valid = validate(JSON.parse(candidate))
+    valid = validate(parseBoundedJson(candidate, 502))
   } catch {
-    fail("Invalid structured output JSON")
+    fail(
+      "Invalid structured output JSON",
+      502,
+      "INVALID_STRUCTURED_OUTPUT_JSON",
+    )
   }
-  if (!valid) fail("Structured output does not match response_format")
+  if (!valid)
+    fail(
+      "Structured output does not match response_format",
+      502,
+      "STRUCTURED_OUTPUT_SCHEMA_MISMATCH",
+    )
   return candidate
 }
 
 async function* split(
   deltas: AsyncIterable<string>,
-  payload: ChatCompletionsPayload,
+  tools: NonNullable<ChatCompletionsPayload["tools"]>,
+  policy: GeminiAppToolPolicy,
+  stripSpans: boolean,
 ) {
-  const splitter = new GeminiAppToolSplitter(geminiAppTools(payload), {
-    stripSpans: !payload.response_format,
-  })
+  const splitter = new GeminiAppToolSplitter(tools, { stripSpans, policy })
   for await (const delta of deltas) yield* splitter.feed(delta)
   yield* splitter.flush()
 }
@@ -111,23 +129,31 @@ export async function* validatedGeminiAppFragments(
   deltas: AsyncIterable<string>,
   payload: ChatCompletionsPayload,
 ): AsyncGenerator<GeminiAppFragment> {
-  const validate = jsonValidator(payload.response_format)
-  const choice = payload.tool_choice
-  const forced =
-    choice && typeof choice === "object" ? choice.function.name : undefined
-  const required = choice === "required" || forced !== undefined
+  const format = normalizeGeminiAppResponseFormat(payload.response_format)
+  const validate = jsonValidator(format)
+  const policy = compileGeminiAppToolPolicy(
+    payload.tools ?? [],
+    payload.tool_choice,
+  )
+  const tools = policy.enabled ? (payload.tools ?? []) : []
+  const forced = policy.forced
+  const required = policy.choice === "required" || forced !== undefined
   const single = payload.parallel_tool_calls === false
   const held: Array<GeminiAppFragment> = []
   let calls = 0
   let pending = ""
   let streaming = false
-  for await (const fragment of split(deltas, payload)) {
+  for await (const fragment of split(deltas, tools, policy, !format)) {
     if (fragment.kind === "call") {
       calls++
       if (forced !== undefined && fragment.call.name !== forced)
-        fail("Wrong tool for forced tool_choice")
+        fail("Wrong tool for forced tool_choice", 502, "TOOL_CHOICE_MISMATCH")
       if (single && calls > 1)
-        fail("Multiple calls with parallel_tool_calls=false")
+        fail(
+          "Multiple calls with parallel_tool_calls=false",
+          502,
+          "PARALLEL_TOOL_CALLS_DISABLED",
+        )
     }
     // Even a valid first call may be part of a forbidden batch.
     if (calls && (required || validate || single)) {
@@ -156,9 +182,14 @@ export async function* validatedGeminiAppFragments(
   if (!calls) {
     const signature = pending.length <= 1024 ? fold(pending) : ""
     if (offers.includes(signature) && !isLiteral(signature, payload.messages)) {
-      fail("Upstream soft error (generic_error_offer)")
+      fail(
+        "Upstream soft error (generic_error_offer)",
+        502,
+        "NATIVE_SOFT_ERROR_RESPONSE",
+      )
     }
-    if (required) fail("Missing required tool call")
+    if (required)
+      fail("Missing required tool call", 502, "TOOL_CHOICE_NOT_SATISFIED")
     if (validate) pending = checkedJson(pending, validate)
   }
   if (pending) yield { kind: "text", text: pending }

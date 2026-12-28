@@ -26,16 +26,25 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-function upstream() {
+function upstream(
+  options: {
+    connecting?: boolean
+    respondOnEnd?: boolean
+    ping?: (callback: (err: Error | null) => void) => boolean
+  } = {},
+) {
   const stream = Object.assign(new EventEmitter(), {
     close: mock(() => {}),
     end(this: EventEmitter) {
-      this.emit("response", { ":status": 200 })
+      if (options.respondOnEnd !== false)
+        this.emit("response", { ":status": 200 })
     },
   })
   const client = Object.assign(new EventEmitter(), {
+    connecting: options.connecting ?? false,
     request: () => stream,
     close: mock(() => {}),
+    ...(options.ping ? { ping: options.ping } : {}),
   })
   spyOn(http2, "connect").mockReturnValue(
     client as unknown as http2.ClientHttp2Session,
@@ -76,6 +85,25 @@ test("initial deadline covers a partial first frame", async () => {
   send(Buffer.alloc(4))
   advance(60_000)
   await expect(pending).rejects.toMatchObject(timedOut("initial"))
+})
+
+test("native tool operations fail with their protocol code", async () => {
+  const { send } = upstream()
+  const pending = openGeminiAppTurn(input).next()
+  const inner = Buffer.from([0x3a, 0x01, 0x78]) // field 7, wire 2, "x"
+  const client = Buffer.concat([Buffer.from([0x0a, inner.length]), inner])
+  const wrapper = Buffer.concat([
+    Buffer.from([0xda, 0x3e, client.length]),
+    client,
+  ])
+  const frame = Buffer.alloc(5 + wrapper.length)
+  frame.writeUInt32BE(wrapper.length, 1)
+  wrapper.copy(frame, 5)
+  send(frame)
+  await expect(pending).rejects.toMatchObject({
+    response: { status: 502 },
+    message: expect.stringContaining("built-in native tool"),
+  })
 })
 
 test("empty frames start generation but cannot keep it alive", async () => {
@@ -236,4 +264,93 @@ test("usage does not require a completion marker", async () => {
   send(Buffer.alloc(5))
   stream.emit("end")
   expect(await rows).toEqual([])
+})
+
+test("continuation turns keep a 15s post-complete grace for late handles", async () => {
+  const { send } = upstream()
+  const turn = openGeminiAppTurn({ ...input, continuation: true })
+  const first = turn.next()
+  send(snapshot("done", true))
+  expect((await first).value.completed).toBe(true)
+  const pending = turn.next()
+  let settled = false
+  pending.then(
+    () => {
+      settled = true
+    },
+    () => {
+      settled = true
+    },
+  )
+  advance(14_999)
+  await Promise.resolve()
+  expect(settled).toBe(false)
+  advance(1)
+  await expect(pending).rejects.toMatchObject(timedOut("completion"))
+})
+
+test("a stalled HTTP/2 handshake times out separately from the turn budget", async () => {
+  const { client } = upstream({ connecting: true, respondOnEnd: false })
+  const pending = openGeminiAppTurn(input).next()
+  let settled = false
+  pending.then(
+    () => {
+      settled = true
+    },
+    () => {
+      settled = true
+    },
+  )
+  advance(9_999)
+  await Promise.resolve()
+  expect(settled).toBe(false)
+  advance(1)
+  await expect(pending).rejects.toMatchObject({
+    message: "Gemini App connection timed out",
+    response: { status: 504 },
+  })
+  expect(client.close).toHaveBeenCalledTimes(1)
+})
+
+test("keepalive PING runs only while silent and fails on a missing ack", async () => {
+  const saved = process.env.GATEWAY_HTTP2_PING_INTERVAL_MS
+  process.env.GATEWAY_HTTP2_PING_INTERVAL_MS = "1000"
+  try {
+    const pings: Array<(err: Error | null) => void> = []
+    upstream({
+      ping: (callback) => {
+        pings.push(callback)
+        return true
+      },
+    })
+    const pending = openGeminiAppTurn(input).next()
+    advance(999)
+    expect(pings).toHaveLength(0)
+    advance(1)
+    expect(pings).toHaveLength(1)
+    pings[0]!(null)
+    advance(1_000)
+    expect(pings).toHaveLength(2)
+    // The second PING is never acknowledged.
+    advance(30_000)
+    await expect(pending).rejects.toMatchObject({
+      message: "Gemini App connection keepalive timed out",
+      response: { status: 502 },
+    })
+  } finally {
+    if (saved === undefined) delete process.env.GATEWAY_HTTP2_PING_INTERVAL_MS
+    else process.env.GATEWAY_HTTP2_PING_INTERVAL_MS = saved
+  }
+})
+
+test("a truncated stream reports GOAWAY and RST provenance", async () => {
+  const { client, stream } = upstream()
+  const pending = openGeminiAppTurn(input).next()
+  stream.emit("response", { ":status": 200 })
+  client.emit("goaway", 0, 0, Buffer.from("too_many_pings"))
+  Object.defineProperty(stream, "rstCode", { value: 7, configurable: true })
+  stream.emit("close")
+  await expect(pending).rejects.toThrow(
+    "Gemini App gRPC stream was truncated (goaway=0 too_many_pings, rst=7)",
+  )
 })

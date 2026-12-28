@@ -17,6 +17,10 @@ import type { PkceCodes } from "~/services/oauth/pkce"
 export const GEMINI_APP_CALLBACK_PORT = 18765
 const REDIRECT_URI = `http://localhost:${GEMINI_APP_CALLBACK_PORT}`
 const TOKEN_URL = "https://www.googleapis.com/oauth2/v4/token"
+const FLEXIBLE_API_SCOPE = "https://www.googleapis.com/auth/flexible-api"
+const MAX_SCOPE_STRING_BYTES = 16384
+const MAX_SCOPE_COUNT = 128
+const SCOPE_TOKEN_RE = /^[\x21-\x7e]{1,512}$/
 
 function clientId(): string {
   return (
@@ -62,7 +66,7 @@ export function buildGeminiAppAuthUrl(state: string, pkce: PkceCodes): string {
     client_id: clientId(),
     redirect_uri: REDIRECT_URI,
     response_type: "code",
-    scope: "https://www.googleapis.com/auth/flexible-api",
+    scope: FLEXIBLE_API_SCOPE,
     access_type: "offline",
     prompt: "consent",
     state,
@@ -76,6 +80,59 @@ interface GeminiAppTokens {
   accessToken: string
   refreshToken?: string
   expiresAt: number
+  /** OAuth `scope` returned by the token endpoint, when present. */
+  scope?: string
+}
+
+/**
+ * Keep only the concrete profile scopes Google returned at login. Unknown,
+ * invalid, or bare `flexible-api` grants fall back to the full profile; a
+ * concrete grant with no overlap is stored as `[]` so refresh fails fast
+ * instead of requesting scopes the account did not grant.
+ */
+export function deriveStoredGrantedScopes(
+  rawScope: unknown,
+  profileScopes: ReadonlyArray<string> = REFRESH_SCOPES,
+): Array<string> | undefined {
+  if (typeof rawScope !== "string") return undefined
+  const trimmed = rawScope.trim()
+  if (!trimmed || Buffer.byteLength(trimmed, "utf8") > MAX_SCOPE_STRING_BYTES)
+    return undefined
+  const seen = new Set<string>()
+  const parsed: Array<string> = []
+  for (const token of trimmed.split(/\s+/)) {
+    if (!SCOPE_TOKEN_RE.test(token)) return undefined
+    if (seen.has(token)) continue
+    seen.add(token)
+    parsed.push(token)
+    if (parsed.length > MAX_SCOPE_COUNT) return undefined
+  }
+  if (parsed.length === 0) return undefined
+  if (parsed.length === 1 && parsed[0] === FLEXIBLE_API_SCOPE) return undefined
+  return profileScopes.filter((scope) => seen.has(scope))
+}
+
+/** Refresh scopes for a stored grant; unknown uses the full profile. */
+export function resolveRefreshScopes(
+  grantedScopes: unknown,
+  profileScopes: ReadonlyArray<string> = REFRESH_SCOPES,
+): { scopes: Array<string>; incompatible: boolean } {
+  if (!Array.isArray(grantedScopes)) {
+    return { scopes: [...profileScopes], incompatible: false }
+  }
+  if (grantedScopes.length === 0) {
+    return { scopes: [], incompatible: true }
+  }
+  const granted = new Set<string>()
+  for (const scope of grantedScopes) {
+    if (typeof scope === "string" && SCOPE_TOKEN_RE.test(scope)) {
+      granted.add(scope)
+      if (granted.size > MAX_SCOPE_COUNT) break
+    }
+  }
+  const effective = profileScopes.filter((scope) => granted.has(scope))
+  if (effective.length === 0) return { scopes: [], incompatible: true }
+  return { scopes: effective, incompatible: false }
 }
 
 async function requestTokens(
@@ -121,6 +178,7 @@ async function requestTokens(
     accessToken,
     refreshToken: asTrimmedString(body.refresh_token),
     expiresAt: Date.now() + expiresIn * 1000,
+    scope: asTrimmedString(body.scope),
   }
 }
 
@@ -128,12 +186,13 @@ async function requestTokens(
 export function refreshGeminiAppTokens(
   refreshToken: string,
   options?: OAuthFetchOptions,
+  scopes: ReadonlyArray<string> = REFRESH_SCOPES,
 ): Promise<GeminiAppTokens> {
   return requestTokens(
     {
       grant_type: "refresh_token",
       refresh_token: refreshToken,
-      scope: REFRESH_SCOPES.join(" "),
+      ...(scopes.length ? { scope: scopes.join(" ") } : {}),
     },
     options,
   )
@@ -158,7 +217,11 @@ export async function exchangeGeminiAppCode(
     throw new Error("Google sign-in returned no refresh token; sign in again")
   }
   const tokens = await refreshGeminiAppTokens(signIn.refreshToken, options)
-  return { ...tokens, refreshToken: tokens.refreshToken ?? signIn.refreshToken }
+  return {
+    ...tokens,
+    refreshToken: tokens.refreshToken ?? signIn.refreshToken,
+    scope: tokens.scope ?? signIn.scope,
+  }
 }
 
 export async function fetchGeminiAppIdentity(

@@ -26,13 +26,82 @@ import {
   type GeminiAppImage,
   type GeminiAppToolCall,
 } from "./prompt"
+import { geminiAppThinkingLevel, resolveGeminiAppModel } from "./models"
+import { normalizeGeminiAppResponseFormat } from "./tool-protocol"
 import type { GeminiAppHandle } from "./wire"
 
-const MAX_HEADS = 256
-const MAX_OWNER_HEADS = 8
-const IDLE_TTL_MS = 25 * 60_000
-const MAX_AGE_MS = 60 * 60_000
+const DEFAULT_MAX_HEADS = 128
+const MAX_HEADS_CAP = 1024
+const DEFAULT_MAX_OWNER_HEADS = 8
+const MIN_TTL_MINUTES = 1
+const MAX_TTL_MINUTES = 1440
+const DEFAULT_IDLE_TTL_MINUTES = 60
+const DEFAULT_MAX_AGE_MINUTES = 180
 const MAX_TURNS = 64
+
+const MAX_ENTRIES_ENV = "GATEWAY_PREFIX_CACHE_MAX_ENTRIES"
+const MAX_PER_OWNER_ENV = "GATEWAY_PREFIX_CACHE_MAX_PER_OWNER"
+const IDLE_TTL_ENV = "GEMINI_PREFIX_CACHE_IDLE_TTL_MINUTES"
+const MAX_AGE_ENV = "GEMINI_PREFIX_CACHE_MAX_AGE_MINUTES"
+
+interface GeminiAppPrefixCacheConfig {
+  maxHeads: number
+  maxOwnerHeads: number
+  idleTtlMs: number
+  maxAgeMs: number
+}
+
+function parseBoundedIntEnv(
+  raw: string | undefined,
+  name: string,
+  min: number,
+  max: number,
+): number | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined
+  if (typeof raw !== "string" || !/^\d{1,5}$/.test(raw.trim())) {
+    throw new Error(`Invalid ${name}`)
+  }
+  const value = Number(raw.trim())
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`Invalid ${name}`)
+  }
+  return value
+}
+
+/** Prefix cache bounds/TTLs; defaults and env names follow gemini-app2api. */
+export function resolveGeminiAppPrefixCacheConfig(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): GeminiAppPrefixCacheConfig {
+  const maxHeads =
+    parseBoundedIntEnv(env[MAX_ENTRIES_ENV], MAX_ENTRIES_ENV, 1, MAX_HEADS_CAP)
+    ?? DEFAULT_MAX_HEADS
+  const maxOwnerHeads =
+    parseBoundedIntEnv(env[MAX_PER_OWNER_ENV], MAX_PER_OWNER_ENV, 1, maxHeads)
+    ?? Math.min(DEFAULT_MAX_OWNER_HEADS, maxHeads)
+  const idleMinutes =
+    parseBoundedIntEnv(
+      env[IDLE_TTL_ENV],
+      IDLE_TTL_ENV,
+      MIN_TTL_MINUTES,
+      MAX_TTL_MINUTES,
+    ) ?? DEFAULT_IDLE_TTL_MINUTES
+  const maxAgeMinutes =
+    parseBoundedIntEnv(
+      env[MAX_AGE_ENV],
+      MAX_AGE_ENV,
+      MIN_TTL_MINUTES,
+      MAX_TTL_MINUTES,
+    ) ?? DEFAULT_MAX_AGE_MINUTES
+  if (idleMinutes > maxAgeMinutes) {
+    throw new Error(`Invalid ${IDLE_TTL_ENV}: exceeds ${MAX_AGE_ENV}`)
+  }
+  return {
+    maxHeads,
+    maxOwnerHeads,
+    idleTtlMs: idleMinutes * 60_000,
+    maxAgeMs: maxAgeMinutes * 60_000,
+  }
+}
 
 /**
  * Content-free digests of a history, one entry per message, kept beside a
@@ -104,7 +173,7 @@ interface NormalizedMessage {
 /** What of a message the upstream conversation depends on. */
 function normalize(message: Message): NormalizedMessage {
   const images: Array<GeminiAppImage> = []
-  const content = messageText(message, { first: 0, images })
+  const content = messageText(message, { first: 0, images, bytes: 0 })
   // The placeholder only names an image; its bytes decide what was seen.
   const seen = images.length ? { images: images.map((i) => i.digest) } : {}
   if (message.role === "tool") {
@@ -296,11 +365,11 @@ export function planGeminiAppPrefix(
   payload: ChatCompletionsPayload,
   ctx?: RequestExecutionContext,
 ): GeminiAppPrefixPlan | undefined {
+  // `store: false` only declines OpenAI stored responses; the ephemeral RAM
+  // continuation cursor still applies (as in gemini-app2api).
   if (
     !geminiAppPrefixReuseEnabled()
-    || payload.response_format
-    || payload.store === false
-    || ctx?.disableContinuation
+    || normalizeGeminiAppResponseFormat(payload.response_format)
   )
     return
   // A prefilled reply reaches the client merged with ours, so the history the
@@ -322,8 +391,16 @@ export function planGeminiAppPrefix(
     )
     .digest("hex")
   const scope = (account: string) => `${partition}:${account}`
+  // The level is part of the wire turn; a head seeded under another level
+  // must not be continued. Auto sends no level, so caller hints do not change it.
+  const model = resolveGeminiAppModel(payload.model)
+  const thinkingLevel =
+    model === undefined || model.mode === null ?
+      null
+    : geminiAppThinkingLevel(payload)
   const policy = JSON.stringify({
     model: payload.model,
+    thinkingLevel,
     tools: geminiAppTools(payload),
     choice: payload.tool_choice ?? null,
     parallel: payload.parallel_tool_calls ?? null,
@@ -376,11 +453,12 @@ export function planGeminiAppPrefix(
     continuable ?
       hash([...normalized.slice(0, last), prefixReply(normalized[last]!)])
     : undefined
+  const cache = resolveGeminiAppPrefixCacheConfig()
   return {
     key: prefix && `${scope(connectionId)}:${prefix}`,
     canResume(account) {
       const head = prefix && heads.get(`${scope(account)}:${prefix}`)
-      return !!head && !expired(head, Date.now())
+      return !!head && !expired(head, Date.now(), cache)
     },
     from: last + 1,
     nextKey: (reply) =>
@@ -394,10 +472,14 @@ export function planGeminiAppPrefix(
   }
 }
 
-function expired(head: Head, now: number): boolean {
+function expired(
+  head: Head,
+  now: number,
+  config: GeminiAppPrefixCacheConfig,
+): boolean {
   return (
-    now - head.lastUsedAt > IDLE_TTL_MS
-    || now - head.createdAt > MAX_AGE_MS
+    now - head.lastUsedAt > config.idleTtlMs
+    || now - head.createdAt > config.maxAgeMs
     || head.turns >= MAX_TURNS
   )
 }
@@ -407,7 +489,9 @@ export function takeGeminiAppHead(key: string): Head | undefined {
   const head = heads.get(key)
   if (!head) return
   heads.delete(key)
-  return expired(head, Date.now()) ? undefined : head
+  return expired(head, Date.now(), resolveGeminiAppPrefixCacheConfig()) ?
+      undefined
+    : head
 }
 
 /** Store the handle a finished turn returned under the next request's key. */
@@ -418,6 +502,7 @@ export function putGeminiAppHead(
   trail?: Trail,
 ): void {
   const now = Date.now()
+  const cache = resolveGeminiAppPrefixCacheConfig()
   const head: Head = {
     conversationId: handle.conversationId,
     bytes: handle.bytes,
@@ -426,14 +511,14 @@ export function putGeminiAppHead(
     turns: (previous?.turns ?? 0) + 1,
     ...(trail ? { trail } : {}),
   }
-  if (expired(head, now)) return
+  if (expired(head, now, cache)) return
   // One head per conversation: a seed that reuses an id replaces the old one.
   heads.delete(key)
   let oldest: string | undefined
   let owned = 0
   for (const [other, entry] of heads) {
     if (
-      expired(entry, now)
+      expired(entry, now, cache)
       || (entry.conversationId === head.conversationId
         && entry.trail?.connectionId === trail?.connectionId)
     ) {
@@ -443,9 +528,9 @@ export function putGeminiAppHead(
       owned++
     }
   }
-  if (oldest && owned >= MAX_OWNER_HEADS) heads.delete(oldest)
+  if (oldest && owned >= cache.maxOwnerHeads) heads.delete(oldest)
   heads.set(key, head)
-  while (heads.size > MAX_HEADS) {
+  while (heads.size > cache.maxHeads) {
     heads.delete(heads.keys().next().value!)
   }
 }
