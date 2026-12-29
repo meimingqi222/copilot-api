@@ -12,6 +12,7 @@ import type { Message } from "~/services/protocols/chat/types"
 import {
   applyStrictBackendNormalization,
   fillCompatNullAssistantContent,
+  mergeCompatConsecutiveAssistantToolCalls,
   normalizeCompatImageUrls,
   normalizeCompatRoles,
   normalizeCompatToolChoice,
@@ -344,6 +345,71 @@ describe("repackCompatToolResults", () => {
     ]
     expect(repackCompatToolResults(messages)).toBe(messages)
   })
+
+  test("moves messages inserted before the first tool result behind the results", () => {
+    const messages = [
+      msg({
+        role: "assistant",
+        content: null,
+        tool_calls: [toolCall("c00")],
+      }),
+      msg({ role: "user", content: "reminder" }),
+      msg({ role: "tool", tool_call_id: "c00", content: "r0" }),
+    ]
+    const out = repackCompatToolResults(messages)
+    expect(out.map((m) => m.role)).toEqual(["assistant", "tool", "user"])
+    expect(out[1]?.tool_call_id).toBe("c00")
+  })
+
+  test("moves orphan tool results sitting ahead of valid results so pruning can drop them", () => {
+    const messages = [
+      msg({
+        role: "assistant",
+        content: null,
+        tool_calls: [toolCall("c00")],
+      }),
+      msg({ role: "tool", tool_call_id: "orphan", content: "rx" }),
+      msg({ role: "tool", tool_call_id: "c00", content: "r0" }),
+    ]
+    const repacked = repackCompatToolResults(messages)
+    expect(repacked.map((m) => m.tool_call_id)).toEqual([
+      undefined,
+      "c00",
+      "orphan",
+    ])
+    const pruned = pruneCompatOrphanToolCalls(repacked)
+    expect(pruned.map((m) => m.role)).toEqual(["assistant", "tool"])
+    expect(pruned[1]?.tool_call_id).toBe("c00")
+  })
+})
+
+describe("mergeCompatConsecutiveAssistantToolCalls", () => {
+  test("merges adjacent assistant tool_calls turns before their tool results", () => {
+    const messages = [
+      msg({ role: "user", content: "check both" }),
+      msg({
+        role: "assistant",
+        content: "Checking A",
+        tool_calls: [toolCall("c00")],
+      }),
+      msg({
+        role: "assistant",
+        content: null,
+        tool_calls: [toolCall("c01")],
+      }),
+      msg({ role: "tool", tool_call_id: "c00", content: "r0" }),
+      msg({ role: "tool", tool_call_id: "c01", content: "r1" }),
+    ]
+    const out = mergeCompatConsecutiveAssistantToolCalls(messages)
+    expect(out.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+      "tool",
+    ])
+    expect(out[1]?.content).toBe("Checking A")
+    expect(out[1]?.tool_calls?.map((tc) => tc.id)).toEqual(["c00", "c01"])
+  })
 })
 
 describe("pruneCompatOrphanToolCalls", () => {
@@ -411,6 +477,40 @@ describe("pruneCompatOrphanToolCalls", () => {
       }),
     ]
     expect(pruneCompatOrphanToolCalls(messages)).toBe(messages)
+  })
+
+  test("enforces positional adjacency, deduplicates tool results, and prunes reused unanswered ids", () => {
+    const messages = [
+      // Turn 1: reused id "call_1" with no immediately following tool result
+      msg({
+        role: "assistant",
+        content: "first try",
+        tool_calls: [toolCall("call_1")],
+      }),
+      msg({ role: "user", content: "retry" }),
+      // Turn 2: same id "call_1" paired with duplicate tool results
+      msg({
+        role: "assistant",
+        content: null,
+        tool_calls: [toolCall("call_1"), toolCall("call_1")],
+      }),
+      msg({ role: "tool", tool_call_id: "call_1", content: "ok-1" }),
+      msg({ role: "tool", tool_call_id: "call_1", content: "dup-2" }),
+      // Misplaced tool result after a plain assistant message
+      msg({ role: "assistant", content: "done" }),
+      msg({ role: "tool", tool_call_id: "call_1", content: "late" }),
+    ]
+    const out = pruneCompatOrphanToolCalls(messages)
+    expect(out.map((m) => m.role)).toEqual([
+      "assistant",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+    ])
+    expect(out[0]?.tool_calls).toBeUndefined()
+    expect(out[2]?.tool_calls?.map((tc) => tc.id)).toEqual(["call_1"])
+    expect(out[3]?.content).toBe("ok-1")
   })
 })
 

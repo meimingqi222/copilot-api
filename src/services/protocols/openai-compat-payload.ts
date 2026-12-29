@@ -179,11 +179,61 @@ export function fillCompatNullAssistantContent(messages: Array<Message>): void {
 // ── tool_call ↔ tool 配对 ───────────────────────────────────────────
 
 /**
- * 把插在 `assistant.tool_calls` 与其 tool 结果之间的非 tool 消息挪到整组之后，
- * 保证同一批 tool_call 的结果在 wire 上连续。
+ * 合并相邻的 `assistant.tool_calls` 消息。
+ *
+ * OpenAI Chat 兼容上游要求同一批工具调用落在单条 `assistant` 消息内，
+ * 随后紧跟对应的 `role: "tool"` 消息；若客户端或上层拆分出
+ * `[assistant(c1), assistant(c2), tool(c1), tool(c2)]`，第一条 `assistant`
+ * 后面没有紧跟 `tool(c1)`，CodeBuddy 会直接报 `11148`。
+ */
+export function mergeCompatConsecutiveAssistantToolCalls(
+  messages: Array<Message>,
+): Array<Message> {
+  if (messages.length < 2) return messages
+  const out: Array<Message> = []
+  let changed = false
+  for (const m of messages) {
+    const prev = out.at(-1)
+    if (
+      prev?.role === "assistant"
+      && prev.tool_calls?.length
+      && m.role === "assistant"
+      && m.tool_calls?.length
+    ) {
+      changed = true
+      const seen = new Set(prev.tool_calls.map((tc) => tc.id).filter(Boolean))
+      for (const tc of m.tool_calls) {
+        if (tc.id && seen.has(tc.id)) continue
+        if (tc.id) seen.add(tc.id)
+        prev.tool_calls.push(tc)
+      }
+      if (typeof m.content === "string" && m.content) {
+        if (typeof prev.content === "string" && prev.content) {
+          prev.content = `${prev.content}\n\n${m.content}`
+        } else if (prev.content === null || prev.content === "") {
+          prev.content = m.content
+        }
+      }
+      if (typeof m.reasoning_content === "string" && m.reasoning_content) {
+        prev.reasoning_content =
+          prev.reasoning_content ?
+            `${prev.reasoning_content}\n\n${m.reasoning_content}`
+          : m.reasoning_content
+      }
+      continue
+    }
+    out.push(m)
+  }
+  return changed ? out : messages
+}
+
+/**
+ * 把插在 `assistant.tool_calls` 与其 tool 结果之间的非 tool 消息（含插在第一条
+ * tool 结果之前的消息）挪到整组结果之后，保证同一批 tool_call 的结果在 wire 上
+ * 紧跟 assistant 且连续。
  *
  * OpenAI 兼容协议要求 tool 结果紧跟 assistant；中间插任何消息（如 Codex 的
- * image_resize_notice）都算配对断裂，CodeBuddy 判 11148、LobsterAI 的
+ * image_resize_notice 或用户提醒）都算配对断裂，CodeBuddy 判 11148、LobsterAI 的
  * deepseek 系后端直接 500，并顶死整条会话。
  */
 export function repackCompatToolResults(
@@ -205,23 +255,34 @@ export function repackCompatToolResults(
     )
     out.push(m)
     i++
+    if (want.size === 0) continue
     const results: Array<Message> = []
+    const found = new Set<string>()
     const between: Array<Message> = []
-    let sawNonTool = false
-    while (i < messages.length) {
+    let sawInterleaved = false
+    while (i < messages.length && found.size < want.size) {
       const mm = messages[i]
       if (mm.role === "tool") {
-        if (!want.has(mm.tool_call_id ?? "")) break
-        results.push(mm)
-        if (sawNonTool) changed = true
+        const id = mm.tool_call_id ?? ""
+        if (want.has(id)) {
+          results.push(mm)
+          found.add(id)
+          if (sawInterleaved) changed = true
+          i++
+          continue
+        }
+        // Unmatched tool message before all wanted results arrived: defer it
+        // behind this group's results (where orphan pruning drops it) instead
+        // of aborting repacking for subsequent valid results.
+        between.push(mm)
+        sawInterleaved = true
         i++
         continue
       }
-      if (results.length === 0) break
-      // 下一组 assistant.tool_calls 是新组头，不能当插入物吞掉。
-      if (mm.role === "assistant" && mm.tool_calls?.length) break
+      // Never cross another assistant turn: later tool results belong there.
+      if (mm.role === "assistant") break
       between.push(mm)
-      sawNonTool = true
+      sawInterleaved = true
       i++
     }
     out.push(...results, ...between)
@@ -230,54 +291,86 @@ export function repackCompatToolResults(
 }
 
 /**
- * 剔除无法配对的 tool_call 与 tool 结果（按 id 对称裁剪）。
+ * 按位置邻接关系对称剔除无法配对或重复的 tool_call 与 tool 结果。
  *
- * 缺任一侧上游都拒绝整个请求：工具执行失败/被中断后，客户端把无结果的
- * tool_calls 持久化进历史并每次重放，于是之后每条消息都失败、整条会话报废。
- * 宁可丢一轮工具上下文，也好过会话死亡。
+ * 仅全局集合配对是不够的：若 `tool(c1)` 跨过了另一个 `assistant`、出现在
+ * `assistant(c1)` 之前、同一 `tool_call_id` 出现重复结果、或在多轮中复用旧 id
+ * 而其中一轮缺结果，CodeBuddy 仍会报 11148。每条 `assistant.tool_calls` 只能与
+ * 紧跟其后的连续 `role: "tool"` 消息按 id 一一配对。
  */
 export function pruneCompatOrphanToolCalls(
   messages: Array<Message>,
 ): Array<Message> {
-  const callIDs = new Set<string>()
-  const resultIDs = new Set<string>()
+  let hasAnyId = false
   for (const m of messages) {
     if (m.role === "tool" && m.tool_call_id) {
-      resultIDs.add(m.tool_call_id)
-    } else if (m.role === "assistant" && m.tool_calls) {
-      for (const tc of m.tool_calls) {
-        if (tc.id) callIDs.add(tc.id)
+      hasAnyId = true
+      break
+    }
+    if (m.role === "assistant" && m.tool_calls?.some((tc) => Boolean(tc.id))) {
+      hasAnyId = true
+      break
+    }
+  }
+  if (!hasAnyId) return messages
+
+  const out: Array<Message> = []
+  let changed = false
+  let i = 0
+  while (i < messages.length) {
+    const m = messages[i]
+    if (m.role === "tool") {
+      // A tool message not immediately preceded by a matching assistant call
+      // is an orphan even if the same id exists elsewhere in the history.
+      changed = true
+      i++
+      continue
+    }
+    if (m.role !== "assistant" || !m.tool_calls?.length) {
+      out.push(m)
+      i++
+      continue
+    }
+
+    const want = new Set(
+      m.tool_calls.map((tc) => tc.id).filter((id) => id !== ""),
+    )
+    const matchedResults: Array<Message> = []
+    const matchedIds = new Set<string>()
+    let j = i + 1
+    while (j < messages.length && messages[j]?.role === "tool") {
+      const tm = messages[j]!
+      const id = tm.tool_call_id ?? ""
+      if (id && want.has(id) && !matchedIds.has(id)) {
+        matchedIds.add(id)
+        matchedResults.push(tm)
+      } else {
+        changed = true
+      }
+      j++
+    }
+
+    const seenCalls = new Set<string>()
+    const keptCalls = m.tool_calls.filter((tc) => {
+      if (!tc.id || !matchedIds.has(tc.id) || seenCalls.has(tc.id)) {
+        return false
+      }
+      seenCalls.add(tc.id)
+      return true
+    })
+    if (keptCalls.length !== m.tool_calls.length) {
+      changed = true
+      if (keptCalls.length === 0) {
+        delete m.tool_calls
+      } else {
+        m.tool_calls = keptCalls
       }
     }
-  }
-  if (callIDs.size === 0 && resultIDs.size === 0) return messages
 
-  const keepCalls = new Set<string>()
-  for (const id of callIDs) {
-    if (resultIDs.has(id)) keepCalls.add(id)
+    out.push(m, ...matchedResults)
+    i = j
   }
-
-  let changed = false
-  for (const m of messages) {
-    if (m.role !== "assistant" || !m.tool_calls?.length) continue
-    const kept = m.tool_calls.filter((tc) => tc.id && keepCalls.has(tc.id))
-    if (kept.length === m.tool_calls.length) continue
-    changed = true
-    if (kept.length === 0) {
-      delete m.tool_calls
-    } else {
-      m.tool_calls = kept
-    }
-  }
-  const kept = messages.filter((m) => {
-    if (m.role !== "tool") return true
-    if (!keepCalls.has(m.tool_call_id ?? "")) {
-      changed = true
-      return false
-    }
-    return true
-  })
-  return changed ? kept : messages
+  return changed ? out : messages
 }
 
 // ── LobsterAI 严格后端的工具 ID 兼容与请求约束 ─────────
@@ -428,7 +521,9 @@ export function normalizeOpenAICompatChatPayload(
   normalizeCompatImageUrls(normalized.messages)
   fillCompatNullAssistantContent(normalized.messages)
   normalized.messages = pruneCompatOrphanToolCalls(
-    repackCompatToolResults(normalized.messages),
+    repackCompatToolResults(
+      mergeCompatConsecutiveAssistantToolCalls(normalized.messages),
+    ),
   )
   // 顺序陷阱：裁剪孤儿 tool_calls 会把 assistant 还原成"`content: null` 且无
   // tool_calls"，而上面的补空步骤跑在裁剪之前，于是漏掉这一类（严格后端对它

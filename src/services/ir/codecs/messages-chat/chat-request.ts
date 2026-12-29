@@ -246,6 +246,27 @@ function chatGenerationFields(
   }
 }
 
+function coalesceChatAssistantParts(
+  turns: RequestIR["turns"],
+  startIndex: number,
+): { parts: Array<IRPart>; nextIndex: number } {
+  const parts: Array<IRPart> = []
+  const seenToolCallIds = new Set<string>()
+  let index = startIndex
+  while (index < turns.length && turns[index]?.role === "assistant") {
+    for (const part of turns[index]!.parts) {
+      if (part.type === "tool_call") {
+        const sanitized = sanitizeId(part.id)
+        if (sanitized && seenToolCallIds.has(sanitized)) continue
+        if (sanitized) seenToolCallIds.add(sanitized)
+      }
+      parts.push(part)
+    }
+    index += 1
+  }
+  return { parts, nextIndex: index }
+}
+
 export function encodeChatRequest(
   ir: RequestIR,
   options: {
@@ -264,7 +285,9 @@ export function encodeChatRequest(
       .trimStart()
     messages.push({ role: instruction.role, content: text })
   }
-  for (const turn of ir.turns) {
+
+  for (let turnIndex = 0; turnIndex < ir.turns.length; turnIndex += 1) {
+    const turn = ir.turns[turnIndex]!
     if (
       turn.parts.some(
         (part) =>
@@ -344,13 +367,24 @@ export function encodeChatRequest(
         }
       continue
     }
-    const text = turn.parts
+
+    // Responses input encodes one assistant reply as separate flat items
+    // (message + multiple function_call items), which decode into consecutive
+    // assistant turns. Chat requires one assistant message carrying every
+    // parallel tool_call so the following role="tool" messages match cleanly.
+    const { parts: combinedParts, nextIndex } = coalesceChatAssistantParts(
+      ir.turns,
+      turnIndex,
+    )
+    turnIndex = nextIndex - 1
+
+    const text = combinedParts
       .filter((part) => part.type === "text")
       .map((part) => part.text)
       .join("\n\n")
     const thinking =
       options.preserveHistoricalReasoning ?
-        turn.parts.filter(
+        combinedParts.filter(
           (part): part is IRThinkingPart =>
             part.type === "thinking"
             && (Boolean(part.text)
@@ -359,13 +393,13 @@ export function encodeChatRequest(
                 && sealedReplayable(part.sealed, "chat", options.issuer))),
         )
       : []
-    const toolCalls = turn.parts.filter((part) => part.type === "tool_call")
-    const images = turn.parts
+    const toolCalls = combinedParts.filter((part) => part.type === "tool_call")
+    const images = combinedParts
       .filter((part) => part.type === "image")
       .map(imageToChat)
     const ordered: Array<ContentPart> =
       options.preserveReasoningOrder && thinking.length > 0 ?
-        turn.parts.flatMap((part): Array<ContentPart> => {
+        combinedParts.flatMap((part): Array<ContentPart> => {
           if (part.type === "text") return [{ type: "text", text: part.text }]
           if (part.type === "thinking") {
             const signed = chatReplayableSignature(part, options.issuer)

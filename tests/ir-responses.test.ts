@@ -1667,6 +1667,62 @@ describe("Responses IR result and stream codec", () => {
     )
   })
 
+  test("merges parallel Responses function_calls and preceding assistant text into one Chat assistant message", () => {
+    const request = decodeResponsesRequest(
+      payload([
+        { role: "user", content: "read both files" },
+        { type: "message", role: "assistant", content: "Checking both files." },
+        {
+          type: "function_call",
+          call_id: "c1",
+          name: "read_file",
+          arguments: '{"path":"a.ts"}',
+        },
+        {
+          type: "function_call",
+          call_id: "c2",
+          name: "read_file",
+          arguments: '{"path":"b.ts"}',
+        },
+        { type: "function_call_output", call_id: "c1", output: "alpha" },
+        { type: "function_call_output", call_id: "c2", output: "beta" },
+      ]),
+    )
+    const chat = encodeChatRequest(request)
+    expect(chat.messages.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+      "tool",
+    ])
+    expect(chat.messages[1]).toMatchObject({
+      role: "assistant",
+      content: "Checking both files.",
+      tool_calls: [
+        {
+          id: "c1",
+          type: "function",
+          function: { name: "read_file", arguments: '{"path":"a.ts"}' },
+        },
+        {
+          id: "c2",
+          type: "function",
+          function: { name: "read_file", arguments: '{"path":"b.ts"}' },
+        },
+      ],
+    })
+    expect(chat.messages[2]).toMatchObject({
+      role: "tool",
+      tool_call_id: "c1",
+      content: "alpha",
+    })
+    expect(chat.messages[3]).toMatchObject({
+      role: "tool",
+      tool_call_id: "c2",
+      content: "beta",
+    })
+  })
+
   test("serves a Codex custom-tool request through a Chat-only upstream", async () => {
     let sent: Record<string, unknown> | undefined
     const result = (await createResponsesViaChat({

@@ -402,6 +402,71 @@ describe("CodeBuddy request handling", () => {
     expect(msgs[3]?.tool_call_id).toBe("c01")
   })
 
+  test("merges split consecutive assistant tool_calls and repacks reminders before first tool result", async () => {
+    let upstreamBody: Record<string, unknown> | undefined
+    globalThis.fetch = mock((_url: string, init: RequestInit) => {
+      upstreamBody = JSON.parse(init.body as string) as Record<string, unknown>
+      return Promise.resolve(sseResponse())
+    }) as unknown as typeof fetch
+
+    const credential = makeCredential()
+    await codebuddyNativeAdapter.createChatCompletions?.({
+      target: { upstreamModelId: "gpt-5.6-sol" } as Parameters<
+        NonNullable<typeof codebuddyNativeAdapter.createChatCompletions>
+      >[0]["target"],
+      connection: makeConnection(credential),
+      credential,
+      payload: {
+        model: "gpt-5.6-sol",
+        messages: [
+          { role: "user", content: "run two tools" },
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "c1",
+                type: "function",
+                function: { name: "a", arguments: "{}" },
+              },
+            ],
+          },
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: [
+              {
+                id: "c2",
+                type: "function",
+                function: { name: "b", arguments: "{}" },
+              },
+            ],
+          },
+          { role: "user", content: "system reminder" },
+          { role: "tool", tool_call_id: "c1", content: "r1" },
+          { role: "tool", tool_call_id: "c2", content: "r2" },
+        ],
+      },
+    })
+
+    const msgs = upstreamBody?.messages as Array<{
+      role: string
+      tool_call_id?: string
+      tool_calls?: Array<{ id: string }>
+    }>
+    expect(msgs.map((m) => m.role)).toEqual([
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "tool",
+      "user",
+    ])
+    expect(msgs[2]?.tool_calls?.map((tc) => tc.id)).toEqual(["c1", "c2"])
+    expect(msgs[3]?.tool_call_id).toBe("c1")
+    expect(msgs[4]?.tool_call_id).toBe("c2")
+  })
+
   test("injects thinking and backfills reasoning for deepseek models only", async () => {
     let upstreamBody: Record<string, unknown> | undefined
     globalThis.fetch = mock((_url: string, init: RequestInit) => {
