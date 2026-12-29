@@ -3,16 +3,17 @@ import { Hono } from "hono"
 import { logger } from "~/lib/logger"
 import {
   accountManagedProvider,
-  getMutableProviderConnection,
-  getProviderConnection,
+  getMutableOwnedProviderConnection,
+  getOwnedProviderConnection,
   isAccountManagedConnection,
-  listAccountManagedConnections,
+  listAccountManagedConnectionsForOwner,
   persistProviderConnections,
   removeProviderConnection,
   serializeConnectionForExport,
 } from "~/lib/provider-connections"
 import { refreshQuotaForConnection } from "~/lib/quota/scheduler"
 import { clearAccountRateLimitState } from "~/lib/rate-limit"
+import { actorOwnerUserId, isRestrictedNonAdmin } from "~/lib/request-auth"
 import { readJsonBody } from "~/lib/request-body"
 import { refreshModelsForConnection } from "~/lib/utils"
 import { findClaudeBinary } from "~/services/claude/cli/binary"
@@ -51,22 +52,33 @@ accountApiRoutes.route("/", accountModelRoutes)
 accountFlowApiRoutes.route("/", deviceFlowRoutes)
 
 accountApiRoutes.get("/", async (c) => {
-  const connections = listAccountManagedConnections()
+  const ownerId = actorOwnerUserId(c)
+  const isAdmin = !isRestrictedNonAdmin(c)
+  const connections = listAccountManagedConnectionsForOwner(ownerId)
   // OAuth label 升级:直接操作 connection,不再经由 Account 快照
   if (upgradeOAuthConnectionLabels(connections)) {
     await persistProviderConnections()
   }
   return c.json({
     accounts: publicAccountsFromConnections(connections),
-    claudeCli: {
-      installed: Boolean(findClaudeBinary()),
-      httpForced: isClaudeHttpForced(),
-    },
+    claudeCli:
+      isAdmin ?
+        {
+          installed: Boolean(findClaudeBinary()),
+          httpForced: isClaudeHttpForced(),
+        }
+      : {
+          installed: false,
+          httpForced: true,
+        },
   })
 })
 
 accountApiRoutes.post("/poll/:deviceCode", async (c) => {
-  const result = await pollAccountFlow(c.req.param("deviceCode"))
+  const result = await pollAccountFlow(
+    c.req.param("deviceCode"),
+    actorOwnerUserId(c),
+  )
   if (result.error) {
     return c.json({ error: result.error }, 404)
   }
@@ -75,7 +87,7 @@ accountApiRoutes.post("/poll/:deviceCode", async (c) => {
 
 accountApiRoutes.put("/:id", async (c) => {
   const id = c.req.param("id")
-  const conn = getMutableProviderConnection(id)
+  const conn = getMutableOwnedProviderConnection(id, actorOwnerUserId(c))
   if (!conn || !isAccountManagedConnection(conn)) {
     return c.json({ error: "Account not found." }, 404)
   }
@@ -85,6 +97,18 @@ accountApiRoutes.put("/:id", async (c) => {
     body = await readJsonBody(c.req.raw)
   } catch {
     return c.json({ error: "Invalid JSON payload." }, 400)
+  }
+
+  // Non-admin users cannot enable host-bound Claude CLI transport.
+  if (
+    isRestrictedNonAdmin(c)
+    && (body.settings?.claudeTransport === "cli"
+      || body.settings?.claudeCliMode !== undefined)
+  ) {
+    return c.json(
+      { error: "Claude CLI transport is restricted to admin accounts." },
+      403,
+    )
   }
 
   const prevEnabled = conn.enabled
@@ -124,7 +148,7 @@ accountApiRoutes.put("/:id", async (c) => {
 
 accountApiRoutes.delete("/:id", async (c) => {
   const id = c.req.param("id")
-  const conn = getProviderConnection(id)
+  const conn = getOwnedProviderConnection(id, actorOwnerUserId(c))
   if (!conn || !isAccountManagedConnection(conn)) {
     return c.json({ error: "Account not found." }, 404)
   }
@@ -144,7 +168,7 @@ accountApiRoutes.delete("/:id", async (c) => {
 accountApiRoutes.post("/:id/refresh", async (c) => {
   initializeProviderRegistry()
   const id = c.req.param("id")
-  const conn = getMutableProviderConnection(id)
+  const conn = getMutableOwnedProviderConnection(id, actorOwnerUserId(c))
   if (!conn || !isAccountManagedConnection(conn)) {
     return c.json({ error: "Account not found." }, 404)
   }
@@ -173,7 +197,8 @@ accountApiRoutes.post("/:id/refresh", async (c) => {
 // Set account priority (formerly "activate" - now sets highest priority)
 accountApiRoutes.post("/:id/activate", async (c) => {
   const id = c.req.param("id")
-  const conn = getMutableProviderConnection(id)
+  const ownerId = actorOwnerUserId(c)
+  const conn = getMutableOwnedProviderConnection(id, ownerId)
   if (!conn || !isAccountManagedConnection(conn)) {
     return c.json({ error: "Account not found." }, 404)
   }
@@ -182,10 +207,9 @@ accountApiRoutes.post("/:id/activate", async (c) => {
     return c.json({ error: "Account is disabled." }, 409)
   }
 
-  // Find minimum priority among all account-managed connections
-  const connections = listAccountManagedConnections()
-  const minPriority = Math.min(...connections.map((c) => c.priority))
-  // Set this connection to highest priority (lower than current minimum)
+  // Find minimum priority among this owner's account-managed connections
+  const connections = listAccountManagedConnectionsForOwner(ownerId)
+  const minPriority = Math.min(...connections.map((item) => item.priority))
   conn.priority = Math.max(0, minPriority - 1)
   await persistProviderConnections()
 
@@ -199,21 +223,21 @@ accountApiRoutes.post("/:id/activate", async (c) => {
   })
 })
 
-// Export all accounts (includes credentials)
+// Export all accounts owned by the caller (includes credentials)
 accountApiRoutes.get("/export", (c) => {
-  const exported = listAccountManagedConnections().map((conn) =>
-    serializeConnectionForExport(conn),
-  )
+  const exported = listAccountManagedConnectionsForOwner(
+    actorOwnerUserId(c),
+  ).map((conn) => serializeConnectionForExport(conn))
   const filename = `copilot-api-accounts-${new Date().toISOString().slice(0, 10)}.json`
   c.header("Content-Disposition", `attachment; filename="${filename}"`)
   c.header("Content-Type", "application/json")
   return c.body(JSON.stringify({ accounts: exported }, null, 2))
 })
 
-// Export a single account (includes credentials)
+// Export a single account owned by the caller (includes credentials)
 accountApiRoutes.get("/:id/export", (c) => {
   const id = c.req.param("id")
-  const conn = getProviderConnection(id)
+  const conn = getOwnedProviderConnection(id, actorOwnerUserId(c))
   if (!conn || !isAccountManagedConnection(conn)) {
     return c.json({ error: "Account not found." }, 404)
   }

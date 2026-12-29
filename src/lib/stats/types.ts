@@ -8,6 +8,7 @@ export interface UsageStats {
   /** Supplementary upstream consumption contributes no client request. */
   requestCount?: number
   userId?: string
+  apiKeyId?: string
   model: string
   provider?: string
   connectionId?: string
@@ -123,6 +124,7 @@ export type UsageRawRow = {
   model: string
   account_id: string
   user_id: string | null
+  api_key_id?: string | null
   provider: string | null
   prompt_tokens: number
   completion_tokens: number
@@ -149,6 +151,16 @@ export type ProviderAccountUsage = {
   totalTokens: number
   cost: number
   models: Record<string, UsageModelStats>
+}
+
+/** Persistent web session row in stats.db. */
+export interface UserSessionRecord {
+  tokenHash: string
+  userId: string
+  createdAt: number
+  expiresAt: number
+  clientIp?: string
+  userAgent?: string
 }
 
 /** By-provider aggregation: provider id -> provider totals + nested accounts. */

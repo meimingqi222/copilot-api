@@ -16,7 +16,9 @@
 import path from "node:path"
 
 import { logger } from "~/lib/logger"
+import { matchesOwnerScope, resolveDefaultOwnerUserId } from "~/lib/owner-scope"
 import { PATHS } from "~/lib/paths"
+import { listProviderConnectionsForOwner } from "~/lib/provider-connections"
 import { Mutex, Repository } from "~/lib/repository"
 
 import { collectServedModels, deriveAutoGroups } from "./auto"
@@ -355,8 +357,14 @@ export function validateGroup(
 
   if (problems.length > 0) throw new RoutingGroupValidationError(problems)
 
+  const ownerUserId =
+    typeof group.ownerUserId === "string" && group.ownerUserId.trim() ?
+      group.ownerUserId.trim()
+    : undefined
+
   return {
     id,
+    ...(ownerUserId ? { ownerUserId } : {}),
     name,
     members,
     rules: rules.map((rule) => ({ ...rule, use: rule.use.trim() })),
@@ -436,18 +444,23 @@ async function readFromDisk(): Promise<LoadedGroups> {
     .map((group) => (isNonEmptyString(group?.id) ? group.id.trim() : ""))
     .filter((id) => id !== "")
 
+  const defaultOwnerId = resolveDefaultOwnerUserId()
   const groups: Array<RoutingGroup> = []
   const seen = new Set<string>()
   for (const group of file.groups) {
     try {
       const validated = validateGroup(group, { knownGroupIds })
-      if (seen.has(validated.id)) {
+      if (!validated.ownerUserId && defaultOwnerId) {
+        validated.ownerUserId = defaultOwnerId
+      }
+      const dedupeKey = `${validated.ownerUserId ?? ""}::${validated.id}`
+      if (seen.has(dedupeKey)) {
         logger.warn(
           `[routing-groups] dropping duplicate group id: ${validated.id}`,
         )
         continue
       }
-      seen.add(validated.id)
+      seen.add(dedupeKey)
       groups.push(validated)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -485,29 +498,45 @@ async function persist(
   cachePath = routingGroupsPath()
 }
 
-/** Derived groups for the current catalog, minus the ones the user removed. */
-function currentDerivedGroups(): Array<RoutingGroup> {
+/** Derived groups for the owner's catalog, minus the ones the user removed. */
+function currentDerivedGroups(ownerUserId?: string): Array<RoutingGroup> {
   const hidden = new Set(hiddenAutoGroups)
-  return deriveAutoGroups(collectServedModels()).filter(
+  const connections = listProviderConnectionsForOwner(ownerUserId)
+  return deriveAutoGroups(collectServedModels(connections)).filter(
     (group) => !hidden.has(group.id),
   )
 }
 
 // ── Public API ────────────────────────────────────────────────────
 
-/** Stored custom groups only; synthetic legacy references stay out of lists. */
-export async function listRoutingGroups(): Promise<Array<RoutingGroup>> {
+/** Stored custom groups scoped to ownerUserId when provided. */
+export async function listRoutingGroups(
+  ownerUserId?: string,
+): Promise<Array<RoutingGroup>> {
   const stored = await ensureLoaded()
-  return structuredClone(stored)
+  const filtered =
+    ownerUserId ?
+      stored.filter((group) =>
+        matchesOwnerScope(group.ownerUserId, ownerUserId),
+      )
+    : stored
+  return structuredClone(filtered)
 }
 
 export async function getRoutingGroup(
   id: string,
+  ownerUserId?: string,
 ): Promise<RoutingGroup | undefined> {
   const groups = await ensureLoaded()
-  const found = groups.find((group) => group.id === id)
+  const found = groups.find(
+    (group) =>
+      group.id === id
+      && (!ownerUserId || matchesOwnerScope(group.ownerUserId, ownerUserId)),
+  )
   if (found) return structuredClone(found)
-  const derived = currentDerivedGroups().find((group) => group.id === id)
+  const derived = currentDerivedGroups(ownerUserId).find(
+    (group) => group.id === id,
+  )
   // Resolve old client references without advertising synthetic groups.
   return derived ? structuredClone({ ...derived, routing: "smart" }) : undefined
 }
@@ -515,18 +544,37 @@ export async function getRoutingGroup(
 /** Insert or replace one group, keeping its position in the list. */
 export async function upsertRoutingGroup(
   group: RoutingGroup,
+  ownerUserId?: string,
 ): Promise<RoutingGroup> {
   return mutex.runExclusive(async () => {
     const groups = await ensureLoaded()
+    const effectiveOwner = ownerUserId ?? group.ownerUserId
+    const scopedGroups =
+      effectiveOwner ?
+        groups.filter((existing) =>
+          matchesOwnerScope(existing.ownerUserId, effectiveOwner),
+        )
+      : groups
     // Derived ids count too, so a stored group may nest `group/auto-…`.
     const knownGroupIds = [
-      ...groups.map((existing) => existing.id),
-      ...currentDerivedGroups().map((derived) => derived.id),
+      ...scopedGroups.map((existing) => existing.id),
+      ...currentDerivedGroups(effectiveOwner).map((derived) => derived.id),
     ].filter((id) => id !== group.id)
-    const validated = validateGroup(group, { knownGroupIds })
+    const validated = validateGroup(
+      {
+        ...group,
+        ...(effectiveOwner ? { ownerUserId: effectiveOwner } : {}),
+      },
+      { knownGroupIds },
+    )
 
     const next = groups.slice()
-    const index = next.findIndex((existing) => existing.id === validated.id)
+    const index = next.findIndex(
+      (existing) =>
+        existing.id === validated.id
+        && (!effectiveOwner
+          || matchesOwnerScope(existing.ownerUserId, effectiveOwner)),
+    )
     if (index >= 0) next[index] = validated
     else next.push(validated)
 
@@ -540,18 +588,43 @@ export async function upsertRoutingGroup(
  * is only hidden (recorded by id), so it stays gone without being written out.
  * True when there was a stored or derived group to remove.
  */
-export async function deleteRoutingGroup(id: string): Promise<boolean> {
+export async function deleteRoutingGroup(
+  id: string,
+  ownerUserId?: string,
+): Promise<boolean> {
   return mutex.runExclusive(async () => {
     const groups = await ensureLoaded()
-    const next = groups.filter((group) => group.id !== id)
+    const next = groups.filter(
+      (group) =>
+        !(
+          group.id === id
+          && (!ownerUserId || matchesOwnerScope(group.ownerUserId, ownerUserId))
+        ),
+    )
     if (next.length !== groups.length) {
       await persist(next)
       return true
     }
     if (hiddenAutoGroups.includes(id)) return false
-    if (!currentDerivedGroups().some((group) => group.id === id)) return false
+    if (!currentDerivedGroups(ownerUserId).some((group) => group.id === id)) {
+      return false
+    }
     await persist(groups, [...hiddenAutoGroups, id])
     return true
+  })
+}
+
+export async function removeRoutingGroupsForOwner(
+  ownerUserId: string,
+): Promise<number> {
+  return mutex.runExclusive(async () => {
+    const groups = await ensureLoaded()
+    const next = groups.filter((group) => group.ownerUserId !== ownerUserId)
+    const removed = groups.length - next.length
+    if (removed > 0) {
+      await persist(next)
+    }
+    return removed
   })
 }
 

@@ -178,6 +178,8 @@ export interface Rule {
 
 export interface RoutingGroup {
   id: string
+  /** Owning user ID for strict multi-user isolation. */
+  ownerUserId?: string
   name: string
   /** Opt in to advertising group/<id> in the public model catalog. */
   expose?: boolean

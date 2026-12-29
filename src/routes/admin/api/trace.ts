@@ -1,6 +1,7 @@
 import { Hono } from "hono"
 
 import { logStore } from "~/lib/log-store"
+import { actorOwnerUserId, hasAdminRole } from "~/lib/request-auth"
 import { readPersistedRequestLogs } from "~/lib/request-log-persist"
 
 import { handleSseStream, writeSseEvent } from "~/lib/sse"
@@ -21,6 +22,17 @@ export const traceApiRoutes = new Hono()
  * the live SSE frames small and the client contract stable even if LogEntry
  * grows.
  */
+function traceVisibleToOwner(
+  entry: { userId?: string } | undefined,
+  ownerId: string | undefined,
+  isAdmin: boolean,
+): boolean {
+  if (!ownerId) return true
+  if (!entry) return false
+  if (entry.userId === ownerId) return true
+  return isAdmin && !entry.userId
+}
+
 function toFrame(entry: TraceRecord): Record<string, unknown> {
   return {
     requestId: entry.requestId,
@@ -32,6 +44,8 @@ function toFrame(entry: TraceRecord): Record<string, unknown> {
     // who asked
     initiator: entry.initiator,
     username: entry.username,
+    apiKeyId: entry.apiKeyId,
+    apiKeyName: entry.apiKeyName,
     clientIp: entry.clientIp,
     userAgent: entry.userAgent,
     // what was asked
@@ -90,16 +104,23 @@ function toFrame(entry: TraceRecord): Record<string, unknown> {
 }
 
 traceApiRoutes.get("/recent", (c) => {
+  const ownerId = actorOwnerUserId(c)
+  const isAdmin = hasAdminRole(c)
   const raw = Number(c.req.query("limit") ?? TRACE_KEEP)
   const limit = Number.isFinite(raw) ? raw : TRACE_KEEP
   return c.json({
-    traces: recentTraces(limit).map(toFrame),
+    traces: recentTraces(TRACE_KEEP)
+      .filter((entry) => traceVisibleToOwner(entry, ownerId, isAdmin))
+      .slice(-limit)
+      .map(toFrame),
     keep: TRACE_KEEP,
   })
 })
 
 /** History survives a gateway restart; live in-flight records stay on the bus. */
 traceApiRoutes.get("/history", async (c) => {
+  const ownerId = actorOwnerUserId(c)
+  const isAdmin = hasAdminRole(c)
   const parseTime = (value: string | undefined): number | undefined => {
     if (!value) return undefined
     const time = Number(value)
@@ -108,14 +129,17 @@ traceApiRoutes.get("/history", async (c) => {
   const timeFrom = parseTime(c.req.query("timeFrom"))
   const timeTo = parseTime(c.req.query("timeTo"))
   const limit = 500
-  const persisted = await readPersistedRequestLogs({
-    timeFrom,
-    timeTo,
-    limit,
-    llmOnly: true,
-  })
+  const persisted = (
+    await readPersistedRequestLogs({
+      timeFrom,
+      timeTo,
+      limit: ownerId ? limit * 4 : limit,
+      llmOnly: true,
+    })
+  ).filter((entry) => traceVisibleToOwner(entry, ownerId, isAdmin))
   const memory = logStore.query({
     llmOnly: true,
+    ...(ownerId ? { userId: ownerId, includeNullUserId: isAdmin } : {}),
     timeFrom,
     timeTo,
     limit,
@@ -136,13 +160,9 @@ traceApiRoutes.get("/history", async (c) => {
   return c.json({ traces, limit })
 })
 
-/**
- * One session's latest route, for an agent's UI to show where a turn went
- * while the reply is still on its way:
- * `?session=<id>`, and with `?after=<seq>&wait=<seconds>` it waits (up to a
- * minute) for the route to change past `seq`. Reads nothing but the trace bus.
- */
 traceApiRoutes.get("/session", async (c) => {
+  const ownerId = actorOwnerUserId(c)
+  const isAdmin = hasAdminRole(c)
   const session = (c.req.query("session") ?? "").trim().slice(0, 128)
   if (!session) {
     return c.json({ error: "name the session: ?session=<id>" }, 400)
@@ -156,27 +176,33 @@ traceApiRoutes.get("/session", async (c) => {
     await waitForTraceSeq(after, waitMs, c.req.raw.signal)
     found = latestTraceForSession(session)
   }
+  const visible =
+    found.entry && traceVisibleToOwner(found.entry, ownerId, isAdmin) ?
+      found.entry
+    : null
   return c.json({
     session,
-    seq: found.seq,
-    route: found.entry ? toFrame(found.entry) : null,
+    seq: visible ? found.seq : 0,
+    route: visible ? toFrame(visible) : null,
   })
 })
 
 /**
- * Live feed. Sends the current window as `trace` events first (so a late joiner
- * is instantly consistent), then pushes each snapshot as the request starts,
- * routes, and finishes. The stream ends when the client disconnects.
+ * Live feed. Sends only traces belonging to the authenticated user's pool.
  */
-traceApiRoutes.get("/stream", (c) =>
-  handleSseStream(
+traceApiRoutes.get("/stream", (c) => {
+  const ownerId = actorOwnerUserId(c)
+  const isAdmin = hasAdminRole(c)
+  return handleSseStream(
     c,
     async (stream, signal) => {
       for (const entry of recentTraces(TRACE_KEEP)) {
+        if (!traceVisibleToOwner(entry, ownerId, isAdmin)) continue
         await writeSseEvent(stream, JSON.stringify(toFrame(entry)), "trace")
       }
       await new Promise<void>((resolve) => {
         const unsubscribe = subscribeTrace(({ entry }) => {
+          if (!traceVisibleToOwner(entry, ownerId, isAdmin)) return
           writeSseEvent(stream, JSON.stringify(toFrame(entry)), "trace").catch(
             () => {
               // Client went away mid-write; the abort handler resolves us.
@@ -192,5 +218,5 @@ traceApiRoutes.get("/stream", (c) =>
       })
     },
     { initialComment: "trace" },
-  ),
-)
+  )
+})

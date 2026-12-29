@@ -232,6 +232,10 @@ async function runServer(options: RunServerOptions): Promise<void> {
   await ensurePaths()
   await acquireServerLock()
   statsStore.init()
+  // Load users early so default admin id is ready for ownerUserId backfills
+  // when connections, aliases, and routing groups load below.
+  await loadUsers()
+  startUserTokenFlusher()
   initializeSystemConfig({
     value: statsStore.getConfig(SYSTEM_CONFIG_KEY),
     verbose: options.verbose,
@@ -318,10 +322,6 @@ async function runServer(options: RunServerOptions): Promise<void> {
       "No models available — add a GitHub account via Web UI to get started",
     )
   }
-
-  // Load users
-  await loadUsers()
-  startUserTokenFlusher()
 
   // Load guard blacklist
   await loadGuard()

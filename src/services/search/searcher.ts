@@ -13,7 +13,7 @@ import type {
 import {
   getConnectionRoutability,
   isCredentialAvailable,
-  listProviderConnections,
+  listProviderConnectionsForOwner,
   refreshConnectionAvailability,
 } from "~/lib/provider-connections"
 
@@ -95,9 +95,9 @@ function toTarget(
  * Pure read: callers decide whether to use any of them (`planTranslation` must
  * stay side-effect free, so availability is checked here by the caller).
  */
-function listSearcherCandidates(): Array<Searcher> {
+function listSearcherCandidates(ownerUserId?: string): Array<Searcher> {
   const out: Array<Searcher> = []
-  for (const connection of listProviderConnections()) {
+  for (const connection of listProviderConnectionsForOwner(ownerUserId)) {
     const policy = policyFor(connection.protocol)
     if (!policy) continue
     // Expired cooldowns/quota must be restored before judging routability.
@@ -121,17 +121,20 @@ function listSearcherCandidates(): Array<Searcher> {
 }
 
 /** `true` when at least one account could execute a search right now. */
-export function hasSearcher(): boolean {
-  return searchOrchestrationEnabled() && listSearcherCandidates().length > 0
+export function hasSearcher(ownerUserId?: string): boolean {
+  return (
+    searchOrchestrationEnabled()
+    && listSearcherCandidates(ownerUserId).length > 0
+  )
 }
 
 /**
  * Ranked searcher list, or an empty array when orchestration is switched off.
  * Callers iterate it so a failing searcher falls through to the next one.
  */
-export function listSearchers(): Array<Searcher> {
+export function listSearchers(ownerUserId?: string): Array<Searcher> {
   if (!searchOrchestrationEnabled()) return []
-  return listSearcherCandidates()
+  return listSearcherCandidates(ownerUserId)
 }
 
 export function describeSearcher(searcher: Searcher): string {

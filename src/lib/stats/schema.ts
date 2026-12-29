@@ -53,8 +53,12 @@ export function createTables(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_usage_account ON usage_stats(account_id)
   `)
   ensureUsageUserColumn(db)
+  ensureColumn(db, "usage_stats", "api_key_id", "TEXT")
   db.run(`
     CREATE INDEX IF NOT EXISTS idx_usage_user ON usage_stats(user_id)
+  `)
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_usage_api_key ON usage_stats(api_key_id)
   `)
   db.run(`
     CREATE INDEX IF NOT EXISTS idx_usage_model ON usage_stats(model)
@@ -70,6 +74,24 @@ export function createTables(db: Database): void {
       value TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     )
+  `)
+
+  // Multi-user web sessions (replaces single global admin session token)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS user_sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      client_ip TEXT,
+      user_agent TEXT
+    )
+  `)
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)
+  `)
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at)
   `)
 
   // Legacy daily counters have no timestamps: retain them, but never pretend

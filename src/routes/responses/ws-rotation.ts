@@ -41,6 +41,7 @@ export function selectNextResponsesAdmission(
     groupRouting: current.group?.routing,
     groupId: current.group?.groupId,
     affinityMode: current.group?.affinity,
+    ownerUserId: current.ownerUserId,
     compact,
   })
   if (!next) return null

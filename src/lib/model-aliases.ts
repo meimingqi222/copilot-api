@@ -3,12 +3,14 @@ import type {
   ProviderConnection,
 } from "~/lib/provider-connections"
 
+import { matchesOwnerScope, resolveDefaultOwnerUserId } from "~/lib/owner-scope"
 import { isOAuthProviderId } from "~/lib/provider-config"
 import {
   accountManagedModelPrefix,
   accountManagedProvider,
   isAccountManagedConnection,
   listProviderConnections,
+  listProviderConnectionsForOwner,
 } from "~/lib/provider-connections"
 import { state } from "~/lib/state"
 import { emitStateChangeSync } from "~/lib/state-events"
@@ -23,6 +25,7 @@ interface ModelAliasScope {
 
 export interface ModelAliasRule {
   id: string
+  ownerUserId?: string
   enabled: boolean
   kind: ModelAliasKind
   from: string
@@ -113,11 +116,17 @@ function validateModelAliasRule(
     throw new Error("Pattern aliases may contain at most one '*' in to")
   }
 
+  const ownerUserId =
+    typeof input.ownerUserId === "string" && input.ownerUserId.trim() ?
+      input.ownerUserId.trim()
+    : undefined
+
   return {
     id:
       typeof input.id === "string" && input.id.trim() ?
         input.id.trim()
       : crypto.randomUUID(),
+    ...(ownerUserId ? { ownerUserId } : {}),
     enabled: input.enabled !== false,
     kind: input.kind,
     from,
@@ -140,11 +149,18 @@ export function loadModelAliases(): void {
   }
   try {
     const parsed: unknown = JSON.parse(raw)
+    const defaultOwnerId = resolveDefaultOwnerUserId()
     rules =
       Array.isArray(parsed) ?
-        parsed.map((item) =>
-          validateModelAliasRule(item as Partial<ModelAliasRule>),
-        )
+        parsed.map((item) => {
+          const normalized = validateModelAliasRule(
+            item as Partial<ModelAliasRule>,
+          )
+          if (!normalized.ownerUserId && defaultOwnerId) {
+            normalized.ownerUserId = defaultOwnerId
+          }
+          return normalized
+        })
       : []
     state.modelAliases = cloneRules(rules)
     invalidateRuleCache()
@@ -155,29 +171,54 @@ export function loadModelAliases(): void {
   }
 }
 
-export function listModelAliases(): Array<ModelAliasRule> {
-  return cloneRules(rules)
+export function listModelAliases(ownerUserId?: string): Array<ModelAliasRule> {
+  if (!ownerUserId) return cloneRules(rules)
+  return cloneRules(
+    rules.filter((rule) => matchesOwnerScope(rule.ownerUserId, ownerUserId)),
+  )
 }
 
 export function replaceModelAliases(
   nextRules: Array<Partial<ModelAliasRule>>,
+  ownerUserId?: string,
 ): Array<ModelAliasRule> {
-  rules = nextRules.map((rule) => validateModelAliasRule(rule))
+  if (!ownerUserId) {
+    rules = nextRules.map((rule) => validateModelAliasRule(rule))
+  } else {
+    const others = rules.filter(
+      (rule) => !matchesOwnerScope(rule.ownerUserId, ownerUserId),
+    )
+    const owned = nextRules.map((rule) =>
+      validateModelAliasRule({ ...rule, ownerUserId }),
+    )
+    rules = [...others, ...owned]
+  }
   state.modelAliases = cloneRules(rules)
   invalidateRuleCache()
   statsStore.setConfig(MODEL_ALIASES_CONFIG_KEY, JSON.stringify(rules))
   emitStateChangeSync("models-stale")
-  return listModelAliases()
+  return listModelAliases(ownerUserId)
 }
 
 export function upsertModelAlias(
   input: Partial<ModelAliasRule>,
+  ownerUserId?: string,
 ): ModelAliasRule {
-  const normalized = validateModelAliasRule(input)
+  const effectiveOwner = ownerUserId ?? input.ownerUserId
+  const normalized = validateModelAliasRule({
+    ...input,
+    ...(effectiveOwner ? { ownerUserId: effectiveOwner } : {}),
+  })
   const index = rules.findIndex((rule) => rule.id === normalized.id)
   if (index === -1) {
     rules.push(normalized)
   } else {
+    if (
+      ownerUserId
+      && !matchesOwnerScope(rules[index].ownerUserId, ownerUserId)
+    ) {
+      throw new Error("Alias rule not found")
+    }
     rules[index] = normalized
   }
   state.modelAliases = cloneRules(rules)
@@ -187,7 +228,12 @@ export function upsertModelAlias(
   return structuredClone(normalized)
 }
 
-export function deleteModelAlias(id: string): boolean {
+export function deleteModelAlias(id: string, ownerUserId?: string): boolean {
+  const target = rules.find((rule) => rule.id === id)
+  if (!target) return false
+  if (ownerUserId && !matchesOwnerScope(target.ownerUserId, ownerUserId)) {
+    return false
+  }
   const next = rules.filter((rule) => rule.id !== id)
   if (next.length === rules.length) return false
   rules = next
@@ -196,6 +242,19 @@ export function deleteModelAlias(id: string): boolean {
   statsStore.setConfig(MODEL_ALIASES_CONFIG_KEY, JSON.stringify(rules))
   emitStateChangeSync("models-stale")
   return true
+}
+
+export function removeModelAliasesForOwner(ownerUserId: string): number {
+  const before = rules.length
+  rules = rules.filter((rule) => rule.ownerUserId !== ownerUserId)
+  const removed = before - rules.length
+  if (removed > 0) {
+    state.modelAliases = cloneRules(rules)
+    invalidateRuleCache()
+    statsStore.setConfig(MODEL_ALIASES_CONFIG_KEY, JSON.stringify(rules))
+    emitStateChangeSync("models-stale")
+  }
+  return removed
 }
 
 export function __resetModelAliasesForTest(): void {
@@ -334,22 +393,26 @@ function reverseRule(
   return rule.from.replace("*", capture)
 }
 
-function getSortedActiveRules(): Array<ModelAliasRule> {
-  if (activeRulesCache) return activeRulesCache
-  const kindOrder: Record<ModelAliasKind, number> = {
-    exact: 0,
-    prefix: 1,
-    pattern: 2,
+function getSortedActiveRules(ownerUserId?: string): Array<ModelAliasRule> {
+  if (!activeRulesCache) {
+    const kindOrder: Record<ModelAliasKind, number> = {
+      exact: 0,
+      prefix: 1,
+      pattern: 2,
+    }
+    activeRulesCache = rules
+      .filter((rule) => rule.enabled)
+      .toSorted(
+        (left, right) =>
+          kindOrder[left.kind] - kindOrder[right.kind]
+          || right.from.length - left.from.length
+          || left.id.localeCompare(right.id),
+      )
   }
-  activeRulesCache = rules
-    .filter((rule) => rule.enabled)
-    .toSorted(
-      (left, right) =>
-        kindOrder[left.kind] - kindOrder[right.kind]
-        || right.from.length - left.from.length
-        || left.id.localeCompare(right.id),
-    )
-  return activeRulesCache
+  if (!ownerUserId) return activeRulesCache
+  return activeRulesCache.filter((rule) =>
+    matchesOwnerScope(rule.ownerUserId, ownerUserId),
+  )
 }
 
 /**
@@ -380,19 +443,20 @@ export function buildConnectionModelAliases(
   return aliases
 }
 
-function modelIsReal(modelId: string, connectionId?: string): boolean {
+function modelIsReal(
+  modelId: string,
+  connectionId?: string,
+  ownerUserId?: string,
+): boolean {
+  const pool = listProviderConnectionsForOwner(ownerUserId)
   const connections =
     connectionId ?
-      listProviderConnections().filter(
-        (connection) => connection.id === connectionId,
-      )
-    : listProviderConnections()
+      pool.filter((connection) => connection.id === connectionId)
+    : pool
 
   for (const connection of connections) {
     for (const model of connection.models ?? []) {
       if (!model.enabled) continue
-      // account-managed connection 额外匹配 prefix 别名集合
-      // (原 listAccounts + buildAccountModelAliases 路径，已迁移到 listAccountManagedConnections)
       const ids = [
         model.publicId,
         ...(model.aliases ?? []),
@@ -411,8 +475,9 @@ function modelIsReal(modelId: string, connectionId?: string): boolean {
 export function resolveModelAlias(
   requestedModelId: string,
   connectionId?: string,
+  ownerUserId?: string,
 ): ModelAliasResolution {
-  const sortedRules = getSortedActiveRules()
+  const sortedRules = getSortedActiveRules(ownerUserId)
   if (sortedRules.length === 0) {
     return {
       modelId: requestedModelId,
@@ -429,7 +494,7 @@ export function resolveModelAlias(
   const visited = new Set([current.toLowerCase()])
 
   for (let hop = 0; hop < MAX_ALIAS_HOPS; hop++) {
-    if (modelIsReal(current, connectionId)) break
+    if (modelIsReal(current, connectionId, ownerUserId)) break
 
     let matchedRule: ModelAliasRule | undefined
     let replacement: string | undefined
@@ -472,9 +537,10 @@ export function getExposedAliasEntries(
     vendor?: string
   }>,
   connections: Array<ProviderConnection> = listProviderConnections(),
+  ownerUserId?: string,
 ): typeof publicIds {
   const additions: typeof publicIds = []
-  const sortedRules = getSortedActiveRules()
+  const sortedRules = getSortedActiveRules(ownerUserId)
   if (sortedRules.length === 0) return additions
   for (const entry of publicIds) {
     for (const rule of sortedRules) {

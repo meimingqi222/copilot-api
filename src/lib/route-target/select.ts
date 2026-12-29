@@ -142,7 +142,11 @@ function commitAffinityIfEnabled(
     turnKey: options.turnKey ?? options.fallbackSessionId,
     sessionKey:
       options.sessionId && !options.affinityScope ?
-        affinitySessionKey(options.sessionId, target.protocol)
+        affinitySessionKey(
+          options.sessionId,
+          target.protocol,
+          options.ownerUserId,
+        )
       : undefined,
   })
 }
@@ -155,6 +159,7 @@ export function commitRouteTargetAffinity(
     affinityMode?: AffinityMode
     affinityScope?: string
     turnKey?: string
+    ownerUserId?: string
   } = {},
 ): void {
   const mode =
@@ -166,12 +171,13 @@ export function commitRouteTargetAffinity(
     sessionId,
     options.affinityScope ?? target.publicModelId,
     options.affinityScope ? "group" : target.protocol,
+    options.ownerUserId,
   )
   setSessionAffinity(cacheKey, affinityAuthKey(target), {
     turnKey: options.turnKey,
     sessionKey:
       options.affinityScope ? undefined : (
-        affinitySessionKey(sessionId, target.protocol)
+        affinitySessionKey(sessionId, target.protocol, options.ownerUserId)
       ),
   })
 }
@@ -215,6 +221,8 @@ interface SelectRouteTargetOptions {
    * choose before it has finished deciding what to route (the pick must not
    * consume a turn twice). Defaults to true.
    */
+  /** Owning user ID scoping session affinity & round-robin cursors. */
+  ownerUserId?: string
   advanceRoundRobin?: boolean
 }
 
@@ -275,7 +283,7 @@ export function selectRouteTarget(
   const turnKey = options.turnKey ?? options.fallbackSessionId
   const sessionKey =
     options.sessionId && !options.affinityScope ?
-      affinitySessionKey(options.sessionId, protocol)
+      affinitySessionKey(options.sessionId, protocol, options.ownerUserId)
     : undefined
   // 该层的亲和开关：连接一致声明覆盖时以覆盖为准（`off` 即不粘），
   // 否则沿用全局 `sessionAffinity` + `affinity` 组合。
@@ -301,6 +309,7 @@ export function selectRouteTarget(
       options.sessionId,
       scope,
       bindingProtocol,
+      options.ownerUserId,
     )
     const bound =
       getSessionAffinity(primaryKey, {
@@ -331,6 +340,7 @@ export function selectRouteTarget(
         options.fallbackSessionId,
         scope,
         bindingProtocol,
+        options.ownerUserId,
       )
       const fallbackBound = getSessionAffinity(fallbackKey, {
         refresh: false,
@@ -352,6 +362,7 @@ export function selectRouteTarget(
     minConnPrio,
     strategy,
     options.advanceRoundRobin !== false,
+    options.ownerUserId,
   )
 
   // Record affinity binding for this session
@@ -360,12 +371,17 @@ export function selectRouteTarget(
       options.sessionId,
       options.affinityScope ?? chosen.publicModelId,
       options.affinityScope ? "group" : chosen.protocol,
+      options.ownerUserId,
     )
     setSessionAffinity(primaryKey, affinityAuthKey(chosen), {
       turnKey,
       sessionKey:
         options.affinityScope ? undefined : (
-          affinitySessionKey(options.sessionId, chosen.protocol)
+          affinitySessionKey(
+            options.sessionId,
+            chosen.protocol,
+            options.ownerUserId,
+          )
         ),
     })
   }
@@ -378,6 +394,7 @@ function pickFromPriorityPool(
   minConnPrio: number,
   strategy: ReturnType<typeof effectiveStrategyFor>,
   advanceRoundRobin: boolean,
+  ownerUserId?: string,
 ): RouteTarget {
   if (strategy === "fill-first") {
     return pickFillFirst(topConn)
@@ -393,6 +410,7 @@ function pickFromPriorityPool(
     return orderByLeastUsed(topConn)[0]
   }
 
+  const ownerPrefix = ownerUserId ? `u:${ownerUserId}:` : ""
   // Weighted RR on connections, then credentials
   const connByConnId = new Map<string, RouteTarget>()
   for (const t of topConn) {
@@ -402,7 +420,7 @@ function pickFromPriorityPool(
   const chosenConn = pickWeighted(
     distinctConns,
     (t) => t.connectionWeight,
-    rrCursorKey("conn", `${minConnPrio}`),
+    rrCursorKey("conn", `${ownerPrefix}${minConnPrio}`),
     advanceRoundRobin,
   )
 
@@ -414,7 +432,10 @@ function pickFromPriorityPool(
   return pickWeighted(
     topCreds,
     (t) => t.credentialWeight,
-    rrCursorKey("cred", `${chosenConn.connectionId}:${minCredPrio}`),
+    rrCursorKey(
+      "cred",
+      `${ownerPrefix}${chosenConn.connectionId}:${minCredPrio}`,
+    ),
     advanceRoundRobin,
   )
 }

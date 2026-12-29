@@ -109,6 +109,8 @@ export interface LogEntry {
   message: string
   userId?: string
   username?: string
+  apiKeyId?: string
+  apiKeyName?: string
   accountId?: string
   model?: string
   promptTokens?: number
@@ -210,6 +212,10 @@ export interface LogQueryOptions {
   search?: string
   limit?: number
   offset?: number
+  userId?: string
+  apiKeyId?: string
+  /** Optional admin fallback: include legacy logs whose userId is absent. */
+  includeNullUserId?: boolean
   endpoint?: LogEndpoint
   apiKind?: ApiKind
   stage?: TraceStage
@@ -287,6 +293,13 @@ export function matchesLogEntry(
   options: LogQueryOptions,
 ): boolean {
   if (options.llmOnly && !isLlmRequest(entry)) return false
+  if (options.userId) {
+    const matchesOwner =
+      entry.userId === options.userId
+      || (options.includeNullUserId && !entry.userId)
+    if (!matchesOwner) return false
+  }
+  if (options.apiKeyId && entry.apiKeyId !== options.apiKeyId) return false
   if (options.level && entry.level !== options.level) return false
   if (options.endpoint && entry.endpoint !== options.endpoint) return false
   if (options.apiKind && (entry.apiKind ?? entry.endpoint) !== options.apiKind)
@@ -375,6 +388,8 @@ const SEARCHABLE_FIELDS = [
   "outcome",
   "userId",
   "username",
+  "apiKeyId",
+  "apiKeyName",
   "accountId",
   "model",
   "modelRequested",

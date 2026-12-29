@@ -17,14 +17,15 @@ import { fetchBalance } from "~/lib/balance"
 import { resolveConnectionBalanceSource } from "~/lib/balance/sync"
 import { logger } from "~/lib/logger"
 import {
-  getMutableProviderConnection,
-  getProviderConnection,
+  getMutableOwnedProviderConnection,
+  getOwnedProviderConnection,
   persistProviderConnections,
 } from "~/lib/provider-connections"
 import {
   getConnectionBalance,
   setConnectionBalance,
 } from "~/lib/provider-connections/connection-metadata"
+import { actorOwnerUserId } from "~/lib/request-auth"
 
 export const balanceApiRoutes = new Hono()
 
@@ -48,7 +49,8 @@ balanceApiRoutes.post("/probe", async (c) => {
     return c.json({ error: "connectionId is required." }, 400)
   }
 
-  const conn = getProviderConnection(connectionId)
+  const ownerId = actorOwnerUserId(c)
+  const conn = getOwnedProviderConnection(connectionId, ownerId)
   if (!conn) {
     return c.json({ error: "Connection not found." }, 404)
   }
@@ -67,7 +69,7 @@ balanceApiRoutes.post("/probe", async (c) => {
     return c.json({ balance: null })
   }
 
-  const mutable = getMutableProviderConnection(connectionId)
+  const mutable = getMutableOwnedProviderConnection(connectionId, ownerId)
   if (!mutable) {
     return c.json({ balance: null })
   }
@@ -82,7 +84,10 @@ balanceApiRoutes.post("/probe", async (c) => {
 
 /** The balance stored on a connection, if any was ever read. */
 balanceApiRoutes.get("/:connectionId", (c) => {
-  const conn = getProviderConnection(c.req.param("connectionId"))
+  const conn = getOwnedProviderConnection(
+    c.req.param("connectionId"),
+    actorOwnerUserId(c),
+  )
   if (!conn) {
     return c.json({ error: "Connection not found." }, 404)
   }

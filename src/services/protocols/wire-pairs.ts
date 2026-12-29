@@ -547,6 +547,16 @@ export async function createTranslatedCall(
   return result
 }
 
+function resolveTranslationSearchers(
+  requestIR: RequestIR,
+  target: IRWire,
+  connection: ProviderConnection,
+  ctx?: RequestExecutionContext,
+) {
+  if (!needsSearchOrchestration(requestIR, target)) return []
+  return listSearchers(connection.ownerUserId ?? ctx?.c?.get("userId"))
+}
+
 async function translateCall(
   params: TranslatedCallParams,
 ): Promise<{ credentialId: string; response: unknown }> {
@@ -659,8 +669,12 @@ async function translateCall(
   onPhase?.("request_decoded", { request: requestIR })
   // Only a search intent on a wire that cannot carry it pays for the searcher
   // lookup.
-  const searchers =
-    needsSearchOrchestration(requestIR, target) ? listSearchers() : []
+  const searchers = resolveTranslationSearchers(
+    requestIR,
+    target,
+    connection,
+    params.ctx,
+  )
   const orchestrate = searchers.length > 0
   const replayReasoningText = replaysReasoningText(
     connection,

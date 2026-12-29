@@ -4,8 +4,10 @@ import { groupModelReference } from "~/lib/routing-groups/resolve"
 import { listRoutingGroups } from "~/lib/routing-groups/store"
 
 /** Only explicitly advertised custom groups add entries to the model picker. */
-export async function publicRoutingGroupModels(): Promise<Array<Model>> {
-  const groups = await listRoutingGroups()
+export async function publicRoutingGroupModels(
+  ownerUserId?: string,
+): Promise<Array<Model>> {
+  const groups = await listRoutingGroups(ownerUserId)
   return groups
     .filter((group) => group.expose === true)
     .map((group) => ({

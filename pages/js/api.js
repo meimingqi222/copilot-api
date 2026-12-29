@@ -62,9 +62,19 @@ const API = {
 
     const response = await fetch(url, config)
 
-    if (response.status === 401 || response.status === 403) {
+    if (response.status === 401) {
       globalThis.location.href = "/admin/login"
       throw new Error("Unauthorized")
+    }
+    if (response.status === 403) {
+      const errorText = await response.text()
+      if (errorText.includes("Authentication required") || endpoint === "/me") {
+        globalThis.location.href = "/admin/login"
+        throw new Error("Unauthorized")
+      }
+      const error = this.extractErrorMessage(errorText, response.status)
+      error.status = response.status
+      throw error
     }
 
     if (!response.ok) {
@@ -92,7 +102,28 @@ const API = {
     },
   },
 
-  // Users
+  // Current user profile & self-service password
+  me: {
+    get: () => API.request("/me"),
+    changePassword: (data) =>
+      API.request("/me/password", { method: "POST", body: data }),
+  },
+
+  // Self-service distributed API keys (per-user)
+  apiKeys: {
+    list: () => API.request("/api-keys"),
+    models: () => API.request("/api-keys/models"),
+    create: (data) => API.request("/api-keys", { method: "POST", body: data }),
+    update: (id, data) =>
+      API.request(`/api-keys/${id}`, { method: "PUT", body: data }),
+    delete: (id) => API.request(`/api-keys/${id}`, { method: "DELETE" }),
+    resetKey: (id) =>
+      API.request(`/api-keys/${id}/reset-key`, { method: "POST" }),
+    resetTokens: (id) =>
+      API.request(`/api-keys/${id}/reset-tokens`, { method: "POST" }),
+  },
+
+  // Users (admin only)
   users: {
     list: () => API.request("/users"),
     models: () => API.request("/users/models"),
@@ -101,6 +132,11 @@ const API = {
       API.request(`/users/${id}`, { method: "PUT", body: data }),
     delete: (id) => API.request(`/users/${id}`, { method: "DELETE" }),
     resetKey: (id) => API.request(`/users/${id}/reset-key`, { method: "POST" }),
+    resetPassword: (id, data) =>
+      API.request(`/users/${id}/reset-password`, {
+        method: "POST",
+        body: data,
+      }),
     resetTokens: (id) =>
       API.request(`/users/${id}/reset-tokens`, { method: "POST" }),
   },
@@ -613,10 +649,9 @@ const API = {
   auth: {
     check: async () => {
       try {
-        await API.request("/dashboard")
-        return true
+        return await API.me.get()
       } catch {
-        return false
+        return null
       }
     },
     logout: () => fetch("/admin/logout", { method: "POST" }),

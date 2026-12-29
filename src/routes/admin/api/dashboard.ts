@@ -12,10 +12,11 @@ import {
   getConnectionRoutability,
   isAccountManagedConnection,
   isConnectionAvailable,
-  listAccountManagedConnections,
-  listProviderConnections,
+  listAccountManagedConnectionsForOwner,
+  listProviderConnectionsForOwner,
   refreshConnectionAvailability,
 } from "~/lib/provider-connections"
+import { actorOwnerUserId, hasAdminRole } from "~/lib/request-auth"
 import { state } from "~/lib/state"
 import { statsStore } from "~/lib/stats-store"
 import { countedInputTokens } from "~/lib/stats/cache-counting"
@@ -26,6 +27,7 @@ import {
   todayInTimeZone,
 } from "~/lib/stats/timezone"
 import { recentTraces } from "~/lib/trace-bus"
+import { listUserApiKeys } from "~/lib/users"
 
 export const dashboardApiRoutes = new Hono()
 
@@ -37,8 +39,8 @@ interface AggregatedQuota {
   totalPremiumTotal: number
 }
 
-// Aggregate quota info across all enabled accounts (legacy Copilot compat)
-function aggregateQuotaInfo(): AggregatedQuota {
+// Aggregate quota info across enabled accounts owned by caller
+function aggregateQuotaInfo(ownerUserId?: string): AggregatedQuota {
   const result: AggregatedQuota = {
     allAccountsUnlimited: true,
     totalChatRemaining: 0,
@@ -47,7 +49,7 @@ function aggregateQuotaInfo(): AggregatedQuota {
     totalPremiumTotal: 0,
   }
 
-  for (const conn of listAccountManagedConnections()) {
+  for (const conn of listAccountManagedConnectionsForOwner(ownerUserId)) {
     if (!conn.enabled) continue
     const qi = getConnectionQuotaInfo(conn)
     if (!qi) continue
@@ -75,8 +77,8 @@ function aggregateQuotaInfo(): AggregatedQuota {
 }
 
 // Get active account quota info (legacy Copilot compat)
-function getActiveQuotaInfo() {
-  const enabled = listAccountManagedConnections()
+function getActiveQuotaInfo(ownerUserId?: string) {
+  const enabled = listAccountManagedConnectionsForOwner(ownerUserId)
     .filter((c) => c.enabled)
     .sort((a, b) => a.priority - b.priority)
   return enabled[0] ? getConnectionQuotaInfo(enabled[0]) : undefined
@@ -154,8 +156,9 @@ interface DashboardFleetItem {
 function collectFleetAndAlerts(
   now: number,
   requestCounts: Map<string, { requests: number; errors: number }>,
+  ownerUserId?: string,
 ) {
-  const connections = listProviderConnections()
+  const connections = listProviderConnectionsForOwner(ownerUserId)
   const alerts: Array<DashboardAlert> = []
   const fleetItems: Array<DashboardFleetItem> = []
 
@@ -351,23 +354,74 @@ dashboardApiRoutes.get("/", (c) => {
   const startOfDay = startOfDayMs(todayStr, tz)
   const endOfDay = startOfDayMs(addDays(todayStr, 1), tz)
 
-  // 1. 基础汇总数据 (兼容旧版)
-  const aggregated = aggregateQuotaInfo()
-  const activeQuotaInfo = getActiveQuotaInfo()
-  const activeUsers = state.users.filter((u) => u.enabled).length
-  const totalUsers = state.users.length
-  const todayTotals = statsStore.getRequestCountsInRange(startOfDay, endOfDay)
-  const connections = listAccountManagedConnections()
+  const ownerId = actorOwnerUserId(c)
+  const isAdmin = hasAdminRole(c)
+  const ownedAllConnections = listProviderConnectionsForOwner(ownerId)
+  const ownedAccountIds = ownedAllConnections.map((conn) => conn.id)
+  const usageOwnerFilter =
+    ownerId ?
+      {
+        userId: ownerId,
+        ownedAccountIds,
+        includeLegacyNullUser: isAdmin,
+      }
+    : {}
+
+  // 1. 基础汇总数据（按当前登录用户的号池严格隔离）
+  const aggregated = aggregateQuotaInfo(ownerId)
+  const activeQuotaInfo = getActiveQuotaInfo(ownerId)
+  const activeUsers =
+    isAdmin ? state.users.filter((u) => u.enabled).length
+    : ownerId ? listUserApiKeys(ownerId).filter((k) => k.enabled).length
+    : 0
+  const totalUsers =
+    isAdmin ? state.users.length
+    : ownerId ? listUserApiKeys(ownerId).length
+    : 0
+  const rawTodayTotals = statsStore.getRequestCountsInRange(
+    startOfDay,
+    endOfDay,
+  )
+  const ownedIdSet = ownerId ? new Set(ownedAccountIds) : undefined
+  const scopedByAccount = new Map<
+    string,
+    { requests: number; errors: number }
+  >()
+  let scopedRequests = 0
+  let scopedErrors = 0
+  for (const [accId, counts] of rawTodayTotals.byAccount) {
+    if (ownedIdSet && !ownedIdSet.has(accId)) continue
+    scopedByAccount.set(accId, counts)
+    scopedRequests += counts.requests
+    scopedErrors += counts.errors
+  }
+  const todayTotals = {
+    requests: ownedIdSet ? scopedRequests : rawTodayTotals.requests,
+    errors: ownedIdSet ? scopedErrors : rawTodayTotals.errors,
+    byAccount: scopedByAccount,
+    sinceMs: rawTodayTotals.sinceMs,
+  }
+  const connections = listAccountManagedConnectionsForOwner(ownerId)
   const activeAccounts = connections.filter((conn) =>
     isConnectionAvailable(conn),
   ).length
   const totalAccounts = connections.length
 
   // 2. 上游健康矩阵与告警
-  const { alerts, fleet } = collectFleetAndAlerts(now, todayTotals.byAccount)
+  const { alerts, fleet } = collectFleetAndAlerts(
+    now,
+    todayTotals.byAccount,
+    ownerId,
+  )
 
-  // 3. 实时并发与请求追踪
-  const recentTraceRecords = recentTraces(10)
+  // 3. 实时并发与请求追踪（仅展示当前用户的请求）
+  const recentTraceRecords = recentTraces(50)
+    .filter((t) => {
+      if (!ownerId) return true
+      if (t.userId === ownerId) return true
+      return isAdmin && !t.userId
+    })
+    .slice(-10)
   const inFlightRequests = recentTraceRecords.filter((t) => t.inFlight).length
   const recentLiveTraces = recentTraceRecords
     .slice(-6)
@@ -392,6 +446,7 @@ dashboardApiRoutes.get("/", (c) => {
 
   // 4. 今日 Token、成本与热门模型聚合
   const dayStats = statsStore.getUsageStatsByTimeRange({
+    ...usageOwnerFilter,
     startMs: startOfDay,
     endMs: endOfDay,
     tz,
@@ -456,6 +511,7 @@ dashboardApiRoutes.get("/", (c) => {
 
   // 5. 今日性能均值 (TTFT, TPS)
   const performance = statsStore.getPerformanceSummaryInRange({
+    ...usageOwnerFilter,
     startMs: startOfDay,
     endMs: endOfDay,
   })
@@ -467,6 +523,7 @@ dashboardApiRoutes.get("/", (c) => {
   // 6. 过去 24 小时走势
   const past24hMs = now - 24 * 60 * 60 * 1000
   const hourlySlots = statsStore.getUsageStatsByIntervalInRange({
+    ...usageOwnerFilter,
     intervalMinutes: 60,
     startMs: past24hMs,
     endMs: now,
@@ -505,7 +562,14 @@ dashboardApiRoutes.get("/", (c) => {
     errorsToday: todayTotals.errors,
     activeAccounts,
     totalAccounts,
-    bufferSize: logStore.count(),
+    bufferSize:
+      ownerId ?
+        logStore.query({
+          userId: ownerId,
+          includeNullUserId: isAdmin,
+          limit: 1,
+        }).filteredTotal
+      : logStore.count(),
     activeAccountQuota: buildActiveAccountQuota(activeQuotaInfo),
     totalQuota: buildTotalQuota(aggregated),
 

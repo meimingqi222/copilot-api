@@ -5,8 +5,11 @@ import { getPublicModelData } from "~/lib/model-catalog"
 import { recordTraceError } from "~/lib/request-log"
 import { state } from "~/lib/state"
 import { publicRoutingGroupModels } from "~/lib/routing-groups/catalog"
-import { isUserAllowedModel, type User } from "~/lib/users"
-import { refreshModelsForAllAccounts } from "~/lib/utils"
+import { isApiKeyAllowedModel, type User, type UserApiKey } from "~/lib/users"
+import {
+  getModelsCatalogForOwner,
+  refreshModelsForAllAccounts,
+} from "~/lib/utils"
 import { buildCodexClientModelsResponse } from "~/services/codex/client-models"
 import {
   buildGrokShellModelsResponse,
@@ -21,15 +24,17 @@ modelRoutes.on("GET", ["/", "/:model{.+}"], async (c) => {
       await refreshModelsForAllAccounts()
     }
 
-    const user = c.get("user" as never) as User | undefined
+    const user = c.get("user") as User | undefined
+    const apiKey = c.get("apiKey") as UserApiKey | undefined
+    const ownerCatalog = getModelsCatalogForOwner(user?.id)
     const catalog = new Map(
       [
-        ...(state.models?.data ?? []),
-        ...(await publicRoutingGroupModels()),
+        ...(ownerCatalog?.data ?? []),
+        ...(await publicRoutingGroupModels(user?.id)),
       ].map((model) => [model.id, model]),
     )
     const filtered = [...catalog.values()].filter(
-      (model) => !user || isUserAllowedModel(user, model.id),
+      (model) => !user || isApiKeyAllowedModel(user, apiKey, model.id),
     )
 
     const modelId = c.req.param("model")

@@ -6,6 +6,7 @@ import type { ProviderId } from "~/lib/provider-config"
 import { PROVIDER_IDS } from "~/lib/provider-definitions"
 
 import { logger } from "~/lib/logger"
+import { matchesOwnerScope } from "~/lib/owner-scope"
 import { assertWritableDataPath, PATHS } from "~/lib/paths"
 
 import { getBuiltinProviderModule } from "~/services/providers/builtins"
@@ -18,6 +19,8 @@ export type OAuthFlowProvider = ProviderId
 
 export interface OAuthPendingFlow {
   id: string
+  ownerUserId?: string
+  manualCompletion?: boolean
   provider: OAuthFlowProvider
   label: string
   status: "pending" | "exchanging" | "complete" | "expired" | "error"
@@ -99,6 +102,8 @@ async function loadPendingOAuthFlows(): Promise<void> {
 function flowForPersistence(flow: OAuthPendingFlow): OAuthPendingFlow {
   return {
     id: flow.id,
+    ownerUserId: flow.ownerUserId,
+    manualCompletion: flow.manualCompletion,
     provider: flow.provider,
     label: flow.label,
     status: flow.status,
@@ -154,14 +159,18 @@ function purgeStaleOAuthFlows(): void {
   }
 }
 
-/** 该 provider 当前活跃的 flow（pending 或 exchanging）。 */
+/** 该 provider 在指定用户作用域内当前活跃的 flow（pending 或 exchanging）。 */
 function getActiveOAuthFlowForProvider(
   provider: OAuthFlowProvider,
+  ownerUserId?: string,
 ): OAuthPendingFlow | undefined {
   purgeStaleOAuthFlows()
   const now = Date.now()
   for (const flow of pendingOAuthFlows.values()) {
     if (flow.provider !== provider) {
+      continue
+    }
+    if (ownerUserId && !matchesOwnerScope(flow.ownerUserId, ownerUserId)) {
       continue
     }
     if (flow.expiresAt <= now) {
@@ -176,28 +185,54 @@ function getActiveOAuthFlowForProvider(
 
 export function hasActiveOAuthFlowForProvider(
   provider: OAuthFlowProvider,
+  ownerUserId?: string,
 ): boolean {
-  return getActiveOAuthFlowForProvider(provider) !== undefined
+  return getActiveOAuthFlowForProvider(provider, ownerUserId) !== undefined
 }
 
-/** Different providers may share one loopback listener (e.g. Trae CN/Global). */
-export function hasActiveOAuthFlowForCallbackPort(port: number): boolean {
-  return PROVIDER_IDS.some(
-    (provider) =>
-      getBuiltinProviderModule(provider)?.callback?.port === port
-      && hasActiveOAuthFlowForProvider(provider),
-  )
+/**
+ * Check whether an active OAuth flow conflicts on callback `port`.
+ *
+ * - Non-manual (loopback listener) flows bind the real host port, so they
+ *   conflict globally with any active non-manual flow on that port (and with
+ *   the same owner's flows).
+ * - Manual-completion flows do not bind a host socket, so different users may
+ *   run them concurrently; the same user still avoids overlapping sign-ins
+ *   across providers that share one callback port (e.g. Trae CN / Global).
+ */
+export function hasActiveOAuthFlowForCallbackPort(
+  port: number,
+  options?: { ownerUserId?: string; manualCompletion?: boolean },
+): boolean {
+  purgeStaleOAuthFlows()
+  const now = Date.now()
+  const manual = options?.manualCompletion === true
+  const ownerUserId = options?.ownerUserId
+  for (const flow of pendingOAuthFlows.values()) {
+    if (flow.expiresAt <= now) continue
+    if (flow.status !== "pending" && flow.status !== "exchanging") continue
+    const flowPort = getBuiltinProviderModule(flow.provider)?.callback?.port
+    if (flowPort !== port) continue
+    if (manual) {
+      if (matchesOwnerScope(flow.ownerUserId, ownerUserId)) return true
+    } else if (
+      !flow.manualCompletion
+      || matchesOwnerScope(flow.ownerUserId, ownerUserId)
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 /**
  * 可以安全替换掉的残留 pending flow（见 OAUTH_FLOW_REPLACE_AFTER_MS）。
- *
- * `exchanging` 永不返回——那是在兑换 token，替换会打断正在进行的登录。
  */
 export function findReplaceableOAuthFlowForProvider(
   provider: OAuthFlowProvider,
+  ownerUserId?: string,
 ): OAuthPendingFlow | undefined {
-  const active = getActiveOAuthFlowForProvider(provider)
+  const active = getActiveOAuthFlowForProvider(provider, ownerUserId)
   if (!active || active.status !== "pending") {
     return undefined
   }

@@ -7,11 +7,12 @@ import { logger } from "~/lib/logger"
 import { isProviderId, type ProviderId } from "~/lib/provider-config"
 import {
   getProviderConnection,
-  listAccountManagedConnections,
+  listAccountManagedConnectionsForOwner,
   managedConnectionFromInput,
   persistProviderConnections,
   upsertProviderConnection,
 } from "~/lib/provider-connections"
+import { actorOwnerUserId, isRestrictedNonAdmin } from "~/lib/request-auth"
 import { readBinaryBody, readJsonBody } from "~/lib/request-body"
 import { refreshModelsForConnection } from "~/lib/utils"
 import { parseLobsteraiClientDatabase } from "~/services/lobsterai/parse-client-db"
@@ -112,10 +113,28 @@ createAccountRoutes.post("/", async (c) => {
     return c.json({ error: "Invalid JSON payload." }, 400)
   }
 
+  const ownerUserId = actorOwnerUserId(c)
   const provider: ProviderId =
     body.provider && isProviderId(body.provider) ? body.provider : "copilot"
   const label =
-    body.label ?? `account-${listAccountManagedConnections().length + 1}`
+    body.label
+    ?? `account-${listAccountManagedConnectionsForOwner(ownerUserId).length + 1}`
+
+  // Importing credentials from the host machine's local CLI / desktop apps
+  // (Windsurf, Amazon Quick, Kiro, etc.) is restricted to admin accounts.
+  if (
+    isRestrictedNonAdmin(c)
+    && (body.credentials?.importCli === true
+      || body.settings?.importCli === true)
+  ) {
+    return c.json(
+      {
+        error:
+          "Importing credentials from local CLI/desktop apps is restricted to admin accounts.",
+      },
+      403,
+    )
+  }
 
   // Provider 准备凭证（或注册设备码 flow），宿主负责落库与账户视图。
   const module = getBuiltinProviderModule(provider)
@@ -133,12 +152,8 @@ createAccountRoutes.post("/", async (c) => {
         interval: flow.interval,
         expiresAt: Date.now() + flow.expires_in * 1000,
         status: "pending",
+        ...(ownerUserId ? { ownerUserId } : {}),
       })
-      // 过期不需要定时器：`registerPendingFlow` 每次注册都会清掉已过期条目，
-      // `pollAccountFlow` 也会按 `expiresAt` 就地返回 "expired"，重启加载时
-      // 同样会过滤掉过期条目。原来的嵌套 setTimeout 既没 unref 也没留
-      // handle，等于每次设备流登录都往 event loop 上挂两个最长 15 分钟的
-      // 活跃 timer。
     },
   })
 
@@ -149,8 +164,18 @@ createAccountRoutes.post("/", async (c) => {
     return c.json(result.response)
   }
 
-  const finalized = await finalizeCreatedConnection(result)
+  const inputWithOwner: ManagedConnectionInput = {
+    ...result,
+    ...(ownerUserId ? { ownerUserId } : {}),
+  }
+  const finalized = await finalizeCreatedConnection(inputWithOwner)
   const conn = getProviderConnection(result.id)
-  if (conn) await module?.afterAuthentication?.(conn)
+  if (conn) {
+    if (isRestrictedNonAdmin(c) && provider === "claude") {
+      conn.metadata = { ...conn.metadata, claudeTransport: "http" }
+      await persistProviderConnections()
+    }
+    await module?.afterAuthentication?.(conn)
+  }
   return c.json({ status: "complete", ...finalized })
 })

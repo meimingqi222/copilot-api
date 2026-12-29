@@ -286,6 +286,8 @@ export interface ModelDiscoveryConfig {
 
 export interface ProviderConnection {
   id: string
+  /** Owning user ID for strict multi-user pool isolation. */
+  ownerUserId?: string
   name: string
   protocol: ProviderProtocol
   /**

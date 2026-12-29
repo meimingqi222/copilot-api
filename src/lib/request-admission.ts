@@ -71,7 +71,7 @@ import {
 } from "~/lib/routing-groups/resolve"
 import { state } from "~/lib/state"
 import { groupAffinityScope } from "~/lib/route-target/group-policy"
-import { isUserAllowedModel } from "~/lib/users"
+import { isApiKeyAllowedModel } from "~/lib/users"
 import { safeOrigin } from "~/lib/utils"
 
 /**
@@ -84,6 +84,8 @@ import { safeOrigin } from "~/lib/utils"
  */
 export interface ProviderAdmission {
   compact?: boolean
+  /** Strict per-user pool isolation scope for failover, affinity, and search. */
+  ownerUserId?: string
   target: RouteTarget
   connection: ProviderConnection
   credential: ApiCredential
@@ -189,6 +191,8 @@ export interface GroupDecisionInput {
    * for a group whose routing is `rotate`.
    */
   turnKey?: string
+  /** Strict per-user isolation scope for group lookup & classifier calls. */
+  ownerUserId?: string
 }
 
 /** The member a routing group chose for this request. */
@@ -356,7 +360,8 @@ async function planGroupDecision(
   const groupId = parseGroupReference(input.model)
   if (groupId === undefined) return undefined
 
-  const getGroup = deps.getGroup ?? getRoutingGroup
+  const getGroup =
+    deps.getGroup ?? ((id: string) => getRoutingGroup(id, input.ownerUserId))
   const group = await getGroup(groupId)
   if (!group) return undefined
 
@@ -476,6 +481,7 @@ async function finishGroupDecision(
       intents: levels,
       provider: plan.classifier.provider,
       model: plan.classifier.model,
+      ownerUserId: input.ownerUserId,
     })
     if (typeof level === "string" && isGroupEffortLevel(level))
       automaticEffort = level
@@ -496,6 +502,7 @@ async function classifyGroupIntent(
     intents: plan.intents,
     provider: plan.classifier.provider,
     model: plan.classifier.model,
+    ownerUserId: input.ownerUserId,
   })
 }
 
@@ -539,12 +546,14 @@ function commitAdmissionAffinity(
   sessionId: string | undefined,
   turnKey: string | undefined,
   group?: GroupDecision,
+  ownerUserId?: string,
 ): void {
   const scope = groupAffinityScope(group)
   commitRouteTargetAffinity(target, sessionId, {
     affinityMode: group?.affinity,
     affinityScope: scope,
     turnKey,
+    ownerUserId,
   })
 }
 
@@ -558,12 +567,14 @@ interface AdmissionRoutePool {
 function buildAdmissionCandidates(
   options: PrepareRequestAdmissionOptions,
   decision: GroupDecision | undefined,
+  ownerUserId?: string,
 ): AdmissionRoutePool {
   const routedModel = decision?.model ?? options.model
-  const routing = resolveModelRouting(routedModel)
+  const routing = resolveModelRouting(routedModel, undefined, ownerUserId)
   const candidates = buildRouteTargetsForRouting(routing, {
     endpoint: options.endpoint,
     compact: options.compact,
+    ownerUserId,
   })
   return { routedModel, routing, candidates }
 }
@@ -573,6 +584,7 @@ interface AdmissionTargetSession {
   sessionId?: string
   fallbackSessionId?: string
   turnKey?: string
+  ownerUserId?: string
 }
 
 /**
@@ -621,6 +633,7 @@ function selectAdmissionTarget(
       fallbackSessionId: session.fallbackSessionId,
       turnKey: session.turnKey,
       affinityMode: decision.affinity,
+      ownerUserId: session.ownerUserId,
       commitAffinity: false,
       ...previewOption,
     })
@@ -629,6 +642,7 @@ function selectAdmissionTarget(
     sessionId: session.sessionId,
     fallbackSessionId: session.fallbackSessionId,
     turnKey: session.turnKey,
+    ownerUserId: session.ownerUserId,
     commitAffinity: false,
     ...previewOption,
   })
@@ -682,7 +696,11 @@ function rejectNoRoute(
   initiator: RequestAdmission["initiator"],
   appliedEffort: string | undefined,
 ): never {
-  const diagnostic = diagnoseRouteFailure(options, routedModel)
+  const ownerUserId = c.get("userId")
+  const diagnostic = diagnoseRouteFailure(
+    { ...options, ownerUserId },
+    routedModel,
+  )
   const status = noRouteStatus(diagnostic)
   // No upstream request happened: the log has to say why admission refused,
   // not pretend an upstream answered with a rate limit.
@@ -777,7 +795,11 @@ async function completePendingClassification(
       decision = undefined
     }
     if (!sameRoutingDecision(decision, input.decision)) {
-      route = buildAdmissionCandidates(options, decision)
+      route = buildAdmissionCandidates(
+        options,
+        decision,
+        targetSession.ownerUserId,
+      )
     }
   } else {
     // `effort: auto` cannot change which member leads, so the target admission
@@ -806,7 +828,11 @@ async function completePendingClassification(
       decision = undefined
     }
     if (!decision) {
-      route = buildAdmissionCandidates(options, undefined)
+      route = buildAdmissionCandidates(
+        options,
+        undefined,
+        targetSession.ownerUserId,
+      )
     }
   }
 
@@ -842,6 +868,7 @@ async function prepareRequestAdmissionImpl(
   c: Context,
   options: PrepareRequestAdmissionOptions,
 ): Promise<RequestAdmission> {
+  const ownerUserId = c.get("userId")
   c.set("model", options.model)
   recordRequestedServiceTier(c, options.sessionPayload)
   // A wildcard lookup names no model of its own: skip the per-model allow-list,
@@ -855,17 +882,6 @@ async function prepareRequestAdmissionImpl(
   )
   c.set("guardInitiator", initiator)
 
-  // A `group/<id>` reference is resolved before anything looks at the model:
-  // the group's chosen member is what routing then works with, while the group
-  // reference stays the model the client asked for (it is what the guard, the
-  // usage attribution and `modelRequested` in the trace all keep showing).
-  // Group logic is best effort — a group that cannot answer leaves the request
-  // exactly as a literal model name would.
-  //
-  // The group is read without asking its classifier anything. A classifier
-  // call is a real upstream request, so the protected-route guard and manual
-  // approval run first; the intent (and `effort: auto`) questions are asked
-  // only afterwards. Groups without a classifier are unaffected.
   const groupInput: GroupDecisionInput = {
     model: options.model,
     messageContent: options.messageContent,
@@ -875,6 +891,7 @@ async function prepareRequestAdmissionImpl(
     initiator,
     compact: options.compact,
     turnKey: extractSessionTurn(options.sessionPayload).turnKey || undefined,
+    ownerUserId,
   }
   let groupPlan: GroupDecisionPlan | undefined
   let groupDecision: GroupDecision | undefined
@@ -920,6 +937,7 @@ async function prepareRequestAdmissionImpl(
     try {
       routingGroup = await getRoutingGroup(
         groupDecision?.groupId ?? groupPlan.group.id,
+        ownerUserId,
       )
     } catch {
       // Best effort lookup of the routing group
@@ -933,16 +951,18 @@ async function prepareRequestAdmissionImpl(
     payload: options.sessionPayload,
   })
   const sessionTurn = extractSessionTurn(options.sessionPayload)
-  const targetSession = {
+  const targetSession: AdmissionTargetSession = {
     c,
     sessionId: sessionIds.primaryId || undefined,
     fallbackSessionId: sessionIds.fallbackId || undefined,
     turnKey: sessionTurn.turnKey || undefined,
+    ownerUserId,
   }
 
   let { routedModel, routing, candidates } = buildAdmissionCandidates(
     options,
     groupDecision,
+    ownerUserId,
   )
   // The guard needs the selected provider. When a classifier is still going to
   // answer, preview the pick without advancing round-robin; the real selection
@@ -1052,6 +1072,7 @@ async function prepareRequestAdmissionImpl(
     sessionIds.primaryId || undefined,
     sessionTurn.turnKey || undefined,
     groupDecision,
+    ownerUserId,
   )
 
   const sessionFields = {
@@ -1128,11 +1149,13 @@ async function prepareRequestAdmissionImpl(
         endpoint: options.endpoint,
         compact: options.compact,
         onlyAvailable: false,
+        ownerUserId,
       })
     : buildRouteTargetsForRouting(routing, {
         endpoint: options.endpoint,
         onlyAvailable: false,
         compact: options.compact,
+        ownerUserId,
       })
   patchRequestLog(c, {
     candidates: describeCandidates(allCandidates, target),
@@ -1140,6 +1163,7 @@ async function prepareRequestAdmissionImpl(
   publishTraceSnapshot(c, "update")
 
   return {
+    ownerUserId,
     target,
     connection,
     credential,
@@ -1259,7 +1283,8 @@ export function buildRateLimitResponse(
 
 function enforceUserModelAccess(c: Context, model: string): void {
   const user = c.get("user")
-  if (!user || isUserAllowedModel(user, model)) {
+  const apiKey = c.get("apiKey")
+  if (!user || isApiKeyAllowedModel(user, apiKey, model)) {
     return
   }
 

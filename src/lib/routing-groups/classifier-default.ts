@@ -126,8 +126,11 @@ async function completeWithModel(
     legacyProvider: input.provider as ProviderId,
     publicModelId: input.model,
     endpoint: "chat",
+    ownerUserId: input.ownerUserId,
   })
-  const target = selectRouteTarget(candidates, {})
+  const target = selectRouteTarget(candidates, {
+    ownerUserId: input.ownerUserId,
+  })
   if (!target) return ""
 
   const connection = getProviderConnection(target.connectionId)
@@ -152,7 +155,12 @@ async function completeWithModel(
 
   const timeout = AbortSignal.timeout(COMPLETION_TIMEOUT_MS)
   const effectiveSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
-  let used: RequestAdmission = { target, connection, credential }
+  let used: RequestAdmission = {
+    target,
+    connection,
+    credential,
+    ownerUserId: input.ownerUserId,
+  }
   // The classifier reads the caller's message text. When upstream redaction is
   // on, that text must be masked before it leaves for a different model — this
   // call happens during admission, before the request's own redaction scope

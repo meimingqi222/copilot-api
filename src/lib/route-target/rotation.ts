@@ -48,6 +48,8 @@ export function switchToNextRouteTarget(
     compact?: boolean
     /** false: serve this request elsewhere but keep the session's binding. */
     commitAffinity?: boolean
+    /** Strict per-user pool isolation scope. */
+    ownerUserId?: string
   },
 ): RouteTarget | null {
   const sessionOptions = {
@@ -57,6 +59,7 @@ export function switchToNextRouteTarget(
     rebindAffinity: true,
     commitAffinity: session?.commitAffinity,
     affinityMode: session?.affinityMode,
+    ownerUserId: session?.ownerUserId,
   }
   if (session?.groupMembers && session.groupMembers.length > 0) {
     return selectGroupRouteTarget(session.groupMembers, {
@@ -68,10 +71,11 @@ export function switchToNextRouteTarget(
       ...sessionOptions,
     })
   }
-  const routing = resolveModelRouting(modelId)
+  const routing = resolveModelRouting(modelId, undefined, session?.ownerUserId)
   const candidates = buildRouteTargetsForRouting(routing, {
     endpoint,
     compact: session?.compact,
+    ownerUserId: session?.ownerUserId,
   })
   return selectRouteTarget(candidates, { exclude, ...sessionOptions })
 }
@@ -105,6 +109,7 @@ export function selectNextResponsesWsTarget(
     groupRouting?: GroupRoutingMode
     groupId?: string
     affinityMode?: AffinityMode
+    ownerUserId?: string
   },
 ): RouteTarget | null {
   if (session?.groupMembers?.length) {
@@ -117,20 +122,23 @@ export function selectNextResponsesWsTarget(
       sessionId: session.sessionId,
       fallbackSessionId: session.fallbackSessionId,
       turnKey: session.turnKey,
+      ownerUserId: session.ownerUserId,
       rebindAffinity: true,
       exclude: tried,
     })
   }
-  const routing = resolveModelRouting(modelId)
+  const routing = resolveModelRouting(modelId, undefined, session?.ownerUserId)
   const candidates = buildRouteTargetsForRouting(routing, {
     endpoint: "responses",
     compact: session?.compact,
+    ownerUserId: session?.ownerUserId,
   })
   return selectRouteTarget(candidates, {
     exclude: tried,
     sessionId: session?.sessionId,
     fallbackSessionId: session?.fallbackSessionId,
     turnKey: session?.turnKey,
+    ownerUserId: session?.ownerUserId,
     rebindAffinity: true,
   })
 }

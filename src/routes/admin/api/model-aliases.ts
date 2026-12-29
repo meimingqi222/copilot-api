@@ -7,6 +7,7 @@ import {
   upsertModelAlias,
   type ModelAliasRule,
 } from "~/lib/model-aliases"
+import { actorOwnerUserId } from "~/lib/request-auth"
 import { readJsonBody } from "~/lib/request-body"
 import { buildRouteTargets, resolveModelRouting } from "~/lib/route-target"
 
@@ -16,12 +17,14 @@ function bodyError(error: unknown) {
   return error instanceof Error ? error.message : "Invalid model alias"
 }
 
-modelAliasApiRoutes.get("/", (c) => c.json({ aliases: listModelAliases() }))
+modelAliasApiRoutes.get("/", (c) =>
+  c.json({ aliases: listModelAliases(actorOwnerUserId(c)) }),
+)
 
 modelAliasApiRoutes.post("/", async (c) => {
   try {
     const body = await readJsonBody<Partial<ModelAliasRule>>(c.req.raw)
-    return c.json({ alias: upsertModelAlias(body) }, 201)
+    return c.json({ alias: upsertModelAlias(body, actorOwnerUserId(c)) }, 201)
   } catch (error) {
     return c.json({ error: bodyError(error) }, 400)
   }
@@ -41,7 +44,9 @@ modelAliasApiRoutes.put("/", async (c) => {
       aliases = (body as { aliases: Array<Partial<ModelAliasRule>> }).aliases
     }
     if (!aliases) return c.json({ error: "aliases must be an array" }, 400)
-    return c.json({ aliases: replaceModelAliases(aliases) })
+    return c.json({
+      aliases: replaceModelAliases(aliases, actorOwnerUserId(c)),
+    })
   } catch (error) {
     return c.json({ error: bodyError(error) }, 400)
   }
@@ -51,7 +56,10 @@ modelAliasApiRoutes.put("/:id", async (c) => {
   try {
     const body = await readJsonBody<Partial<ModelAliasRule>>(c.req.raw)
     return c.json({
-      alias: upsertModelAlias({ ...body, id: c.req.param("id") }),
+      alias: upsertModelAlias(
+        { ...body, id: c.req.param("id") },
+        actorOwnerUserId(c),
+      ),
     })
   } catch (error) {
     return c.json({ error: bodyError(error) }, 400)
@@ -59,7 +67,7 @@ modelAliasApiRoutes.put("/:id", async (c) => {
 })
 
 modelAliasApiRoutes.delete("/:id", (c) => {
-  if (!deleteModelAlias(c.req.param("id"))) {
+  if (!deleteModelAlias(c.req.param("id"), actorOwnerUserId(c))) {
     return c.json({ error: "Alias not found" }, 404)
   }
   return c.body(null, 204)
@@ -67,10 +75,11 @@ modelAliasApiRoutes.delete("/:id", (c) => {
 
 modelAliasApiRoutes.post("/resolve", async (c) => {
   try {
+    const ownerId = actorOwnerUserId(c)
     const body = await readJsonBody<{ model?: string }>(c.req.raw)
     const model = body.model?.trim()
     if (!model) return c.json({ error: "model is required" }, 400)
-    const routing = resolveModelRouting(model)
+    const routing = resolveModelRouting(model, undefined, ownerId)
     const candidates = buildRouteTargets({
       connectionId: routing.connectionId,
       legacyProvider: routing.legacyProvider,
@@ -78,6 +87,7 @@ modelAliasApiRoutes.post("/resolve", async (c) => {
       publicModelId: routing.modelId,
       aliasRestriction: routing.aliasRestriction,
       onlyAvailable: false,
+      ownerUserId: ownerId,
     })
     return c.json({
       model,

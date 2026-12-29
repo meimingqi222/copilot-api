@@ -40,6 +40,7 @@ function usageView() {
       byAccount: {},
       byProvider: {},
       byUser: {},
+      byApiKey: {},
       byModel: {},
       timeSeries: [],
       period: { startDate: "", endDate: "" },
@@ -175,6 +176,14 @@ function usageView() {
 
     get sortedUserUsage() {
       return Object.entries(this.usageSummary.byUser || {}).sort(
+        ([, left], [, right]) => {
+          return (right.totalTokens || 0) - (left.totalTokens || 0)
+        },
+      )
+    },
+
+    get sortedApiKeyUsage() {
+      return Object.entries(this.usageSummary.byApiKey || {}).sort(
         ([, left], [, right]) => {
           return (right.totalTokens || 0) - (left.totalTokens || 0)
         },

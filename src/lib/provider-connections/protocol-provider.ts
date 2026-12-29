@@ -25,7 +25,10 @@ import {
   getConnectionProvider,
   readConnectionMetadata,
 } from "./connection-metadata"
-import { listProviderConnections } from "./state"
+import {
+  listProviderConnections,
+  listProviderConnectionsForOwner,
+} from "./state"
 
 /**
  * Protocol → ProviderId 反向映射(从 PROVIDER_PROTOCOL_MAP 派生)。
@@ -45,6 +48,14 @@ export function providerFromProtocol(
  */
 export function listAccountManagedConnections(): Array<ProviderConnection> {
   return listProviderConnections().filter((conn) =>
+    isAccountManagedConnection(conn),
+  )
+}
+
+export function listAccountManagedConnectionsForOwner(
+  ownerUserId?: string,
+): Array<ProviderConnection> {
+  return listProviderConnectionsForOwner(ownerUserId).filter((conn) =>
     isAccountManagedConnection(conn),
   )
 }

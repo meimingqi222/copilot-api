@@ -10,11 +10,11 @@ import { Hono } from "hono"
 import {
   createConnection,
   deleteConnection,
-  getProviderConnection,
+  getOwnedProviderConnection,
   isAccountManagedConnection,
   isAccountManagedProtocol,
   isProviderProtocol,
-  listProviderConnections,
+  listProviderConnectionsForOwner,
   type CreateCredentialInput,
   type ModelDiscoveryConfig,
   type ModelMapping,
@@ -22,6 +22,7 @@ import {
   updateConnection,
 } from "~/lib/provider-connections"
 import { refreshConnectionAvailability } from "~/lib/provider-connections/availability"
+import { actorOwnerUserId } from "~/lib/request-auth"
 import { readJsonBody } from "~/lib/request-body"
 import {
   normalizeNullableArray,
@@ -39,9 +40,9 @@ providerConnectionCrudRoutes.get("/", (c) => {
   // 列表请求时先 refresh 一次:把已过期的 cooldown / quota_exhausted
   // 自动恢复为 ready,让 WebUI 看到实时状态(否则限额过期后仍显示红色,
   // 必须手工点"测试"才能恢复)。
-  const connections = listProviderConnections().filter(
-    (conn) => !isAccountManagedConnection(conn),
-  )
+  const connections = listProviderConnectionsForOwner(
+    actorOwnerUserId(c),
+  ).filter((conn) => !isAccountManagedConnection(conn))
   for (const conn of connections) {
     refreshConnectionAvailability(conn)
   }
@@ -84,6 +85,7 @@ providerConnectionCrudRoutes.post("/", async (c) => {
   try {
     const connection = await createConnection({
       id,
+      ownerUserId: actorOwnerUserId(c),
       name,
       protocol,
       baseUrl,
@@ -123,7 +125,10 @@ providerConnectionCrudRoutes.post("/", async (c) => {
 })
 
 providerConnectionCrudRoutes.get("/:id", (c) => {
-  const connection = getProviderConnection(c.req.param("id"))
+  const connection = getOwnedProviderConnection(
+    c.req.param("id"),
+    actorOwnerUserId(c),
+  )
   if (!connection) return c.json({ error: "Not found" }, 404)
   return c.json({ connection: sanitizeConnection(connection) })
 })

@@ -19,9 +19,17 @@
  */
 
 import type { ProviderConnection } from "~/lib/provider-connections"
+import { state } from "~/lib/state"
 
 import { findClaudeBinary } from "./binary"
 import { ClaudeCliUnavailableError } from "./errors"
+
+function isOwnerAllowedClaudeCli(connection: ProviderConnection): boolean {
+  if (!connection.ownerUserId) return true
+  const owner = state.users.find((u) => u.id === connection.ownerUserId)
+  if (!owner) return true
+  return owner.role === "admin"
+}
 
 type ClaudeTransport = "cli" | "http"
 
@@ -44,7 +52,7 @@ export function isClaudeHttpForced(): boolean {
 export function resolveClaudeTransport(
   connection: ProviderConnection,
 ): ClaudeTransport {
-  if (isClaudeHttpForced()) {
+  if (isClaudeHttpForced() || !isOwnerAllowedClaudeCli(connection)) {
     return "http"
   }
   const explicit = explicitTransport(connection)

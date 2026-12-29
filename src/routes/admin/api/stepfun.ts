@@ -12,11 +12,12 @@ import { Hono } from "hono"
 
 import {
   accountManagedProvider,
-  getMutableProviderConnection,
+  getMutableOwnedProviderConnection,
   isAccountManagedConnection,
   persistProviderConnections,
 } from "~/lib/provider-connections"
 import { refreshManagedQuota } from "~/lib/quota/refresh"
+import { actorOwnerUserId } from "~/lib/request-auth"
 import { createLogger } from "~/lib/logger"
 import {
   claimStepfunCampaign,
@@ -30,8 +31,8 @@ export const stepfunApiRoutes = new Hono()
 
 const logger = createLogger("stepfun")
 
-function requireStepfunConnection(id: string) {
-  const connection = getMutableProviderConnection(id)
+function requireStepfunConnection(id: string, ownerUserId?: string) {
+  const connection = getMutableOwnedProviderConnection(id, ownerUserId)
   if (
     !connection
     || !isAccountManagedConnection(connection)
@@ -73,7 +74,10 @@ function errorResponse(error: unknown): {
 }
 
 stepfunApiRoutes.get("/claims/:id", async (c) => {
-  const connection = requireStepfunConnection(c.req.param("id"))
+  const connection = requireStepfunConnection(
+    c.req.param("id"),
+    actorOwnerUserId(c),
+  )
   if (!connection) return c.json({ error: "Account not found." }, 404)
   try {
     const state = await previewStepfunCampaign(connection)
@@ -94,7 +98,10 @@ stepfunApiRoutes.get("/claims/:id", async (c) => {
 })
 
 stepfunApiRoutes.post("/claims/:id/claim", async (c) => {
-  const connection = requireStepfunConnection(c.req.param("id"))
+  const connection = requireStepfunConnection(
+    c.req.param("id"),
+    actorOwnerUserId(c),
+  )
   if (!connection) return c.json({ error: "Account not found." }, 404)
   try {
     const result = await claimStepfunCampaign(connection)

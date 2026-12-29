@@ -31,7 +31,7 @@ import {
 } from "~/lib/usage-pricing-rounds"
 import { codexServiceTierCostMultiplier } from "~/lib/stats/service-tier-pricing"
 import { requestPerformanceSnapshot } from "~/lib/request-performance"
-import { incrementUserTokens } from "~/lib/users"
+import { incrementApiKeyTokens } from "~/lib/users"
 
 function stripConnectionIdPrefix(connectionId: string, model: string): string {
   const slashIndex = model.indexOf("/")
@@ -363,6 +363,7 @@ export function recordUsage(input: UsageRecordInput): void {
       connectionId: resolvedConnectionId,
       credentialId: resolvedCredentialId,
       userId: c.get("userId"),
+      apiKeyId: c.get("apiKeyId"),
       model: usageModel,
       provider,
       promptTokens,
@@ -422,9 +423,10 @@ async function trackUserTokenUsage(c: Context, tokens: number): Promise<void> {
   if (!userId) {
     return
   }
+  const apiKeyId = c.get("apiKeyId") as string | undefined
 
   try {
-    await incrementUserTokens(userId, tokens)
+    await incrementApiKeyTokens(userId, apiKeyId, tokens)
     logger.debug(`Tracked ${tokens} tokens for user ${userId}`)
   } catch (error) {
     logger.warn("Failed to track user token usage:", error)

@@ -54,18 +54,22 @@ export function affinityCacheKey(
   sessionId: string,
   modelId: string,
   protocol?: string,
+  ownerUserId?: string,
 ): string {
   const provider = protocol?.trim() || "any"
-  return `${provider}::${sessionId}::${modelId}`
+  const scopePrefix = ownerUserId ? `u:${ownerUserId}::` : ""
+  return `${scopePrefix}${provider}::${sessionId}::${modelId}`
 }
 
 /** A model-agnostic session key, for the cross-model affinity fallback. */
 export function affinitySessionKey(
   sessionId: string,
   protocol?: string,
+  ownerUserId?: string,
 ): string {
   const provider = protocol?.trim() || "any"
-  return `${provider}::${sessionId}`
+  const scopePrefix = ownerUserId ? `u:${ownerUserId}::` : ""
+  return `${scopePrefix}${provider}::${sessionId}`
 }
 
 export function getSessionAffinity(

@@ -83,6 +83,7 @@ interface ManagedConnectionRuntimeState {
  */
 export interface ManagedConnectionInput {
   id: string
+  ownerUserId?: string
   name: string
   provider: ProviderId
   credentials?: Record<string, unknown>
@@ -270,6 +271,7 @@ export function managedConnectionFromInput(
 
   return {
     id: input.id,
+    ...(input.ownerUserId ? { ownerUserId: input.ownerUserId } : {}),
     name: input.name,
     protocol,
     baseUrl,

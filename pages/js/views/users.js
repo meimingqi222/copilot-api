@@ -8,11 +8,22 @@ function usersView() {
     showModelsModal: false,
     showKeyModal: false,
     showEditModal: false,
+    showResetPasswordModal: false,
+    resetPasswordUser: null,
+    resetPasswordValue: "",
+    resetPasswordMustChange: true,
     newApiKey: "",
     selectedUser: null,
     selectedModels: [],
     editingUser: null,
-    newUser: { username: "", role: "user", quotaLimit: "0", allowedModels: [] },
+    newUser: {
+      username: "",
+      password: "",
+      mustChangePassword: true,
+      role: "user",
+      quotaLimit: "0",
+      allowedModels: [],
+    },
     modelSearch: "",
     modelSearchEdit: "",
 
@@ -56,6 +67,8 @@ function usersView() {
     openCreateModal() {
       this.newUser = {
         username: "",
+        password: "",
+        mustChangePassword: true,
         role: "user",
         quotaLimit: "0",
         allowedModels: [],
@@ -64,19 +77,60 @@ function usersView() {
     },
 
     async createUser() {
+      const username = this.newUser.username.trim()
+      if (!username) {
+        this.showToast(I18n.t("error.create"), "error")
+        return
+      }
+      if (!this.newUser.password || this.newUser.password.length < 6) {
+        this.showToast(I18n.t("account.password.tooShort"), "error")
+        return
+      }
       try {
         const res = await API.users.create({
-          ...this.newUser,
+          username,
+          password: this.newUser.password,
+          mustChangePassword: Boolean(this.newUser.mustChangePassword),
+          role: this.newUser.role,
           quotaLimit: this.parseQuotaToNumber(this.newUser.quotaLimit),
+          allowedModels: this.newUser.allowedModels,
         })
         this.showCreateModal = false
-        this.newApiKey = res.apiKey
-        this.showKeyModal = true
+        if (res.apiKey) {
+          this.newApiKey = res.apiKey
+          this.showKeyModal = true
+        }
         this.showToast(I18n.t("users.createSuccess"), "success")
         await this.load()
         this.$nextTick(() => refreshAdminIcons(this.$el))
-      } catch {
-        this.showToast(I18n.t("error.create"), "error")
+      } catch (error) {
+        this.showToast(error?.message || I18n.t("error.create"), "error")
+      }
+    },
+
+    openResetPasswordModal(user) {
+      this.resetPasswordUser = user
+      this.resetPasswordValue = ""
+      this.resetPasswordMustChange = true
+      this.showResetPasswordModal = true
+      this.$nextTick(() => refreshAdminIcons(this.$el))
+    },
+
+    async submitResetPassword() {
+      if (!this.resetPasswordUser) return
+      if (!this.resetPasswordValue || this.resetPasswordValue.length < 6) {
+        this.showToast(I18n.t("account.password.tooShort"), "error")
+        return
+      }
+      try {
+        await API.users.resetPassword(this.resetPasswordUser.id, {
+          password: this.resetPasswordValue,
+          mustChangePassword: Boolean(this.resetPasswordMustChange),
+        })
+        this.showResetPasswordModal = false
+        this.showToast(I18n.t("users.resetPasswordSuccess"), "success")
+      } catch (error) {
+        this.showToast(error?.message || I18n.t("error.update"), "error")
       }
     },
 
@@ -158,8 +212,8 @@ function usersView() {
         await API.users.delete(user.id)
         this.showToast(I18n.t("users.deleteSuccess"), "success")
         await this.load()
-      } catch {
-        this.showToast(I18n.t("error.delete"), "error")
+      } catch (error) {
+        this.showToast(error?.message || I18n.t("error.delete"), "error")
       }
     },
 

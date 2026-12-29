@@ -13,6 +13,11 @@ import {
   type TraceStage,
 } from "~/lib/log-store"
 import {
+  actorOwnerUserId,
+  hasAdminRole,
+  isRestrictedNonAdmin,
+} from "~/lib/request-auth"
+import {
   findPersistedRequestLog,
   iteratePersistedRequestLogs,
 } from "~/lib/request-log-persist"
@@ -28,13 +33,20 @@ import {
 
 export const logApiRoutes = new Hono()
 
-// Mounted under the existing authenticated admin API. These contain prompts.
+// Mounted under authenticated admin API; stream incidents contain raw prompts
+// and are restricted to admin accounts.
 logApiRoutes.get("/stream-incidents", async (c) => {
+  if (isRestrictedNonAdmin(c)) {
+    return c.json({ error: "Forbidden. Admin role required." }, 403)
+  }
   c.header("Cache-Control", "no-store")
   return c.json({ incidents: await listStreamIncidents() })
 })
 
 logApiRoutes.get("/:requestId/stream-incident", async (c) => {
+  if (isRestrictedNonAdmin(c)) {
+    return c.json({ error: "Forbidden. Admin role required." }, 403)
+  }
   c.header("Cache-Control", "no-store")
   const requestId = c.req.param("requestId")
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(requestId))
@@ -44,6 +56,14 @@ logApiRoutes.get("/:requestId/stream-incident", async (c) => {
       c.json(incident)
     : c.json({ error: "Stream incident unavailable or expired" }, 404)
 })
+
+function entryVisibleToActor(c: Context, entry: LogEntry | undefined): boolean {
+  const ownerId = actorOwnerUserId(c)
+  if (!ownerId) return true
+  if (!entry) return false
+  if (entry.userId === ownerId) return true
+  return hasAdminRole(c) && !entry.userId
+}
 
 function parseNumber(v: string | undefined): number | undefined {
   if (v === undefined || v === "") return undefined
@@ -77,7 +97,10 @@ function parseLogFilters(
   const statusMin = parseNumber(c.req.query("statusMin"))
   const statusMax = parseNumber(c.req.query("statusMax"))
   const status = parseNumber(c.req.query("status"))
+  const ownerId = actorOwnerUserId(c)
   return {
+    ...(ownerId ? { userId: ownerId, includeNullUserId: hasAdminRole(c) } : {}),
+    apiKeyId: c.req.query("apiKeyId") || undefined,
     level: level || undefined,
     search: search || undefined,
     endpoint: c.req.query("apiKind") ? endpoint || undefined : undefined,
@@ -157,6 +180,9 @@ logApiRoutes.get("/:requestId/bodies", async (c) => {
   const requestId = c.req.param("requestId")
   const entry =
     logStore.getById(requestId) ?? (await findPersistedRequestLog(requestId))
+  if (!entryVisibleToActor(c, entry)) {
+    return c.json({ error: "Log entry not found" }, 404)
+  }
   const dumped = await readDumpedRequestBodies(requestId)
   const wire = getFailureWire(requestId)
 
@@ -221,7 +247,9 @@ logApiRoutes.get("/:requestId", async (c) => {
   const requestId = c.req.param("requestId")
   const entry =
     logStore.getById(requestId) ?? (await findPersistedRequestLog(requestId))
-  if (!entry) return c.json({ error: "Log entry not found" }, 404)
+  if (!entry || !entryVisibleToActor(c, entry)) {
+    return c.json({ error: "Log entry not found" }, 404)
+  }
   return c.json(entry)
 })
 

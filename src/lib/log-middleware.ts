@@ -60,6 +60,8 @@ export const requestLogger = async (c: Context, next: Next) => {
     userAgent,
     userId: c.get("userId"),
     username: c.get("username"),
+    apiKeyId: c.get("apiKeyId"),
+    apiKeyName: c.get("apiKeyName"),
   })
   // Show the request on the live trace view the moment it opens, before
   // routing resolves and long before it finishes. 非 API 面不会走到收尾落盘，
@@ -152,6 +154,8 @@ export const requestLogger = async (c: Context, next: Next) => {
       message: finalized.message ?? `${c.req.method} ${c.req.path} ${status}`,
       userId: finalized.userId ?? c.get("userId"),
       username: finalized.username ?? c.get("username"),
+      apiKeyId: finalized.apiKeyId ?? c.get("apiKeyId"),
+      apiKeyName: finalized.apiKeyName ?? c.get("apiKeyName"),
       accountId: finalized.accountId ?? c.get("accountId"),
       statusCode: status,
       path: finalized.path ?? c.req.path,

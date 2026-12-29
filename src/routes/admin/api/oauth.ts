@@ -4,12 +4,14 @@ import { randomUUID } from "node:crypto"
 import type { ProviderConnection } from "~/lib/provider-connections"
 
 import { logger } from "~/lib/logger"
+import { matchesOwnerScope } from "~/lib/owner-scope"
 import {
   getConnectionProvider,
-  getMutableProviderConnection,
+  getMutableOwnedProviderConnection,
+  getOwnedProviderConnection,
   getProviderConnection,
   isAccountManagedConnection,
-  listAccountManagedConnections,
+  listAccountManagedConnectionsForOwner,
   persistProviderConnections,
   removeProviderConnection,
   setConnectionAuthStatus,
@@ -18,7 +20,9 @@ import {
   upsertProviderConnection,
 } from "~/lib/provider-connections"
 import { clearAccountRateLimitState } from "~/lib/rate-limit"
+import { actorOwnerUserId, isRestrictedNonAdmin } from "~/lib/request-auth"
 import { readJsonBody } from "~/lib/request-body"
+import { state } from "~/lib/state"
 import { refreshModelsForConnection } from "~/lib/utils"
 import { cancelConnectionTokenRefresh } from "~/services/copilot/token-refresh"
 import {
@@ -67,10 +71,16 @@ export const oauthApiRoutes = new Hono()
 
 const FLOW_TIMEOUT_MS = 15 * 60 * 1000
 
-function parseLabel(body: { label?: string }, provider: string): string {
+function parseLabel(
+  body: { label?: string },
+  provider: string,
+  ownerUserId?: string,
+): string {
   const trimmed = body.label?.trim()
-  // 使用 connection 原生列表生成默认 label(替代 listAccounts().length)
-  return trimmed || `${provider}-${listAccountManagedConnections().length + 1}`
+  return (
+    trimmed
+    || `${provider}-${listAccountManagedConnectionsForOwner(ownerUserId).length + 1}`
+  )
 }
 
 function parseProxyUrl(body: { proxyUrl?: string }): string | undefined {
@@ -113,24 +123,37 @@ function publicAccountForId(accountId: string) {
  */
 async function finalizeOAuthConnection(
   conn: ProviderConnection,
-  flow?: { reauthAccountId?: string },
+  flow?: { reauthAccountId?: string; ownerUserId?: string },
 ): Promise<ProviderConnection> {
-  // 原地重认证：把临时 connection 上的新凭据回填到目标 connection。
-  // 目标保留 id/name/priority/models/用量统计；仅凭据与 quota/auth 状态更新。
-  //
-  // A fresh sign-in for an account we already have is a re-authentication, not
-  // a second connection: two copies of one rotating refresh token would each
-  // refresh on their own and invalidate the other. Match on the account's
-  // identity (oauthAccountId, else email) — never the just-created connection.
+  if (flow?.ownerUserId) {
+    conn.ownerUserId = flow.ownerUserId
+  }
+  const ownerUser =
+    flow?.ownerUserId ?
+      state.users.find((u) => u.id === flow.ownerUserId)
+    : undefined
+  if (
+    ownerUser
+    && ownerUser.role !== "admin"
+    && getConnectionProvider(conn) === "claude"
+  ) {
+    conn.metadata = { ...conn.metadata, claudeTransport: "http" }
+  }
+
+  const ownedConnections = listAccountManagedConnectionsForOwner(
+    flow?.ownerUserId,
+  )
   const identityMatch =
     flow?.reauthAccountId ? undefined : (
       findConnectionByOAuthIdentity(
         getConnectionProvider(conn),
         connectionOAuthIdentity(conn),
+        ownedConnections,
       )
     )
   const reauthTarget =
-    flow?.reauthAccountId ? getMutableProviderConnection(flow.reauthAccountId)
+    flow?.reauthAccountId ?
+      getMutableOwnedProviderConnection(flow.reauthAccountId, flow.ownerUserId)
     : identityMatch && identityMatch.id !== conn.id ? identityMatch
     : undefined
   const finalized = reauthTarget ?? conn
@@ -289,17 +312,28 @@ oauthApiRoutes.post("/:provider/start", async (c) => {
     body = {}
   }
 
-  const manualCompletion = body.manual === true
+  const ownerUserId = actorOwnerUserId(c)
+  const isAdmin = !isRestrictedNonAdmin(c)
+  const strategy = getOAuthStrategy(provider)
+  if (!strategy) {
+    return c.json({ error: `Unsupported OAuth provider: ${provider}` }, 400)
+  }
 
-  // 原地重认证：校验目标账号存在、是 OAuth 账号且 provider 一致。
-  // 重认证 flow 与新建 flow 共享 provider 级互斥（同 provider 一次只能一个 flow）。
+  // Non-admin users always use manual callback completion (paste callback URL)
+  // for callback-based OAuth providers ("callback" / "pkce-callback") so they
+  // never contend for host loopback ports.
+  const isCallbackFlow =
+    strategy.flowType === "callback" || strategy.flowType === "pkce-callback"
+  const manualCompletion = body.manual === true || (!isAdmin && isCallbackFlow)
+
+  // 原地重认证：校验目标账号存在、归属当前用户且 provider 一致。
   let reauthAccountId: string | undefined
   const rawReauthId =
     typeof body.reauthAccountId === "string" ?
       body.reauthAccountId.trim()
     : undefined
   if (rawReauthId) {
-    const target = getProviderConnection(rawReauthId)
+    const target = getOwnedProviderConnection(rawReauthId, ownerUserId)
     if (!target || !isAccountManagedConnection(target)) {
       return c.json({ error: "Reauth target account not found." }, 404)
     }
@@ -309,11 +343,7 @@ oauthApiRoutes.post("/:provider/start", async (c) => {
     reauthAccountId = target.id
   }
 
-  // 正在兑换 token 的 flow 不能被打断；残留的 pending flow（浏览器侧丢了
-  // flowId、或管理端会话在重启后失效导致 poll 拿不到结果）必须可被替换，否则
-  // 用户会永久卡在 "already in progress"，只能等 15 分钟 TTL 过期——重启也
-  // 不解决（flow 落盘在 pending_oauth_flows.json）。
-  const staleFlow = findReplaceableOAuthFlowForProvider(provider)
+  const staleFlow = findReplaceableOAuthFlowForProvider(provider, ownerUserId)
   if (staleFlow) {
     const ageSeconds =
       staleFlow.createdAt ?
@@ -328,14 +358,14 @@ oauthApiRoutes.post("/:provider/start", async (c) => {
     removeOAuthFlow(staleFlow.id)
   }
 
-  if (hasActiveOAuthFlowForProvider(provider)) {
+  if (hasActiveOAuthFlowForProvider(provider, ownerUserId)) {
     return c.json(
       { error: `An OAuth flow for ${provider} is already in progress.` },
       409,
     )
   }
 
-  const label = parseLabel(body, provider)
+  const label = parseLabel(body, provider, ownerUserId)
   const proxyUrl = parseProxyUrl(body)
   const region =
     typeof body.region === "string" && body.region.trim() ?
@@ -344,18 +374,17 @@ oauthApiRoutes.post("/:provider/start", async (c) => {
   const flowId = randomUUID()
   const expiresAt = Date.now() + FLOW_TIMEOUT_MS
 
-  const strategy = getOAuthStrategy(provider)
-  if (!strategy) {
-    return c.json({ error: `Unsupported OAuth provider: ${provider}` }, 400)
-  }
   const start = await strategy.start({ proxyUrl, region })
 
-  // Check after the await and register without yielding: simultaneous starts
-  // must not both claim a shared listener, even in manual completion mode.
   const callbackPort = getBuiltinProviderModule(provider)?.callback?.port
   if (
-    callbackPort !== undefined
-    && hasActiveOAuthFlowForCallbackPort(callbackPort)
+    strategy.flowType !== "device"
+    && strategy.flowType !== "paste"
+    && callbackPort !== undefined
+    && hasActiveOAuthFlowForCallbackPort(callbackPort, {
+      ownerUserId,
+      manualCompletion,
+    })
   ) {
     return c.json(
       {
@@ -367,6 +396,8 @@ oauthApiRoutes.post("/:provider/start", async (c) => {
 
   registerOAuthFlow({
     id: flowId,
+    ...(ownerUserId ? { ownerUserId } : {}),
+    manualCompletion,
     provider,
     label,
     status: "pending",
@@ -482,12 +513,14 @@ oauthApiRoutes.post("/:provider/complete", async (c) => {
     return c.json({ error: "flowId and code (or callback) are required." }, 400)
   }
 
+  const ownerUserId = actorOwnerUserId(c)
   // Multi-hop sign-in: an intermediate address yields the next page to open.
   const multiHop = getOAuthStrategy(provider)
   const pendingFlow = getOAuthFlow(flowId)
   if (
     multiHop?.advance
     && pendingFlow?.provider === provider
+    && matchesOwnerScope(pendingFlow.ownerUserId, ownerUserId)
     && pendingFlow.status === "pending"
   ) {
     try {
@@ -530,7 +563,11 @@ oauthApiRoutes.post("/:provider/complete", async (c) => {
   }
 
   const flow = getOAuthFlow(flowId)
-  if (!flow || flow.provider !== provider) {
+  if (
+    !flow
+    || flow.provider !== provider
+    || !matchesOwnerScope(flow.ownerUserId, ownerUserId)
+  ) {
     return c.json({ error: `Unknown ${provider} OAuth flow.` }, 404)
   }
 
@@ -614,7 +651,11 @@ oauthApiRoutes.post("/:provider/cancel", async (c) => {
   }
 
   const flow = getOAuthFlow(flowId)
-  if (!flow || flow.provider !== provider) {
+  if (
+    !flow
+    || flow.provider !== provider
+    || !matchesOwnerScope(flow.ownerUserId, actorOwnerUserId(c))
+  ) {
     return c.json({ error: `Unknown ${provider} OAuth flow.` }, 404)
   }
 
@@ -635,7 +676,11 @@ oauthApiRoutes.get("/:provider/poll/:flowId", (c) => {
   }
 
   const flow = getOAuthFlow(flowId)
-  if (!flow || flow.provider !== provider) {
+  if (
+    !flow
+    || flow.provider !== provider
+    || !matchesOwnerScope(flow.ownerUserId, actorOwnerUserId(c))
+  ) {
     return c.json({ error: `Unknown ${provider} OAuth flow.` }, 404)
   }
 

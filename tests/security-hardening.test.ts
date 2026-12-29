@@ -283,6 +283,7 @@ describe("security headers and cors", () => {
 describe("admin totp second factor", () => {
   beforeEach(() => {
     statsStore.clearUsageStatsForTest()
+    state.users = []
     state.adminPassword = "totp-test-password"
     state.legacyApiKey = undefined
     clearAdminAuth()
@@ -292,6 +293,7 @@ describe("admin totp second factor", () => {
 
   afterEach(() => {
     statsStore.clearUsageStatsForTest()
+    state.users = originalUsers
     state.adminPassword = originalAdminPassword
     state.legacyApiKey = originalApiKey
     clearAdminAuth()

@@ -41,25 +41,28 @@ export interface GroupSelectOptions {
    * this to learn the provider a guard sees before a classifier has answered;
    * the real selection happens once afterwards.
    */
+  /** Owning user ID scoping all candidate pools and affinity keys. */
+  ownerUserId?: string
   advanceRoundRobin?: boolean
 }
 
 /** Every candidate a group's members resolve to, in member order. */
 export function buildGroupRouteTargets(
   members: Array<string>,
-  options: Pick<GroupSelectOptions, "endpoint" | "compact"> & {
+  options: Pick<GroupSelectOptions, "endpoint" | "compact" | "ownerUserId"> & {
     onlyAvailable?: boolean
   },
 ): Array<RouteTarget> {
   const out: Array<RouteTarget> = []
   for (const member of members) {
     const { model } = splitMember(member)
-    const routing = resolveModelRouting(model)
+    const routing = resolveModelRouting(model, undefined, options.ownerUserId)
     out.push(
       ...buildRouteTargetsForRouting(routing, {
         endpoint: options.endpoint,
         compact: options.compact,
         onlyAvailable: options.onlyAvailable ?? false,
+        ownerUserId: options.ownerUserId,
       }).map((target) => ({ ...target, groupMember: member })),
     )
   }
@@ -98,6 +101,7 @@ export function selectGroupRouteTarget(
         rebindAffinity: options.rebindAffinity,
         commitAffinity: options.commitAffinity,
         affinityMode: options.affinityMode,
+        ownerUserId: options.ownerUserId,
         advanceRoundRobin: options.advanceRoundRobin,
       },
     )

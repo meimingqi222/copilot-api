@@ -13,10 +13,11 @@ import { Hono } from "hono"
 
 import {
   accountManagedProvider,
-  getMutableProviderConnection,
+  getMutableOwnedProviderConnection,
   isAccountManagedConnection,
   persistProviderConnections,
 } from "~/lib/provider-connections"
+import { actorOwnerUserId, isRestrictedNonAdmin } from "~/lib/request-auth"
 import { readJsonBody } from "~/lib/request-body"
 import { createLogger } from "~/lib/logger"
 import { refreshManagedQuota } from "~/lib/quota/refresh"
@@ -68,8 +69,8 @@ function claimErrorBody(error: unknown): {
   }
 }
 
-function requireZcodeConnection(id: string) {
-  const connection = getMutableProviderConnection(id)
+function requireZcodeConnection(id: string, ownerUserId?: string) {
+  const connection = getMutableOwnedProviderConnection(id, ownerUserId)
   if (
     !connection
     || !isAccountManagedConnection(connection)
@@ -80,14 +81,25 @@ function requireZcodeConnection(id: string) {
   return connection
 }
 
-zcodeApiRoutes.get("/captcha", (c) => c.json({ browser: zcodeBrowserStatus() }))
+zcodeApiRoutes.get("/captcha", (c) => {
+  if (isRestrictedNonAdmin(c)) {
+    return c.json({ error: "Forbidden. Admin role required." }, 403)
+  }
+  return c.json({ browser: zcodeBrowserStatus() })
+})
 
-zcodeApiRoutes.post("/captcha/install", (c) =>
-  c.json({ browser: startZcodeBrowserInstall() }),
-)
+zcodeApiRoutes.post("/captcha/install", (c) => {
+  if (isRestrictedNonAdmin(c)) {
+    return c.json({ error: "Forbidden. Admin role required." }, 403)
+  }
+  return c.json({ browser: startZcodeBrowserInstall() })
+})
 
 zcodeApiRoutes.post("/claims/:id/preview", async (c) => {
-  const connection = requireZcodeConnection(c.req.param("id"))
+  const connection = requireZcodeConnection(
+    c.req.param("id"),
+    actorOwnerUserId(c),
+  )
   if (!connection) return c.json({ error: "Account not found." }, 404)
   if (!zcodeSessionJwt(connection)) {
     return c.json(
@@ -130,7 +142,10 @@ zcodeApiRoutes.post("/claims/:id/preview", async (c) => {
 })
 
 zcodeApiRoutes.post("/claims/:id/claim", async (c) => {
-  const connection = requireZcodeConnection(c.req.param("id"))
+  const connection = requireZcodeConnection(
+    c.req.param("id"),
+    actorOwnerUserId(c),
+  )
   if (!connection) return c.json({ error: "Account not found." }, 404)
 
   let body: Record<string, unknown> = {}

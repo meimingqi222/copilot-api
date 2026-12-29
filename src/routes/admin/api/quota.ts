@@ -5,11 +5,11 @@ import {
   accountManagedProvider,
   getConnectionQuotaInfo,
   getConnectionQuotaState,
-  getMutableProviderConnection,
-  getProviderConnection,
+  getMutableOwnedProviderConnection,
+  getOwnedProviderConnection,
   isAccountManagedConnection,
   isOAuthConnection,
-  listAccountManagedConnections,
+  listAccountManagedConnectionsForOwner,
   persistProviderConnections,
 } from "~/lib/provider-connections"
 import { listModelCooldownsForConnection } from "~/lib/model-cooldown"
@@ -18,6 +18,7 @@ import { refreshManagedQuota } from "~/lib/quota/refresh"
 import { canResetCodexQuota, buildCodexQuotaMeta } from "~/lib/quota/codex"
 import { enrichQuotaInfoForResponse } from "~/lib/quota/cycles"
 import { resetCodexQuotaForConnection } from "~/lib/quota/codex-reset"
+import { actorOwnerUserId } from "~/lib/request-auth"
 import { upgradeOAuthConnectionLabels } from "~/services/oauth/account-label"
 import { initializeProviderRegistry } from "~/services/providers"
 import { readZcodeClaimState } from "~/services/zcode/claim"
@@ -34,9 +35,8 @@ export const quotaApiRoutes = new Hono()
  * Derive the "active" account: the first enabled account by priority order.
  * Replaces the legacy state.activeAccountIndex concept.
  */
-function getActiveAccountId(): string | undefined {
-  // 使用 connection 原生列表(替代 listAccounts())
-  const enabled = listAccountManagedConnections()
+function getActiveAccountId(ownerUserId?: string): string | undefined {
+  const enabled = listAccountManagedConnectionsForOwner(ownerUserId)
     .filter((c) => c.enabled)
     .sort((a, b) => a.priority - b.priority)
   return enabled[0]?.id
@@ -44,13 +44,12 @@ function getActiveAccountId(): string | undefined {
 
 quotaApiRoutes.get("/", async (c) => {
   initializeProviderRegistry()
-  // 使用 connection 原生列表(替代 listAccounts())
-  const connections = listAccountManagedConnections()
-  // OAuth label 升级:直接操作 connection,不再经由 Account 快照
+  const ownerId = actorOwnerUserId(c)
+  const connections = listAccountManagedConnectionsForOwner(ownerId)
   if (upgradeOAuthConnectionLabels(connections)) {
     await persistProviderConnections()
   }
-  const activeAccountId = getActiveAccountId()
+  const activeAccountId = getActiveAccountId(ownerId)
   const response = connections.map((conn) => {
     const availability = getConnectionAvailabilityForAdmin(conn)
     // 使用 connectionSubtitle(isOAuthConnection + getOAuthAccountSubtitle 的 compat 封装)
@@ -85,18 +84,18 @@ quotaApiRoutes.get("/", async (c) => {
   return c.json({ accounts: response })
 })
 
-// Force-refresh all account quotas from GitHub Copilot API
+// Force-refresh all account quotas owned by the caller
 quotaApiRoutes.post("/refresh", async (c) => {
   initializeProviderRegistry()
+  const ownerId = actorOwnerUserId(c)
   const results = []
   const errors = []
 
-  // 使用 connection 原生列表(替代 listAccounts())
-  for (const conn of listAccountManagedConnections()) {
+  for (const conn of listAccountManagedConnectionsForOwner(ownerId)) {
     const provider = accountManagedProvider(conn)
     try {
       const runtime = getProviderRuntime(provider)
-      const mutableConn = getMutableProviderConnection(conn.id)
+      const mutableConn = getMutableOwnedProviderConnection(conn.id, ownerId)
       if (runtime.refreshQuota && mutableConn) {
         await refreshManagedQuota(mutableConn, { force: true })
       } else if (provider === "copilot") {
@@ -128,15 +127,15 @@ quotaApiRoutes.post("/refresh", async (c) => {
 quotaApiRoutes.post("/:id/refresh", async (c) => {
   initializeProviderRegistry()
   const id = c.req.param("id")
-  // 使用 connection 原生访问器(替代 getAccount())
-  const conn = getProviderConnection(id)
+  const ownerId = actorOwnerUserId(c)
+  const conn = getOwnedProviderConnection(id, ownerId)
   if (!conn || !isAccountManagedConnection(conn)) {
     return c.json({ error: "Account not found." }, 404)
   }
 
   const provider = accountManagedProvider(conn)
   const runtime = getProviderRuntime(provider)
-  const mutableConn = getMutableProviderConnection(id)
+  const mutableConn = getMutableOwnedProviderConnection(id, ownerId)
   if (!mutableConn || !runtime.supports(mutableConn, "quota")) {
     return c.json({ error: "Quota is not supported for this provider." }, 400)
   }
@@ -177,14 +176,13 @@ quotaApiRoutes.post("/:id/refresh", async (c) => {
 quotaApiRoutes.post("/:id/reset", async (c) => {
   initializeProviderRegistry()
   const id = c.req.param("id")
-  // 使用 connection 原生访问器(替代 getAccount())
-  const conn = getProviderConnection(id)
+  const ownerId = actorOwnerUserId(c)
+  const conn = getOwnedProviderConnection(id, ownerId)
   if (!conn || !isAccountManagedConnection(conn)) {
     return c.json({ error: "Account not found." }, 404)
   }
 
   const provider = accountManagedProvider(conn)
-  // 使用 isOAuthConnection 替代 isOAuthAccount;codex 是 OAuth provider
   if (!isOAuthConnection(conn) || provider !== "codex") {
     return c.json(
       { error: "Quota reset is only supported for Codex accounts." },
@@ -193,12 +191,11 @@ quotaApiRoutes.post("/:id/reset", async (c) => {
   }
 
   const runtime = getProviderRuntime(provider)
-  const resetConn = getProviderConnection(id)
+  const resetConn = getOwnedProviderConnection(id, ownerId)
   if (!resetConn || !runtime.supports(resetConn, "quota")) {
     return c.json({ error: "Quota is not supported for this provider." }, 400)
   }
 
-  // quotaInfo.details._codexMeta 仍需从 connection 读取
   const quotaInfo = getConnectionQuotaInfo(conn)
   const existingMeta = quotaInfo?.details?._codexMeta as
     | ReturnType<typeof buildCodexQuotaMeta>
@@ -211,7 +208,7 @@ quotaApiRoutes.post("/:id/reset", async (c) => {
   }
 
   try {
-    const connection = getMutableProviderConnection(conn.id)
+    const connection = getMutableOwnedProviderConnection(conn.id, ownerId)
     if (!connection) {
       return c.json({ error: "Connection not found." }, 404)
     }

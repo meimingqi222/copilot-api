@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 
+import { __resetProviderConnectionsForTest } from "~/lib/provider-connections"
 import { state } from "~/lib/state"
 import { statsStore } from "~/lib/stats-store"
 import { createUserSync, isUserAllowedModel, type User } from "~/lib/users"
@@ -14,6 +15,7 @@ let apiKey = ""
 
 beforeEach(() => {
   statsStore.clearUsageStatsForTest()
+  __resetProviderConnectionsForTest()
   state.users = []
   state.legacyApiKey = undefined
   state.adminPassword = undefined
@@ -25,6 +27,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  __resetProviderConnectionsForTest()
   state.users = originalUsers
   state.models = originalModels
   state.legacyApiKey = originalApiKey

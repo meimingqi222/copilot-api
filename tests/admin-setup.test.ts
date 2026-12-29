@@ -15,10 +15,12 @@ import {
 
 const originalAdminPassword = state.adminPassword
 const originalApiKey = state.legacyApiKey
+const originalUsers = state.users
 
 describe("admin password setup flow", () => {
   beforeEach(() => {
     statsStore.clearUsageStatsForTest()
+    state.users = []
     state.adminPassword = undefined
     state.legacyApiKey = undefined
     clearAdminAuth()
@@ -27,6 +29,7 @@ describe("admin password setup flow", () => {
 
   afterEach(() => {
     statsStore.clearUsageStatsForTest()
+    state.users = originalUsers
     state.adminPassword = originalAdminPassword
     state.legacyApiKey = originalApiKey
     clearAdminAuth()

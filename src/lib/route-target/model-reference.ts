@@ -20,9 +20,8 @@ import { isProviderId, type ProviderId } from "~/lib/provider-config"
 import { logger } from "~/lib/logger"
 import {
   accountManagedModelPrefix,
-  getProviderConnection,
-  listAccountManagedConnections,
-  listProviderConnections,
+  listAccountManagedConnectionsForOwner,
+  listProviderConnectionsForOwner,
 } from "~/lib/provider-connections"
 import { parseThinkingModel } from "~/lib/thinking"
 
@@ -47,7 +46,11 @@ export interface ResolvedModelRouting {
   aliasRestriction?: ModelAliasRestriction
 }
 
-export function parseModelRef(modelId: string): ParsedModelRef {
+export function parseModelRef(
+  modelId: string,
+  connections?: Array<ProviderConnection>,
+  ownerUserId?: string,
+): ParsedModelRef {
   const trimmed = parseThinkingModel(modelId).model
   const slashIndex = trimmed.indexOf("/")
   if (slashIndex <= 0) {
@@ -56,15 +59,15 @@ export function parseModelRef(modelId: string): ParsedModelRef {
 
   const prefix = trimmed.slice(0, slashIndex)
   const rest = trimmed.slice(slashIndex + 1)
+  const pool = connections ?? listProviderConnectionsForOwner(ownerUserId)
 
   // 1) 优先匹配已注册 connection(大小写敏感优先,fallback 不敏感)
-  if (getProviderConnection(prefix)) {
-    return { connectionId: prefix, modelId: rest }
+  const exactMatch = pool.find((c) => c.id === prefix)
+  if (exactMatch) {
+    return { connectionId: exactMatch.id, modelId: rest }
   }
   const lower = prefix.toLowerCase()
-  const ciMatch = listProviderConnections().find(
-    (c) => c.id.toLowerCase() === lower,
-  )
+  const ciMatch = pool.find((c) => c.id.toLowerCase() === lower)
   if (ciMatch) {
     return { connectionId: ciMatch.id, modelId: rest }
   }
@@ -168,9 +171,13 @@ function warnLegacyProviderPrefix(provider: ProviderId, modelId: string): void {
 
 export function resolveModelRouting(
   modelId: string,
-  connections: Array<ProviderConnection> = listAccountManagedConnections(),
+  connections?: Array<ProviderConnection>,
+  ownerUserId?: string,
 ): ResolvedModelRouting {
-  const ref = parseModelRef(modelId)
+  const scopedAll = connections ?? listProviderConnectionsForOwner(ownerUserId)
+  const scopedManaged =
+    connections ?? listAccountManagedConnectionsForOwner(ownerUserId)
+  const ref = parseModelRef(modelId, scopedAll, ownerUserId)
   const baseModelId = parseThinkingModel(modelId).model
   let accountPrefix: string | undefined
   let aliasModelId = ref.modelId
@@ -180,7 +187,7 @@ export function resolveModelRouting(
     const rest = slashIndex > 0 ? baseModelId.slice(slashIndex + 1).trim() : ""
     const matchingConnection =
       rest ?
-        connections.find(
+        scopedManaged.find(
           (connection) =>
             accountManagedModelPrefix(connection).toLowerCase()
             === prefix.toLowerCase(),
@@ -191,7 +198,7 @@ export function resolveModelRouting(
       aliasModelId = rest
     }
   }
-  const alias = resolveModelAlias(aliasModelId, ref.connectionId)
+  const alias = resolveModelAlias(aliasModelId, ref.connectionId, ownerUserId)
   if (ref.connectionId || ref.legacyProvider) {
     if (ref.legacyProvider) {
       warnLegacyProviderPrefix(ref.legacyProvider, modelId)

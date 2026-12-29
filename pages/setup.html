@@ -29,10 +29,27 @@
       <!-- Form -->
       <form
         @submit.prevent="setup()"
-        class="space-y-6"
+        class="space-y-5"
         method="post"
         action="/admin/setup"
       >
+        <div>
+          <label
+            class="block text-left text-sm text-[var(--apple-text-secondary)] mb-2 ml-1"
+          >
+            <span x-text="t('setup.username')"></span>
+          </label>
+          <input
+            x-model="username"
+            type="text"
+            name="username"
+            id="username"
+            class="input text-center text-lg"
+            :placeholder="t('setup.usernamePlaceholder')"
+            autocomplete="username"
+          />
+        </div>
+
         <div>
           <label
             class="block text-left text-sm text-[var(--apple-text-secondary)] mb-2 ml-1"
@@ -119,24 +136,28 @@
       const translations = {
         zh: {
           "setup.title": "初始设置",
-          "setup.subtitle": "设置 Copilot API 管理控制台密码",
+          "setup.subtitle": "创建首个管理员账号",
+          "setup.username": "管理员用户名",
+          "setup.usernamePlaceholder": "默认 admin",
           "setup.password": "管理密码",
           "setup.passwordPlaceholder": "请输入至少 6 位密码",
           "setup.confirmPassword": "确认密码",
           "setup.confirmPlaceholder": "再次输入密码",
-          "setup.submit": "设置密码并登录",
+          "setup.submit": "创建并登录",
           "setup.error.mismatch": "两次输入的密码不一致",
           "setup.error.tooShort": "密码长度不能少于 6 位",
           loading: "加载中...",
         },
         en: {
           "setup.title": "Initial Setup",
-          "setup.subtitle": "Set the Copilot API Admin Console password",
+          "setup.subtitle": "Create the initial administrator account",
+          "setup.username": "Admin Username",
+          "setup.usernamePlaceholder": "Default: admin",
           "setup.password": "Admin Password",
           "setup.passwordPlaceholder": "Enter at least 6 characters",
           "setup.confirmPassword": "Confirm Password",
           "setup.confirmPlaceholder": "Enter the password again",
-          "setup.submit": "Set Password & Sign In",
+          "setup.submit": "Create & Sign In",
           "setup.error.mismatch": "Passwords do not match",
           "setup.error.tooShort": "Password must be at least 6 characters",
           loading: "Loading...",
@@ -145,6 +166,7 @@
 
       function setupApp() {
         return {
+          username: "admin",
           password: "",
           confirmPassword: "",
           loading: false,
@@ -195,7 +217,10 @@
                 headers: {
                   "Content-Type": "application/x-www-form-urlencoded",
                 },
-                body: new URLSearchParams({ password: this.password }),
+                body: new URLSearchParams({
+                  username: this.username.trim() || "admin",
+                  password: this.password,
+                }),
               })
 
               if (res.ok) {

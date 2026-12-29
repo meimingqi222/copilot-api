@@ -170,6 +170,30 @@
         </nav>
 
         <div class="p-3 border-t border-[var(--apple-gray-5)] space-y-2">
+          <!-- Current User Profile -->
+          <div
+            x-show="currentUser"
+            class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-[var(--apple-bg-secondary)]"
+          >
+            <div class="min-w-0">
+              <div
+                class="text-xs font-medium truncate"
+                x-text="currentUser?.username || ''"
+              ></div>
+              <div
+                class="text-[11px] text-[var(--apple-text-tertiary)]"
+                x-text="currentUser ? t('users.role.' + currentUser.role) : ''"
+              ></div>
+            </div>
+            <button
+              @click="openPasswordModal()"
+              class="btn-icon"
+              :title="t('account.changePassword')"
+            >
+              <i data-lucide="lock" class="w-4 h-4"></i>
+            </button>
+          </div>
+
           <!-- Language Switcher -->
           <div class="lang-switcher">
             <button
@@ -952,8 +976,8 @@
           </div>
         </template>
 
-        <!-- Users (API Keys) View -->
-        <template x-if="initialized && visitedViews['users']">
+        <!-- Users Management View (Admin Only) -->
+        <template x-if="initialized && isAdmin && visitedViews['users']">
           <div
             x-show="currentView === 'users'"
             x-data="usersView()"
@@ -998,6 +1022,11 @@
                     <th class="text-left p-3" x-text="t('users.username')"></th>
                     <th class="text-left p-3" x-text="t('users.role')"></th>
                     <th class="text-left p-3" x-text="t('users.status')"></th>
+                    <th
+                      class="text-left p-3"
+                      x-text="t('users.connections')"
+                    ></th>
+                    <th class="text-left p-3" x-text="t('users.apiKeys')"></th>
                     <th class="text-left p-3" x-text="t('users.quota')"></th>
                     <th class="text-left p-3" x-text="t('users.used')"></th>
                     <th class="text-left p-3" x-text="t('users.models')"></th>
@@ -1025,6 +1054,14 @@
                           x-text="t(user.enabled ? 'users.status.enabled' : 'users.status.disabled')"
                         ></span>
                       </td>
+                      <td
+                        class="p-3 text-[var(--apple-text-secondary)]"
+                        x-text="user.connectionCount ?? 0"
+                      ></td>
+                      <td
+                        class="p-3 text-[var(--apple-text-secondary)]"
+                        x-text="user.apiKeyCount ?? 0"
+                      ></td>
                       <td
                         class="p-3"
                         x-text="user.quotaLimit === 0 ? t('quota.unlimited') : formatTokens(user.quotaLimit)"
@@ -1080,11 +1117,11 @@
                             ></i>
                           </button>
                           <button
-                            @click="resetKey(user)"
+                            @click="openResetPasswordModal(user)"
                             class="btn-icon"
-                            :title="t('users.resetKey')"
+                            :title="t('users.resetPassword')"
                           >
-                            <i data-lucide="key" class="w-4 h-4"></i>
+                            <i data-lucide="lock" class="w-4 h-4"></i>
                           </button>
                           <button
                             @click="deleteUser(user)"
@@ -1136,6 +1173,27 @@
                       placeholder="e.g. alice"
                     />
                   </div>
+                  <div>
+                    <label
+                      class="form-label"
+                      x-text="t('users.initialPassword')"
+                    ></label>
+                    <input
+                      x-model="newUser.password"
+                      type="password"
+                      class="form-input"
+                      :placeholder="t('users.passwordPlaceholder')"
+                      autocomplete="new-password"
+                    />
+                  </div>
+                  <label class="flex items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      class="form-checkbox"
+                      x-model="newUser.mustChangePassword"
+                    />
+                    <span x-text="t('users.mustChangePassword')"></span>
+                  </label>
                   <div>
                     <label
                       class="form-label"
@@ -1500,6 +1558,64 @@
                     @click="showKeyModal = false"
                     class="btn btn-secondary"
                     x-text="t('done')"
+                  ></button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Reset Password Modal -->
+            <div
+              x-show="showResetPasswordModal"
+              class="modal-overlay"
+              @click.self="showResetPasswordModal = false"
+              x-cloak
+            >
+              <div class="modal" style="max-width: 440px">
+                <div class="modal-header">
+                  <h3
+                    class="text-title-3"
+                    x-text="t('users.resetPasswordTitle', { name: resetPasswordUser?.username || '' })"
+                  ></h3>
+                  <button
+                    @click="showResetPasswordModal = false"
+                    class="btn-icon"
+                  >
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                  </button>
+                </div>
+                <div class="modal-body space-y-4">
+                  <div>
+                    <label
+                      class="form-label"
+                      x-text="t('users.newPassword')"
+                    ></label>
+                    <input
+                      x-model="resetPasswordValue"
+                      type="password"
+                      class="form-input"
+                      :placeholder="t('users.passwordPlaceholder')"
+                      autocomplete="new-password"
+                    />
+                  </div>
+                  <label class="flex items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      class="form-checkbox"
+                      x-model="resetPasswordMustChange"
+                    />
+                    <span x-text="t('users.mustChangePassword')"></span>
+                  </label>
+                </div>
+                <div class="modal-footer">
+                  <button
+                    @click="showResetPasswordModal = false"
+                    class="btn btn-secondary"
+                    x-text="t('cancel')"
+                  ></button>
+                  <button
+                    @click="submitResetPassword()"
+                    class="btn btn-primary"
+                    x-text="t('save')"
                   ></button>
                 </div>
               </div>
@@ -2562,7 +2678,7 @@
                       :key="field.key"
                     >
                       <div
-                        x-show="!(isReauthFlow() && field.key === 'importCli')"
+                        x-show="!(field.key === 'importCli' && (isReauthFlow() || !isAdmin))"
                       >
                         <label
                           class="form-label"
@@ -4434,6 +4550,53 @@
                       x-text="'$' + (usageSummary.totals?.cost || 0).toFixed(4)"
                     ></p>
                   </div>
+                </div>
+              </div>
+
+              <!-- API Key Usage strip -->
+              <div class="card p-6 mb-8" x-show="sortedApiKeyUsage.length">
+                <div class="flex items-center justify-between mb-4">
+                  <h3 class="text-title-2" x-text="t('usage.apiKeyUsage')"></h3>
+                  <span
+                    class="text-xs text-[var(--apple-text-secondary)]"
+                    x-text="sortedApiKeyUsage.length + ' keys'"
+                  ></span>
+                </div>
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <template
+                    x-for="[keyId, data] in sortedApiKeyUsage"
+                    :key="keyId"
+                  >
+                    <div
+                      class="rounded-xl border border-[var(--apple-gray-5)] bg-[var(--apple-bg-secondary)] p-3 min-w-0"
+                    >
+                      <p
+                        class="font-medium text-sm truncate"
+                        :title="data.name"
+                        x-text="data.name"
+                      ></p>
+                      <p
+                        class="font-mono text-[11px] text-[var(--apple-text-tertiary)] truncate"
+                        x-text="data.keyPrefix || ''"
+                      ></p>
+                      <p
+                        class="text-lg font-bold mt-1"
+                        x-text="formatTokens(data.totalTokens)"
+                      ></p>
+                      <p
+                        class="text-xs text-[var(--apple-text-secondary)] mt-1"
+                      >
+                        <span
+                          x-text="(data.requests || 0) + ' ' + t('usage.requests')"
+                        ></span>
+                        <span class="mx-1">·</span>
+                        <span
+                          class="text-[var(--apple-blue)]"
+                          x-text="'$' + (data.cost || 0).toFixed(4)"
+                        ></span>
+                      </p>
+                    </div>
+                  </template>
                 </div>
               </div>
 
@@ -7843,6 +8006,7 @@
               </div>
               <div class="page-actions">
                 <button
+                  x-show="isAdmin"
                   @click="$dispatch('open-diagnostic-bundle')"
                   class="btn btn-secondary text-xs px-3"
                 >
@@ -7878,7 +8042,7 @@
             <!-- 日志与诊断 tabs -->
             <div class="flex gap-1 mb-5 border-b border-[var(--apple-gray-5)]">
               <template
-                x-for="tab in ['requests', 'system', 'status']"
+                x-for="tab in (isAdmin ? ['requests', 'system', 'status'] : ['requests'])"
                 :key="tab"
               >
                 <button
@@ -8830,7 +8994,15 @@
             style="display: none"
           ></div>
         </template>
-        <template x-if="initialized && visitedViews['redaction']">
+        <template x-if="initialized && visitedViews['api-keys']">
+          <div
+            x-show="currentView === 'api-keys'"
+            x-init="loadPartial($el)"
+            data-partial="partials/api-keys.html?v=0.1.0"
+            style="display: none"
+          ></div>
+        </template>
+        <template x-if="isAdmin && initialized && visitedViews['redaction']">
           <div
             x-show="currentView === 'redaction'"
             x-init="loadPartial($el)"
@@ -8841,11 +9013,96 @@
       </main>
     </div>
 
-    <script src="/admin/static/js/views/app.js?v=0.7.8"></script>
+    <!-- Change Password Modal (all logged-in users) -->
+    <div
+      x-show="showPasswordModal"
+      class="modal-overlay"
+      @click.self="if (!currentUser?.mustChangePassword) showPasswordModal = false"
+      x-cloak
+    >
+      <div class="modal" style="max-width: 440px">
+        <div class="modal-header">
+          <h3 class="text-title-3" x-text="t('account.changePassword')"></h3>
+          <button
+            x-show="!currentUser?.mustChangePassword"
+            @click="showPasswordModal = false"
+            class="btn-icon"
+          >
+            <i data-lucide="x" class="w-5 h-5"></i>
+          </button>
+        </div>
+        <div class="modal-body space-y-4">
+          <p
+            x-show="currentUser?.mustChangePassword"
+            class="text-sm text-[var(--apple-orange)]"
+            x-text="t('account.password.mustChangeHint')"
+          ></p>
+          <div>
+            <label
+              class="form-label"
+              x-text="t('account.password.current')"
+            ></label>
+            <input
+              x-model="passwordForm.currentPassword"
+              type="password"
+              class="form-input"
+              autocomplete="current-password"
+            />
+          </div>
+          <div>
+            <label
+              class="form-label"
+              x-text="t('account.password.new')"
+            ></label>
+            <input
+              x-model="passwordForm.newPassword"
+              type="password"
+              class="form-input"
+              :placeholder="t('users.passwordPlaceholder')"
+              autocomplete="new-password"
+            />
+          </div>
+          <div>
+            <label
+              class="form-label"
+              x-text="t('account.password.confirm')"
+            ></label>
+            <input
+              x-model="passwordForm.confirmPassword"
+              type="password"
+              class="form-input"
+              autocomplete="new-password"
+            />
+          </div>
+          <p
+            x-show="passwordError"
+            class="text-sm text-[var(--apple-red)]"
+            x-text="passwordError"
+          ></p>
+        </div>
+        <div class="modal-footer">
+          <button
+            x-show="!currentUser?.mustChangePassword"
+            @click="showPasswordModal = false"
+            class="btn btn-secondary"
+            x-text="t('cancel')"
+          ></button>
+          <button
+            @click="changeMyPassword()"
+            class="btn btn-primary"
+            :disabled="passwordSaving"
+            x-text="t('save')"
+          ></button>
+        </div>
+      </div>
+    </div>
+
+    <script src="/admin/static/js/views/app.js?v=0.8.0"></script>
     <script src="/admin/static/js/views/system-config.js?v=0.7.3"></script>
     <script src="/admin/static/js/views/redaction.js?v=0.8.13"></script>
     <script src="/admin/static/js/views/dashboard.js?v=0.7.4"></script>
-    <script src="/admin/static/js/views/users.js?v=0.7.3"></script>
+    <script src="/admin/static/js/views/api-keys.js?v=0.1.0"></script>
+    <script src="/admin/static/js/views/users.js?v=0.8.0"></script>
     <script src="/admin/static/js/views/accounts.js?v=0.7.8"></script>
     <script src="/admin/static/js/views/connections.js?v=0.7.9"></script>
     <script src="/admin/static/js/views/model-aliases.js?v=0.7.3"></script>

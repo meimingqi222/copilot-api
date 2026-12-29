@@ -26,6 +26,8 @@ export interface IntentClassifierInput {
   provider: string
   /** Model the caller wants the classification run on. */
   model: string
+  /** Strict per-user pool isolation scope. */
+  ownerUserId?: string
 }
 
 export interface IntentClassifier {

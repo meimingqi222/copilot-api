@@ -8,6 +8,7 @@ import {
   standardHeaders,
 } from "~/lib/api-config"
 import { logger } from "~/lib/logger"
+import { matchesOwnerScope } from "~/lib/owner-scope"
 import { assertWritableDataPath, PATHS } from "~/lib/paths"
 import {
   managedConnectionFromInput,
@@ -15,12 +16,14 @@ import {
   upsertProviderConnection,
 } from "~/lib/provider-connections"
 import { refreshQuotaForConnection } from "~/lib/quota/scheduler"
+import { actorOwnerUserId } from "~/lib/request-auth"
 import { refreshModelsForConnection } from "~/lib/utils"
 import { refreshCopilotTokenForConnection } from "~/services/copilot/token-refresh"
 
 // Persisted map of pending device-code flows: deviceCode → pollState
 interface PollState {
   label: string
+  ownerUserId?: string
   interval: number
   expiresAt: number
   status: "pending" | "complete" | "expired"
@@ -89,7 +92,10 @@ export function registerPendingFlow(
   void enqueueSave()
 }
 
-export async function pollAccountFlow(flowId: string): Promise<{
+export async function pollAccountFlow(
+  flowId: string,
+  ownerUserId?: string,
+): Promise<{
   status: string
   accountId?: string
   interval?: number
@@ -97,7 +103,7 @@ export async function pollAccountFlow(flowId: string): Promise<{
 }> {
   const flow = pendingFlows.get(flowId)
 
-  if (!flow) {
+  if (!flow || !matchesOwnerScope(flow.ownerUserId, ownerUserId)) {
     return { status: "error", error: "Unknown or expired flow." }
   }
 
@@ -170,6 +176,7 @@ export async function pollAccountFlow(flowId: string): Promise<{
   // Create account (copilot connection; token 由后台刷新补齐)
   const connection = managedConnectionFromInput({
     id: randomUUID(),
+    ...(flow.ownerUserId ? { ownerUserId: flow.ownerUserId } : {}),
     name: flow.label,
     provider: "copilot",
     credentials: { githubToken: json.access_token },
@@ -216,7 +223,10 @@ export function flushDeviceFlowSaves(): Promise<void> {
 }
 
 deviceFlowRoutes.post("/:flowId/poll", async (c) => {
-  const result = await pollAccountFlow(c.req.param("flowId"))
+  const result = await pollAccountFlow(
+    c.req.param("flowId"),
+    actorOwnerUserId(c),
+  )
   if (result.error) {
     return c.json({ error: result.error }, 404)
   }

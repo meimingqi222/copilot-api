@@ -337,9 +337,58 @@ class UsageRangeTooLargeError extends HTTPError {
   }
 }
 
+function appendOwnerUsageScope(
+  whereParts: Array<string>,
+  params: Array<string | number>,
+  filter: {
+    userId?: string
+    apiKeyId?: string
+    ownedAccountIds?: Array<string>
+    includeLegacyNullUser?: boolean
+  },
+): void {
+  if (filter.userId) {
+    if (
+      filter.includeLegacyNullUser
+      && filter.ownedAccountIds
+      && filter.ownedAccountIds.length > 0
+    ) {
+      const expanded = expandUsageAccountIds(filter.ownedAccountIds)
+      const placeholders = expanded.map(() => "?").join(",")
+      whereParts.push(
+        `AND (user_id = ? OR (user_id IS NULL AND account_id IN (${placeholders})))`,
+      )
+      params.push(filter.userId, ...expanded)
+    } else if (filter.includeLegacyNullUser) {
+      whereParts.push("AND (user_id = ? OR user_id IS NULL)")
+      params.push(filter.userId)
+    } else {
+      whereParts.push("AND user_id = ?")
+      params.push(filter.userId)
+    }
+  }
+  if (filter.apiKeyId) {
+    whereParts.push("AND api_key_id = ?")
+    params.push(filter.apiKeyId)
+  }
+}
+
+export function expandUsageAccountIds(
+  connectionIds: Array<string>,
+): Array<string> {
+  const out = new Set<string>()
+  for (const id of connectionIds) {
+    for (const expanded of usageAccountIds(id)) out.add(expanded)
+  }
+  return [...out]
+}
+
 interface UsageRawRowFilter {
   accountId?: string
   userId?: string
+  apiKeyId?: string
+  ownedAccountIds?: Array<string>
+  includeLegacyNullUser?: boolean
   model?: string
   provider?: string
   connectionId?: string
@@ -357,48 +406,51 @@ export function queryUsageRawRows(
   db: Database,
   filter: UsageRawRowFilter,
 ): Array<UsageRawRow> {
+  const whereParts: Array<string> = []
+  const filterParams: Array<string | number> = []
+  if (filter.accountId) {
+    const ids = usageAccountIds(filter.accountId)
+    whereParts.push(`AND account_id IN (${ids.map(() => "?").join(",")})`)
+    filterParams.push(...ids)
+  }
+  appendOwnerUsageScope(whereParts, filterParams, filter)
+  if (filter.model) {
+    whereParts.push("AND model = ?")
+    filterParams.push(filter.model)
+  }
+  if (filter.connectionId) {
+    whereParts.push("AND connection_id = ?")
+    filterParams.push(filter.connectionId)
+  } else if (filter.provider) {
+    whereParts.push("AND provider = ?")
+    filterParams.push(filter.provider)
+  }
+  const extraWhere = whereParts.join(" ")
+
   const countQuery = `
     SELECT COUNT(*) as count
     FROM usage_stats
     WHERE timestamp >= ?
       AND timestamp < ?
+      ${extraWhere}
   `
-  const countParams: Array<string | number> = [filter.startMs, filter.endMs]
-  let countFilter = ""
-  if (filter.accountId) {
-    const ids = usageAccountIds(filter.accountId)
-    countFilter += ` AND account_id IN (${ids.map(() => "?").join(",")})`
-    countParams.push(...ids)
-  }
-  if (filter.userId) {
-    countFilter += " AND user_id = ?"
-    countParams.push(filter.userId)
-  }
-  if (filter.model) {
-    countFilter += " AND model = ?"
-    countParams.push(filter.model)
-  }
-  if (filter.connectionId) {
-    countFilter += " AND connection_id = ?"
-    countParams.push(filter.connectionId)
-  } else if (filter.provider) {
-    countFilter += " AND provider = ?"
-    countParams.push(filter.provider)
-  }
-  const countRow = db.prepare(countQuery + countFilter).get(...countParams) as {
+  const countRow = db
+    .prepare(countQuery)
+    .get(filter.startMs, filter.endMs, ...filterParams) as {
     count: number
   }
   if (countRow.count > MAX_USAGE_RAW_ROWS) {
     throw new UsageRangeTooLargeError(MAX_USAGE_RAW_ROWS)
   }
 
-  let query = `
+  const query = `
     SELECT
       model,
       account_id,
       request_count,
       connection_id,
       user_id,
+      api_key_id,
       provider,
       prompt_tokens,
       completion_tokens,
@@ -415,31 +467,15 @@ export function queryUsageRawRows(
     FROM usage_stats
     WHERE timestamp >= ?
       AND timestamp < ?
+      ${extraWhere}
+    ORDER BY timestamp ASC
   `
-  const params: Array<string | number> = [filter.startMs, filter.endMs]
-  if (filter.accountId) {
-    const ids = usageAccountIds(filter.accountId)
-    query += ` AND account_id IN (${ids.map(() => "?").join(",")})`
-    params.push(...ids)
-  }
-  if (filter.userId) {
-    query += " AND user_id = ?"
-    params.push(filter.userId)
-  }
-  if (filter.model) {
-    query += " AND model = ?"
-    params.push(filter.model)
-  }
-  if (filter.connectionId) {
-    query += " AND connection_id = ?"
-    params.push(filter.connectionId)
-  } else if (filter.provider) {
-    query += " AND provider = ?"
-    params.push(filter.provider)
-  }
-  query += " ORDER BY timestamp ASC"
   const stmt = db.prepare(query)
-  return stmt.all(...params) as Array<UsageRawRow>
+  return stmt.all(
+    filter.startMs,
+    filter.endMs,
+    ...filterParams,
+  ) as Array<UsageRawRow>
 }
 
 export function getUsageByTimestampRangeData(

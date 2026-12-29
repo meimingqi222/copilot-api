@@ -14,31 +14,33 @@
 import { Hono } from "hono"
 
 import {
-  getMutableProviderConnection,
+  getMutableOwnedProviderConnection,
   isAccountManagedConnection,
   ModelConflictError,
   normalizeModelAliases,
   updateModel,
 } from "~/lib/provider-connections"
+import { actorOwnerUserId } from "~/lib/request-auth"
 import { readJsonBody } from "~/lib/request-body"
 
 export const accountModelRoutes = new Hono()
 
 function getAccountConnection(
   id: string,
-): ReturnType<typeof getMutableProviderConnection> {
-  const conn = getMutableProviderConnection(id)
+  ownerUserId?: string,
+): ReturnType<typeof getMutableOwnedProviderConnection> {
+  const conn = getMutableOwnedProviderConnection(id, ownerUserId)
   return conn && isAccountManagedConnection(conn) ? conn : undefined
 }
 
 accountModelRoutes.get("/:id/models", (c) => {
-  const conn = getAccountConnection(c.req.param("id"))
+  const conn = getAccountConnection(c.req.param("id"), actorOwnerUserId(c))
   if (!conn) return c.json({ error: "Account not found." }, 404)
   return c.json({ models: conn.models ?? [] })
 })
 
 accountModelRoutes.put("/:id/models/:publicId", async (c) => {
-  const conn = getAccountConnection(c.req.param("id"))
+  const conn = getAccountConnection(c.req.param("id"), actorOwnerUserId(c))
   if (!conn) return c.json({ error: "Account not found." }, 404)
 
   const publicId = decodeURIComponent(c.req.param("publicId"))

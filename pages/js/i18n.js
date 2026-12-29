@@ -32,6 +32,7 @@ const i18n = {
 
       // Navigation
       "nav.dashboard": "仪表盘",
+      "nav.apiKeys": "我的 API 密钥",
       "nav.users": "用户管理",
       "nav.accounts": "账户连接",
       "nav.connections": "端点连接",
@@ -554,8 +555,56 @@ const i18n = {
       "users.createSuccess": "用户创建成功",
       "users.updateSuccess": "用户更新成功",
       "users.deleteSuccess": "用户已删除",
-      "users.confirmDelete": "确定要删除该用户吗？此操作不可撤销。",
+      "users.confirmDelete":
+        "确定要删除该用户吗？其名下的所有 API 密钥和上游连接也会一并删除，此操作不可撤销。",
       "users.resetSuccess": "API 密钥重置成功",
+      "users.connections": "上游连接",
+      "users.apiKeys": "API 密钥数",
+      "users.initialPassword": "初始密码",
+      "users.newPassword": "新密码",
+      "users.passwordPlaceholder": "至少 6 位字符",
+      "users.mustChangePassword": "要求用户首次登录后修改密码",
+      "users.resetPassword": "重置密码",
+      "users.resetPasswordTitle": "重置 {name} 的登录密码",
+      "users.resetPasswordSuccess": "登录密码已重置",
+
+      // My API Keys
+      "apiKeys.title": "我的 API 密钥",
+      "apiKeys.subtitle":
+        "向客户端或其他人分发使用你个人号池的独立 API 密钥，可单独限制可用模型与配额",
+      "apiKeys.create": "新建 API 密钥",
+      "apiKeys.edit": "编辑 API 密钥",
+      "apiKeys.name": "密钥名称",
+      "apiKeys.namePlaceholder": "例如：Claude Code / 个人开发机 / 分享给同事",
+      "apiKeys.nameRequired": "请输入密钥名称",
+      "apiKeys.prefix": "前缀",
+      "apiKeys.expiresAt": "过期时间",
+      "apiKeys.neverExpires": "永不过期",
+      "apiKeys.expired": "已过期",
+      "apiKeys.empty": "暂无 API 密钥，点击右上角创建第一把分发密钥",
+      "apiKeys.modelsHint": "不选择表示允许使用你个人号池中的全部模型",
+      "apiKeys.createSuccess": "API 密钥创建成功",
+      "apiKeys.updateSuccess": "API 密钥更新成功",
+      "apiKeys.deleteSuccess": "API 密钥已删除",
+      "apiKeys.resetSuccess": "API 密钥已轮换",
+      "apiKeys.confirmReset": "确定要轮换这把 API 密钥吗？旧密钥将立即失效。",
+      "apiKeys.confirmResetTokens": "确定要清零这把密钥的 Token 用量计数吗？",
+      "apiKeys.confirmDelete":
+        "确定要删除这把 API 密钥吗？使用该密钥的客户端将立即失效。",
+
+      // Account password
+      "account.changePassword": "修改密码",
+      "account.password.current": "当前密码",
+      "account.password.new": "新密码",
+      "account.password.confirm": "确认新密码",
+      "account.password.currentRequired": "请输入当前密码",
+      "account.password.tooShort": "密码长度不能少于 6 位",
+      "account.password.mismatch": "两次输入的新密码不一致",
+      "account.password.changed": "密码修改成功",
+      "account.password.changeFailed": "密码修改失败",
+      "account.password.mustChangeHint":
+        "管理员要求你先修改初始密码后再继续使用。",
+      "usage.apiKeyUsage": "按我的 API 密钥统计",
 
       // Accounts
       "accounts.title": "账户连接",
@@ -2375,6 +2424,7 @@ const i18n = {
 
       // Navigation
       "nav.dashboard": "Dashboard",
+      "nav.apiKeys": "My API Keys",
       "nav.users": "Users",
       "nav.accounts": "Account Connections",
       "nav.connections": "Endpoint Connections",
@@ -2936,8 +2986,59 @@ const i18n = {
       "users.updateSuccess": "User updated successfully",
       "users.deleteSuccess": "User deleted successfully",
       "users.confirmDelete":
-        "Are you sure you want to delete this user? This action cannot be undone.",
+        "Are you sure you want to delete this user? All of their API keys and upstream connections will also be deleted permanently.",
       "users.resetSuccess": "API key reset successfully",
+      "users.connections": "Connections",
+      "users.apiKeys": "API Keys",
+      "users.initialPassword": "Initial Password",
+      "users.newPassword": "New Password",
+      "users.passwordPlaceholder": "At least 6 characters",
+      "users.mustChangePassword": "Require password change on next sign-in",
+      "users.resetPassword": "Reset Password",
+      "users.resetPasswordTitle": "Reset password for {name}",
+      "users.resetPasswordSuccess": "Password reset successfully",
+
+      // My API Keys
+      "apiKeys.title": "My API Keys",
+      "apiKeys.subtitle":
+        "Create and distribute API keys backed by your own isolated account pool with per-key model and quota controls",
+      "apiKeys.create": "New API Key",
+      "apiKeys.edit": "Edit API Key",
+      "apiKeys.name": "Key Name",
+      "apiKeys.namePlaceholder": "e.g. Claude Code / Laptop / Shared Key",
+      "apiKeys.nameRequired": "Key name is required",
+      "apiKeys.prefix": "Prefix",
+      "apiKeys.expiresAt": "Expires At",
+      "apiKeys.neverExpires": "Never",
+      "apiKeys.expired": "Expired",
+      "apiKeys.empty":
+        "No API keys yet. Create your first key to start routing requests through your pool.",
+      "apiKeys.modelsHint":
+        "Select none to allow every model in your own connection pool",
+      "apiKeys.createSuccess": "API key created",
+      "apiKeys.updateSuccess": "API key updated",
+      "apiKeys.deleteSuccess": "API key deleted",
+      "apiKeys.resetSuccess": "API key rotated",
+      "apiKeys.confirmReset":
+        "Rotate this API key? The old secret will stop working immediately.",
+      "apiKeys.confirmResetTokens":
+        "Reset token counter for this API key to 0?",
+      "apiKeys.confirmDelete":
+        "Delete this API key? Clients using it will immediately lose access.",
+
+      // Account password
+      "account.changePassword": "Change Password",
+      "account.password.current": "Current Password",
+      "account.password.new": "New Password",
+      "account.password.confirm": "Confirm New Password",
+      "account.password.currentRequired": "Current password is required",
+      "account.password.tooShort": "Password must be at least 6 characters",
+      "account.password.mismatch": "New passwords do not match",
+      "account.password.changed": "Password updated successfully",
+      "account.password.changeFailed": "Failed to update password",
+      "account.password.mustChangeHint":
+        "Your administrator requires you to change your initial password before continuing.",
+      "usage.apiKeyUsage": "Usage by My API Keys",
 
       // Accounts
       "accounts.title": "Account Connections",

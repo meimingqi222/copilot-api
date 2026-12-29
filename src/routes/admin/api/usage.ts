@@ -1,4 +1,4 @@
-import { Hono } from "hono"
+import { Hono, type Context } from "hono"
 
 import type { ProviderConnection } from "~/lib/provider-connections"
 import {
@@ -9,10 +9,16 @@ import {
 import { forwardError, HTTPError } from "~/lib/error"
 import { createTtlCache } from "~/lib/ttl-cache"
 import {
-  getProviderConnection,
+  getOwnedProviderConnection,
+  listAccountManagedConnectionsForOwner,
   listProviderConnections,
-  listAccountManagedConnections,
+  listProviderConnectionsForOwner,
 } from "~/lib/provider-connections"
+import {
+  actorOwnerUserId,
+  hasAdminRole,
+  isRestrictedNonAdmin,
+} from "~/lib/request-auth"
 import { readJsonBody } from "~/lib/request-body"
 import { recordTraceError } from "~/lib/request-log"
 import { state } from "~/lib/state"
@@ -32,6 +38,7 @@ import {
   todayInTimeZone,
   weekdayInTimeZone,
 } from "~/lib/stats/timezone"
+import { listUserApiKeys } from "~/lib/users"
 
 /**
  * Map each exposed model id to the provider of the highest-priority account
@@ -118,10 +125,47 @@ type UsageSeriesEntryBase = UsageMetricsBase & {
   models: Record<string, UsageMetricsBase>
 }
 
+interface UsageOwnerScope {
+  ownerId?: string
+  isAdmin: boolean
+  userId?: string
+  apiKeyId?: string
+  ownedAccountIds?: Array<string>
+  includeLegacyNullUser?: boolean
+}
+
+function resolveUsageOwnerScope(c: Context): UsageOwnerScope {
+  const ownerId = actorOwnerUserId(c)
+  const isAdmin = hasAdminRole(c)
+  const apiKeyId = c.req.query("apiKeyId")?.trim() || undefined
+  if (!ownerId) {
+    return { isAdmin, apiKeyId }
+  }
+  const ownedAccountIds = listProviderConnectionsForOwner(ownerId).map(
+    (conn) => conn.id,
+  )
+  return {
+    ownerId,
+    isAdmin,
+    userId: ownerId,
+    apiKeyId,
+    ownedAccountIds,
+    includeLegacyNullUser: isAdmin && !apiKeyId,
+  }
+}
+
 // Get usage statistics with date range
 usageApiRoutes.get("/", (c) => {
   try {
+    const scope = resolveUsageOwnerScope(c)
     const accountId = c.req.query("accountId")
+    if (
+      accountId
+      && scope.ownerId
+      && !getOwnedProviderConnection(accountId, scope.ownerId)
+    ) {
+      return c.json({ error: "Account not found." }, 404)
+    }
     const requestedStartDate = c.req.query("startDate")
     const requestedEndDate = c.req.query("endDate")
     const range = c.req.query("range")
@@ -138,6 +182,10 @@ usageApiRoutes.get("/", (c) => {
 
     const stats = statsStore.getUsageStatsByTimeRange({
       accountId,
+      userId: scope.userId,
+      apiKeyId: scope.apiKeyId,
+      ownedAccountIds: scope.ownedAccountIds,
+      includeLegacyNullUser: scope.includeLegacyNullUser,
       startMs,
       endMs,
       tz: timeZone,
@@ -304,8 +352,14 @@ usageApiRoutes.get("/pricing", (c) => {
   })
 })
 
-// Update model pricing
+// Update model pricing (admin only)
 usageApiRoutes.put("/pricing/:model{.+}", async (c) => {
+  if (isRestrictedNonAdmin(c)) {
+    return c.json(
+      { error: "Forbidden. Admin role required to update model pricing." },
+      403,
+    )
+  }
   const model = decodeURIComponent(c.req.param("model"))
   let body: {
     promptPricePer1k?: number
@@ -373,8 +427,14 @@ usageApiRoutes.put("/pricing/:model{.+}", async (c) => {
   })
 })
 
-// Reset (delete) manual model pricing back to default
+// Reset (delete) manual model pricing back to default (admin only)
 usageApiRoutes.delete("/pricing/:model{.+}", (c) => {
+  if (isRestrictedNonAdmin(c)) {
+    return c.json(
+      { error: "Forbidden. Admin role required to reset model pricing." },
+      403,
+    )
+  }
   const model = decodeURIComponent(c.req.param("model"))
   statsStore.deleteModelPricing(model)
   const providerHints = buildModelProviderHints()
@@ -698,12 +758,15 @@ function aggregateStats(allStats: ReturnType<typeof statsStore.getUsageStats>) {
   }
 }
 
-// Helper: Aggregate by account
-function aggregateByAccount(range: {
-  startMs: number
-  endMs: number
-  tz: string
-}) {
+// Helper: Aggregate by account (scoped to owner)
+function aggregateByAccount(
+  range: {
+    startMs: number
+    endMs: number
+    tz: string
+  },
+  scope: UsageOwnerScope,
+) {
   const byAccount: Record<
     string,
     UsageMetrics & {
@@ -712,10 +775,13 @@ function aggregateByAccount(range: {
     }
   > = {}
 
-  // 使用 connection 原生列表(替代 listAccounts())
-  for (const conn of listAccountManagedConnections()) {
+  for (const conn of listAccountManagedConnectionsForOwner(scope.ownerId)) {
     const accountStats = statsStore.getUsageStatsByTimeRange({
       accountId: conn.id,
+      userId: scope.userId,
+      apiKeyId: scope.apiKeyId,
+      ownedAccountIds: scope.ownedAccountIds,
+      includeLegacyNullUser: scope.includeLegacyNullUser,
       startMs: range.startMs,
       endMs: range.endMs,
       tz: range.tz,
@@ -738,11 +804,14 @@ function aggregateByAccount(range: {
   return byAccount
 }
 
-function aggregateByUser(range: {
-  startMs: number
-  endMs: number
-  tz: string
-}) {
+function aggregateByUser(
+  range: {
+    startMs: number
+    endMs: number
+    tz: string
+  },
+  scope: UsageOwnerScope,
+) {
   const byUser: Record<
     string,
     UsageMetrics & {
@@ -751,9 +820,18 @@ function aggregateByUser(range: {
     }
   > = {}
 
-  for (const user of state.users) {
+  const targetUsers =
+    scope.ownerId ?
+      state.users.filter((u) => u.id === scope.ownerId)
+    : state.users
+  for (const user of targetUsers) {
     const userStats = statsStore.getUsageStatsByTimeRange({
       userId: user.id,
+      apiKeyId: scope.apiKeyId,
+      ownedAccountIds:
+        user.id === scope.ownerId ? scope.ownedAccountIds : undefined,
+      includeLegacyNullUser:
+        user.id === scope.ownerId ? scope.includeLegacyNullUser : undefined,
       startMs: range.startMs,
       endMs: range.endMs,
       tz: range.tz,
@@ -776,11 +854,62 @@ function aggregateByUser(range: {
   return byUser
 }
 
+function aggregateByApiKey(
+  range: {
+    startMs: number
+    endMs: number
+    tz: string
+  },
+  scope: UsageOwnerScope,
+) {
+  const byApiKey: Record<
+    string,
+    UsageMetrics & {
+      name: string
+      keyPrefix: string
+      enabled: boolean
+      models: Record<string, UsageMetrics>
+    }
+  > = {}
+  if (!scope.ownerId) return byApiKey
+
+  for (const key of listUserApiKeys(scope.ownerId)) {
+    if (scope.apiKeyId && key.id !== scope.apiKeyId) continue
+    const keyStats = statsStore.getUsageStatsByTimeRange({
+      userId: scope.ownerId,
+      apiKeyId: key.id,
+      startMs: range.startMs,
+      endMs: range.endMs,
+      tz: range.tz,
+    })
+    const totals = createUsageMetrics()
+    const models: Record<string, UsageMetricsBase> = {}
+    for (const stat of keyStats) {
+      mergeUsageMetrics(totals, stat)
+      aggregateModelUsage(models, stat.models)
+    }
+    byApiKey[key.id] = {
+      name: key.name,
+      keyPrefix: key.keyPrefix,
+      enabled: key.enabled,
+      ...enrichUsageMetrics(totals),
+      models: enrichMetricsMap(models),
+    }
+  }
+
+  return byApiKey
+}
+
 // Helper: Aggregate by provider (account -> model nested under each provider).
-// Reads the persisted `provider` column directly, so usage from deleted
-// accounts is still grouped under its provider rather than disappearing.
-function aggregateByProvider(range: { startMs: number; endMs: number }) {
+function aggregateByProvider(
+  range: { startMs: number; endMs: number },
+  scope: UsageOwnerScope,
+) {
   const raw = statsStore.getUsageStatsByProviderInRange({
+    userId: scope.userId,
+    apiKeyId: scope.apiKeyId,
+    ownedAccountIds: scope.ownedAccountIds,
+    includeLegacyNullUser: scope.includeLegacyNullUser,
     startMs: range.startMs,
     endMs: range.endMs,
   })
@@ -809,12 +938,11 @@ function aggregateByProvider(range: { startMs: number; endMs: number }) {
       }
     > = {}
     for (const [accountId, account] of Object.entries(provider.accounts)) {
-      // "live" check 必须同时覆盖 account-managed connections 和端点连接
-      // connections(plain *-compatible connections)。getProviderConnection 解析
-      // 所有 connection,端点连接的 usage 不会因此被误标为 deleted。
-      const liveConnection = getProviderConnection(accountId)
+      const liveConnection = getOwnedProviderConnection(
+        accountId,
+        scope.ownerId,
+      )
       accounts[accountId] = {
-        // 使用 connection.name 作为 label(替代 getAccount()?.label)
         label: liveConnection?.name ?? accountId,
         ...(liveConnection ? {} : { deleted: true }),
         ...enrichUsageMetrics({
@@ -867,6 +995,7 @@ function enrichIntervalSeries(
 // Get summary statistics
 usageApiRoutes.get("/summary", (c) => {
   try {
+    const scope = resolveUsageOwnerScope(c)
     const range = c.req.query("range") || "today"
     const month = c.req.query("month")
     const requestedStartDate = c.req.query("startDate")
@@ -882,21 +1011,30 @@ usageApiRoutes.get("/summary", (c) => {
     const { startDate, endDate, startMs, endMs, timeZone } = resolved
 
     const allStats = statsStore.getUsageStatsByTimeRange({
+      userId: scope.userId,
+      apiKeyId: scope.apiKeyId,
+      ownedAccountIds: scope.ownedAccountIds,
+      includeLegacyNullUser: scope.includeLegacyNullUser,
       startMs,
       endMs,
       tz: timeZone,
     })
     const { totals, timeSeries, byModel } = aggregateStats(allStats)
     const rangeBounds = { startMs, endMs, tz: timeZone }
-    const byAccount = aggregateByAccount(rangeBounds)
-    const byUser = aggregateByUser(rangeBounds)
-    const byProvider = aggregateByProvider(rangeBounds)
+    const byAccount = aggregateByAccount(rangeBounds, scope)
+    const byUser = aggregateByUser(rangeBounds, scope)
+    const byApiKey = aggregateByApiKey(rangeBounds, scope)
+    const byProvider = aggregateByProvider(rangeBounds, scope)
 
     // Only show 15-minute interval breakdown when the range is a single day
     const intervalSeries = enrichIntervalSeries(
       startDate === endDate ?
         statsStore.getUsageStatsByIntervalInRange({
           intervalMinutes: 15,
+          userId: scope.userId,
+          apiKeyId: scope.apiKeyId,
+          ownedAccountIds: scope.ownedAccountIds,
+          includeLegacyNullUser: scope.includeLegacyNullUser,
           startMs,
           endMs,
         })
@@ -908,6 +1046,7 @@ usageApiRoutes.get("/summary", (c) => {
       byAccount,
       byProvider,
       byUser,
+      byApiKey,
       byModel,
       timeSeries,
       intervalSeries,
@@ -920,25 +1059,32 @@ usageApiRoutes.get("/summary", (c) => {
 })
 
 // ── /performance 短缓存 ─────────────────────────────────────────
-// 聚合是同步 CPU（50k 行约 340ms），而页面会在各自动刷新周期反复
-// 请求同一时间范围。2s TTL 既挡掉连点刷新，又几乎不影响数据新鲜度。
 const perfCache = createTtlCache<
   ReturnType<typeof statsStore.getPerformanceInRange>
 >({
   ttlMs: 2_000,
-  maxEntries: 32,
+  maxEntries: 64,
   revision: () => statsStore.getUsageRevision(),
 })
 
-function getPerfBundle(startMs: number, endMs: number) {
-  return perfCache.get(`${startMs}:${endMs}`, () =>
-    statsStore.getPerformanceInRange({ startMs, endMs }),
+function getPerfBundle(startMs: number, endMs: number, scope: UsageOwnerScope) {
+  const key = `${scope.ownerId ?? "*"}:${scope.apiKeyId ?? ""}:${startMs}:${endMs}`
+  return perfCache.get(key, () =>
+    statsStore.getPerformanceInRange({
+      userId: scope.userId,
+      apiKeyId: scope.apiKeyId,
+      ownedAccountIds: scope.ownedAccountIds,
+      includeLegacyNullUser: scope.includeLegacyNullUser,
+      startMs,
+      endMs,
+    }),
   )
 }
 
 // Get per-model performance metrics (TTFT, TPS)
 usageApiRoutes.get("/performance", async (c) => {
   try {
+    const scope = resolveUsageOwnerScope(c)
     const range = c.req.query("range") || "today"
     const month = c.req.query("month")
     const requestedStartDate = c.req.query("startDate")
@@ -956,6 +1102,7 @@ usageApiRoutes.get("/performance", async (c) => {
     const { summary, performance, details, byProvider } = await getPerfBundle(
       startMs,
       endMs,
+      scope,
     )
 
     return c.json({
@@ -964,8 +1111,10 @@ usageApiRoutes.get("/performance", async (c) => {
       details: details.map((row) => ({
         ...row,
         connectionName:
-          getProviderConnection(row.connectionId)?.name.trim()
-          || providerLabel(row.provider),
+          getOwnedProviderConnection(
+            row.connectionId,
+            scope.ownerId,
+          )?.name.trim() || providerLabel(row.provider),
       })),
       byProvider: byProvider.map((row) => ({
         ...row,
@@ -989,13 +1138,18 @@ const trendCache = createTtlCache<
 })
 
 function getPerfTrendBundle(options: {
+  ownerId?: string
+  userId?: string
+  apiKeyId?: string
+  ownedAccountIds?: Array<string>
+  includeLegacyNullUser?: boolean
   startMs: number
   endMs: number
   intervalMinutes?: number
   model?: string
   provider?: string
 }) {
-  const key = `${options.model ?? ""}:${options.provider ?? ""}:${options.startMs}:${options.endMs}:${options.intervalMinutes ?? 0}`
+  const key = `${options.ownerId ?? "*"}:${options.apiKeyId ?? ""}:${options.model ?? ""}:${options.provider ?? ""}:${options.startMs}:${options.endMs}:${options.intervalMinutes ?? 0}`
   return trendCache.get(key, () =>
     statsStore.getPerformanceTrendInRange(options),
   )
@@ -1004,6 +1158,7 @@ function getPerfTrendBundle(options: {
 // Get performance trend time-series for a model or provider (TTFT, TPS)
 usageApiRoutes.get("/performance/trend", async (c) => {
   try {
+    const scope = resolveUsageOwnerScope(c)
     const model = c.req.query("model")
     const provider = c.req.query("provider")
     const range = c.req.query("range") || "today"
@@ -1024,6 +1179,11 @@ usageApiRoutes.get("/performance/trend", async (c) => {
     })
 
     const trend = getPerfTrendBundle({
+      ownerId: scope.ownerId,
+      userId: scope.userId,
+      apiKeyId: scope.apiKeyId,
+      ownedAccountIds: scope.ownedAccountIds,
+      includeLegacyNullUser: scope.includeLegacyNullUser,
       startMs,
       endMs,
       intervalMinutes,

@@ -512,11 +512,23 @@ function accountsView() {
     },
 
     needsManualOAuthCallback(provider = this.newAccount.provider) {
+      if (
+        globalThis.__copilotCapabilities
+        && globalThis.__copilotCapabilities.localOAuthCallback === false
+      ) {
+        return true
+      }
       return this.getProviderMeta(provider).manualOAuthCallback === true
     },
 
     /** 该提供方是否支持服务端扫码登录（厂商只有网页会话、没有 OAuth）。 */
     needsWebLogin(provider = this.newAccount.provider) {
+      if (
+        globalThis.__copilotCapabilities
+        && globalThis.__copilotCapabilities.webLogin === false
+      ) {
+        return false
+      }
       return this.getProviderMeta(provider).webLogin === true
     },
 

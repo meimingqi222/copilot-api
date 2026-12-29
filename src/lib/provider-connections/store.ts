@@ -1,6 +1,7 @@
 import fs from "node:fs/promises"
 
 import { logger } from "~/lib/logger"
+import { resolveDefaultOwnerUserId } from "~/lib/owner-scope"
 import { PATHS } from "~/lib/paths"
 import { Repository } from "~/lib/repository"
 import { repairPersistedCodexFeatureExhaustion } from "~/lib/provider-connections/codex-quota-repair"
@@ -20,10 +21,15 @@ interface PersistedFileV2 {
   connections: Array<ProviderConnection>
 }
 
-type PersistedFile = PersistedFileV1 | PersistedFileV2
+interface PersistedFileV3 {
+  version: 3
+  connections: Array<ProviderConnection>
+}
 
-const CURRENT_FILE_VERSION = 2
-const SUPPORTED_VERSIONS = new Set([1, 2])
+type PersistedFile = PersistedFileV1 | PersistedFileV2 | PersistedFileV3
+
+const CURRENT_FILE_VERSION = 3
+const SUPPORTED_VERSIONS = new Set([1, 2, 3])
 
 /**
  * 从磁盘加载 Provider Connection 配置。文件不存在时返回空数组。
@@ -49,8 +55,8 @@ const repo = new Repository<PersistedFile>({
     // 停双写后新数据只落类型化字段;旧文件里的镜像键在这里先提升后删除,
     // 回退读路径因此可以逐步退役,而不必担心磁盘上的旧值丢失。
     file.connections = file.connections.map((c) => upgradeConnectionV1ToV2(c))
-    ;(file as unknown as PersistedFileV2).version = 2
-    return file as PersistedFileV2
+    ;(file as unknown as PersistedFileV3).version = 3
+    return file as PersistedFileV3
   },
 })
 
@@ -88,7 +94,11 @@ export async function loadProviderConnections(): Promise<
     .filter((c): c is ProviderConnection => c !== null)
   // Repair before availability refresh/admission, even when the first live
   // quota probe fails. The next normal persistence writes the corrected state.
+  const defaultOwnerId = resolveDefaultOwnerUserId()
   for (const connection of connections) {
+    if (!connection.ownerUserId && defaultOwnerId) {
+      connection.ownerUserId = defaultOwnerId
+    }
     repairPersistedCodexFeatureExhaustion(connection)
   }
   return connections
@@ -166,6 +176,10 @@ function normalizeConnection(value: unknown): ProviderConnection | null {
 
   return {
     id: obj.id,
+    ownerUserId:
+      typeof obj.ownerUserId === "string" && obj.ownerUserId.trim() ?
+        obj.ownerUserId.trim()
+      : undefined,
     name: obj.name,
     protocol: obj.protocol,
     baseUrl: obj.baseUrl,

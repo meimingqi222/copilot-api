@@ -1,27 +1,55 @@
 /**
  * Admin API: the rest registry.
  *
- * A rest is the richer, memory-only side of a candidate sitting out — why it
- * was rested, how many times it failed, and until when. Routing reads it to
- * skip a candidate (see `isCredentialAvailable`), and a held `verify` refusal
- * is answered from it without asking upstream again. This router is the
- * operator's view of that state, plus the one manual action: lift a rest once
- * the account has been dealt with.
+ * Scoped per logged-in user: each user only views and lifts rests for
+ * credentials belonging to their own connections.
  */
 
 import { Hono } from "hono"
 
+import { listProviderConnectionsForOwner } from "~/lib/provider-connections"
+import { actorOwnerUserId } from "~/lib/request-auth"
 import { listRests, unrest } from "~/lib/route-target"
 
 export const restsApiRoutes = new Hono()
 
-/** Every live rest, in the order they lift, plus the key to lift them by. */
+function ownedCredentialIds(ownerUserId?: string): Set<string> | undefined {
+  if (!ownerUserId) return undefined
+  const ids = new Set<string>()
+  for (const conn of listProviderConnectionsForOwner(ownerUserId)) {
+    ids.add(conn.id)
+    for (const cred of conn.credentials) {
+      ids.add(cred.id)
+    }
+  }
+  return ids
+}
+
+function restKeyCredentialId(key: string): string {
+  const sep = key.indexOf("::")
+  return sep > 0 ? key.slice(0, sep) : key
+}
+
+/** Every live rest belonging to the caller's connections. */
 restsApiRoutes.get("/", (c) => {
-  return c.json({ rests: listRests() })
+  const allowedCreds = ownedCredentialIds(actorOwnerUserId(c))
+  const rests =
+    allowedCreds ?
+      listRests().filter(
+        (entry) =>
+          typeof entry.key === "string"
+          && allowedCreds.has(restKeyCredentialId(entry.key)),
+      )
+    : listRests()
+  return c.json({ rests })
 })
 
-/** Lift one rest by its registry key. */
+/** Lift one rest by its registry key (must belong to the caller). */
 restsApiRoutes.delete("/:key", (c) => {
   const key = decodeURIComponent(c.req.param("key"))
+  const allowedCreds = ownedCredentialIds(actorOwnerUserId(c))
+  if (allowedCreds && !allowedCreds.has(restKeyCredentialId(key))) {
+    return c.json({ error: "Rest not found" }, 404)
+  }
   return c.json({ ok: unrest(key) })
 })

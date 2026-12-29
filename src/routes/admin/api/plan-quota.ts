@@ -17,6 +17,7 @@ import { Hono } from "hono"
 import { logger } from "~/lib/logger"
 import { lastReading } from "~/lib/plan-quota"
 import { clearPlanQuotaReadings } from "~/lib/plan-quota/store"
+import { isRestrictedNonAdmin } from "~/lib/request-auth"
 
 export const planQuotaApiRoutes = new Hono()
 
@@ -40,6 +41,12 @@ planQuotaApiRoutes.get("/:provider/:user", async (c) => {
  * every account (no filters).
  */
 planQuotaApiRoutes.post("/reset", async (c) => {
+  if (isRestrictedNonAdmin(c)) {
+    return c.json(
+      { error: "Forbidden. Admin role required to reset plan quota readings." },
+      403,
+    )
+  }
   const body = (await c.req.json().catch(() => ({}))) as {
     provider?: unknown
     user?: unknown

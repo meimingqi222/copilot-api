@@ -219,6 +219,7 @@ export async function executeWithFailover<
         groupId: current.group?.groupId,
         compact: current.compact,
         commitAffinity: keepAffinity ? false : undefined,
+        ownerUserId: current.ownerUserId,
       },
     )
     if (!next) return false
@@ -311,6 +312,7 @@ export async function executeWithFailover<
               endpoint: routeKind,
               compact: current.compact,
               onlyAvailable: true,
+              ownerUserId: current.ownerUserId,
             }).some(
               (candidate) =>
                 targetKey(candidate) !== targetKey(current.target)
@@ -469,6 +471,7 @@ function withRetryAdvice(
         endpoint: scope.endpoint,
         compact: admission.compact,
         onlyAvailable: false,
+        ownerUserId: admission.ownerUserId,
       },
     ).filter((target) => targetKey(target) !== targetKey(admission.target))
     const { retryAfterSeconds } = analyzeCandidateReasons(backups)

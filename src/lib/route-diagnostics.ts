@@ -26,6 +26,7 @@ interface RouteDiagnosticOptions {
   model: string
   endpoint: ModelEndpoint
   compact?: boolean
+  ownerUserId?: string
 }
 
 export type FailureReason =
@@ -49,7 +50,7 @@ export function diagnoseRouteFailure(
   options: RouteDiagnosticOptions,
   model: string,
 ): RouteFailureDiagnostic {
-  const routing = resolveModelRouting(model)
+  const routing = resolveModelRouting(model, undefined, options.ownerUserId)
   // Name the model routing actually worked with, and the group reference it
   // came from, so a group whose member is unroutable says which member failed.
   const label =
@@ -60,6 +61,7 @@ export function diagnoseRouteFailure(
     endpoint: options.endpoint,
     onlyAvailable: false,
     compact: options.compact,
+    ownerUserId: options.ownerUserId,
   })
 
   if (allCandidates.length === 0) {

@@ -11,14 +11,17 @@ import type {
 
 import { logger } from "~/lib/logger"
 import {
+  connectionBelongsToOwner,
   createConnection,
   deleteConnection,
+  getOwnedProviderConnection,
   getProviderConnection,
   isAccountManagedConnection,
   isAccountManagedProtocol,
   isProviderProtocol,
-  listProviderConnections,
+  listProviderConnectionsForOwner,
 } from "~/lib/provider-connections"
+import { actorOwnerUserId } from "~/lib/request-auth"
 import { readJsonBody } from "~/lib/request-body"
 
 export const providerConnectionIoRoutes = new Hono()
@@ -28,9 +31,9 @@ providerConnectionIoRoutes.get("/export", (c) => {
   // 过滤 account-managed connection(*-native protocol):它们由账户连接路径
   // 管理,不应通过端点连接 export 导出。
   // 判别器用 protocol 派生,T5.2.5 后仍然有效。
-  const connections = listProviderConnections().filter(
-    (conn) => !isAccountManagedConnection(conn),
-  )
+  const connections = listProviderConnectionsForOwner(
+    actorOwnerUserId(c),
+  ).filter((conn) => !isAccountManagedConnection(conn))
   const body = JSON.stringify({ version: 1 as const, connections }, null, 2)
   c.header("Content-Type", "application/json; charset=utf-8")
   c.header(
@@ -49,7 +52,10 @@ providerConnectionIoRoutes.get("/export", (c) => {
  * envelope), so this route only serves plain endpoint connections.
  */
 providerConnectionIoRoutes.get("/:id/export", (c) => {
-  const connection = getProviderConnection(c.req.param("id"))
+  const connection = getOwnedProviderConnection(
+    c.req.param("id"),
+    actorOwnerUserId(c),
+  )
   if (!connection) return c.json({ error: "Not found" }, 404)
   const body = JSON.stringify(
     { version: 1 as const, connections: [connection] },
@@ -88,8 +94,10 @@ providerConnectionIoRoutes.post("/import", async (c) => {
   const skipped: Array<string> = []
   const failed: Array<{ name: string; reason: string }> = []
 
+  const ownerUserId = actorOwnerUserId(c)
   for (const raw of rawList) {
     await importOneConnection(raw, {
+      ownerUserId,
       overwrite,
       imported,
       skipped,
@@ -113,6 +121,7 @@ providerConnectionIoRoutes.post("/import", async (c) => {
 })
 
 interface ImportBuckets {
+  ownerUserId?: string
   overwrite: boolean
   imported: Array<string>
   skipped: Array<string>
@@ -129,14 +138,18 @@ async function importOneConnection(
     if (input.id) {
       const existing = getProviderConnection(input.id)
       if (existing) {
-        if (!buckets.overwrite) {
+        if (!connectionBelongsToOwner(existing, buckets.ownerUserId)) {
+          // Do not reveal or touch another user's connection; allocate a fresh id.
+          input.id = undefined
+        } else if (!buckets.overwrite) {
           buckets.skipped.push(label)
           return
+        } else {
+          await deleteConnection(input.id)
         }
-        await deleteConnection(input.id)
       }
     }
-    await createConnection(input)
+    await createConnection({ ...input, ownerUserId: buckets.ownerUserId })
     buckets.imported.push(label)
   } catch (error) {
     buckets.failed.push({ name: label, reason: (error as Error).message })

@@ -14,7 +14,7 @@ import {
 } from "~/lib/provider-config"
 import {
   accountManagedProvider,
-  listAccountManagedConnections,
+  listAccountManagedConnectionsForOwner,
   managedConnectionFromInput,
   persistProviderConnections,
   removeProviderConnection,
@@ -23,6 +23,7 @@ import {
 import { PROVIDER_METADATA } from "~/lib/provider-metadata"
 import { refreshQuotaForConnection } from "~/lib/quota/scheduler"
 import { clearAccountRateLimitState } from "~/lib/rate-limit"
+import { actorOwnerUserId, isRestrictedNonAdmin } from "~/lib/request-auth"
 import { readJsonBody } from "~/lib/request-body"
 import { refreshModelsForConnection } from "~/lib/utils"
 import { cookieHeader, parseCookieHeader } from "~/services/aistudio/auth"
@@ -391,6 +392,8 @@ importAccountRoutes.post("/import", async (c) => {
     return c.json({ error: "No accounts provided in payload." }, 400)
   }
 
+  const ownerUserId = actorOwnerUserId(c)
+  const isAdmin = !isRestrictedNonAdmin(c)
   const overwrite = body.overwrite === true
   const imported: Array<string> = []
   const skipped: Array<string> = []
@@ -405,6 +408,10 @@ importAccountRoutes.post("/import", async (c) => {
       settings: { ...importedAccount.settings },
     }
     if (body.restoreProxy === false) delete raw.settings.proxyUrl
+    if (!isAdmin) {
+      delete raw.settings.claudeTransport
+      delete raw.settings.claudeCliMode
+    }
     const label = raw.label ?? `imported-${imported.length + 1}`
     const providerStr = raw.provider ?? "copilot"
     const provider: ProviderId =
@@ -421,11 +428,13 @@ importAccountRoutes.post("/import", async (c) => {
       continue
     }
 
-    // 检查是否存在同 label+provider 的 connection
-    const duplicate = listAccountManagedConnections().find((conn) => {
-      const connProvider = accountManagedProvider(conn)
-      return conn.name === label && connProvider === provider
-    })
+    // 检查同一用户下是否存在同 label+provider 的 connection
+    const duplicate = listAccountManagedConnectionsForOwner(ownerUserId).find(
+      (conn) => {
+        const connProvider = accountManagedProvider(conn)
+        return conn.name === label && connProvider === provider
+      },
+    )
     if (duplicate) {
       if (!overwrite) {
         skipped.push(label)
@@ -451,7 +460,13 @@ importAccountRoutes.post("/import", async (c) => {
         continue
       }
 
-      const conn = managedConnectionFromInput(oauthInput)
+      const conn = managedConnectionFromInput({
+        ...oauthInput,
+        ...(ownerUserId ? { ownerUserId } : {}),
+      })
+      if (!isAdmin && provider === "claude") {
+        conn.metadata = { ...conn.metadata, claudeTransport: "http" }
+      }
       upsertProviderConnection(conn)
       imported.push(label)
       initializeOAuthAccount(conn, label)
@@ -464,7 +479,10 @@ importAccountRoutes.post("/import", async (c) => {
       continue
     }
 
-    const conn = managedConnectionFromInput(result.input)
+    const conn = managedConnectionFromInput({
+      ...result.input,
+      ...(ownerUserId ? { ownerUserId } : {}),
+    })
     upsertProviderConnection(conn)
     imported.push(label)
     initializeImportedAccount(conn, label, provider)
@@ -500,12 +518,20 @@ importAccountRoutes.post("/import-cpa", async (c) => {
       return c.json({ error: "No CPA auth records provided." }, 400)
     }
 
-    // CPA 导入:使用 connection 原生列表进行重复检测
-    const existingConnections = listAccountManagedConnections()
+    const ownerUserId = actorOwnerUserId(c)
+    const isAdmin = !isRestrictedNonAdmin(c)
+    // CPA 导入:仅在同一用户池内进行重复检测并写入归属
+    const existingConnections =
+      listAccountManagedConnectionsForOwner(ownerUserId)
     const result = importCpaAuthRecords(records, {
       overwrite: body.overwrite === true,
       existingConnections,
       onAccount: (conn) => {
+        if (ownerUserId) conn.ownerUserId = ownerUserId
+        const provider = accountManagedProvider(conn)
+        if (!isAdmin && provider === "claude") {
+          conn.metadata = { ...conn.metadata, claudeTransport: "http" }
+        }
         scheduleOAuthRefreshForConnection(conn)
         void refreshModelsForConnection(conn).catch((err: unknown) => {
           logger.warn(
@@ -513,7 +539,6 @@ importAccountRoutes.post("/import-cpa", async (c) => {
             err,
           )
         })
-        const provider = accountManagedProvider(conn)
         const runtime = getProviderRuntime(provider)
         if (runtime.refreshQuota) {
           void runtime.refreshQuota(conn).catch((err: unknown) => {

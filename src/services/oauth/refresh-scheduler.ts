@@ -4,6 +4,7 @@ import type { ProviderConnection } from "~/lib/provider-connections"
 import { HTTPError } from "~/lib/error"
 import { describeJob, runJob } from "~/lib/jobs"
 import { createLogger } from "~/lib/logger"
+import { isOwnerUserEnabled } from "~/lib/owner-scope"
 import { isOAuthProviderId } from "~/lib/provider-config"
 import {
   getConnectionAuthError,
@@ -247,7 +248,11 @@ function scheduleOAuthRefreshAttempt(
       const connection = getMutableProviderConnection(accountId)
       // Disabled accounts still get token refresh — disabling only removes
       // them from request routing, not from token lifecycle.
-      if (!connection || !getOAuthConnectionProvider(connection)) {
+      if (
+        !connection
+        || !getOAuthConnectionProvider(connection)
+        || !isOwnerUserEnabled(connection.ownerUserId)
+      ) {
         cancelOAuthRefreshTimer(accountId)
         oauthRetryCounts.delete(accountId)
         return

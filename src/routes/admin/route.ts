@@ -11,17 +11,21 @@ import {
   recordLoginSuccess,
 } from "~/lib/login-protection"
 import {
+  authenticateWebLogin,
   clearAdminSession,
+  clearUserSession,
   createTotpLoginToken,
+  getAuthenticatedActor,
   hasAdminRole,
+  hasAuthenticatedUser,
   isAdminPasswordConfigured,
-  isAuthorizedRequest,
   isTotpEnabled,
   saveAdminPasswordToDb,
   setAdminSession,
-  verifyAdminPassword,
-  verifyTotpLogin,
+  setUserSession,
+  verifyTotpLoginWithUser,
 } from "~/lib/request-auth"
+import { ensureDefaultAdminUser, toPublicUser } from "~/lib/users"
 import { readJsonBody, readTextBody } from "~/lib/request-body"
 import { getClientIp } from "~/lib/utils"
 import { systemConfigApiRoutes } from "~/routes/admin/api/system-config"
@@ -46,6 +50,8 @@ import { routingGroupsApiRoutes } from "./api/routing-groups"
 import { totpApiRoutes } from "./api/totp"
 import { traceApiRoutes } from "./api/trace"
 import { usageApiRoutes } from "./api/usage"
+import { apiKeysApiRoutes } from "./api/api-keys"
+import { meApiRoutes } from "./api/me"
 import { userApiRoutes } from "./api/users"
 import { webLoginApiRoutes } from "./api/web-login"
 
@@ -166,11 +172,24 @@ adminRoutes.get("/static/*", async (c) => {
   return c.notFound()
 })
 
-// Protect all /api/* routes with admin role check
+// Protect all /api/* routes: require an authenticated web session (or explicit
+// admin-scoped API key). Admin-only routes additionally enforce `requireAdmin`.
 adminRoutes.use("/api/*", async (c, next) => {
-  // Admin routes must never be publicly accessible, even when no system-level
-  // password has been configured yet. If no admin password is set, the login
-  // page explains how to configure one.
+  const actor = getAuthenticatedActor(c)
+  if (!actor) {
+    return c.json(
+      { error: "Forbidden. Authentication required to access this resource." },
+      403,
+    )
+  }
+  c.set("authActor", actor)
+  await next()
+})
+
+const requireAdminMiddleware = async (
+  c: Context,
+  next: () => Promise<void>,
+) => {
   if (!hasAdminRole(c)) {
     return c.json(
       { error: "Forbidden. Admin role required to access this resource." },
@@ -178,8 +197,41 @@ adminRoutes.use("/api/*", async (c, next) => {
     )
   }
   await next()
+}
+
+for (const adminOnlyPath of [
+  "/api/users",
+  "/api/users/*",
+  "/api/guard",
+  "/api/guard/*",
+  "/api/system-config",
+  "/api/system-config/*",
+  "/api/system-logs",
+  "/api/system-logs/*",
+  "/api/diagnostics",
+  "/api/diagnostics/*",
+  "/api/totp",
+  "/api/totp/*",
+  "/api/web-login",
+  "/api/web-login/*",
+  "/api/plan-quota/reset",
+  "/api/zcode/captcha",
+  "/api/zcode/captcha/*",
+  "/api/logs/stream-incidents",
+  "/api/logs/:requestId/stream-incident",
+]) {
+  adminRoutes.use(adminOnlyPath, requireAdminMiddleware)
+}
+
+adminRoutes.use("/api/usage/pricing/*", async (c, next) => {
+  if (c.req.method === "PUT" || c.req.method === "DELETE") {
+    return requireAdminMiddleware(c, next)
+  }
+  await next()
 })
 
+adminRoutes.route("/api/me", meApiRoutes)
+adminRoutes.route("/api/api-keys", apiKeysApiRoutes)
 adminRoutes.route("/api/oauth", oauthApiRoutes)
 adminRoutes.route("/api/accounts", accountApiRoutes)
 adminRoutes.route("/api/account-flows", accountFlowApiRoutes)
@@ -252,9 +304,7 @@ function serveSetupPage(): string {
 
 // Route handlers
 adminRoutes.get("/", (c) => {
-  // The admin dashboard must always require authentication. Allowing public
-  // access just because ADMIN_PASSWORD is not configured is a security risk.
-  if (!hasAdminRole(c)) {
+  if (!hasAuthenticatedUser(c)) {
     return c.redirect(
       isAdminPasswordConfigured() ? "/admin/login" : "/admin/setup",
     )
@@ -267,7 +317,7 @@ adminRoutes.get("/login", (c) => {
     return c.redirect("/admin/setup")
   }
 
-  if (isAuthorizedRequest(c)) {
+  if (hasAuthenticatedUser(c)) {
     return c.redirect("/admin")
   }
 
@@ -313,6 +363,7 @@ adminRoutes.post("/login", async (c) => {
   if (guard.blocked) return guard.response
   const clientIp = guard.clientIp
 
+  let username: string | undefined
   let password: string | undefined
   let remember: boolean
 
@@ -323,15 +374,18 @@ adminRoutes.post("/login", async (c) => {
       // Handle form data from login.html
       const body = await readTextBody(c.req.raw)
       const params = new URLSearchParams(body)
+      username = params.get("username")?.trim() || undefined
       password = params.get("password") || undefined
       remember =
         params.get("remember") === "on" || params.get("remember") === "true"
     } else {
       // Handle JSON from API
       const payload = await readJsonBody<{
+        username?: string
         password?: string
         remember?: boolean
       }>(c.req.raw)
+      username = payload.username?.trim() || undefined
       password = payload.password
       remember = Boolean(payload.remember)
     }
@@ -339,26 +393,41 @@ adminRoutes.post("/login", async (c) => {
     return c.json({ error: "Invalid request payload." }, 400)
   }
 
-  if (!password || !verifyAdminPassword(password)) {
+  if (!password) {
     const failResult = await recordLoginFailure(clientIp)
     if (!failResult.allowed && failResult.retryAfterSeconds) {
       c.header("Retry-After", String(failResult.retryAfterSeconds))
     }
-    const errorMsg = failResult.reason ?? "Invalid management password."
+    const status = failResult.allowed ? 401 : 429
+    return c.json(
+      { error: failResult.reason ?? "Invalid credentials." },
+      status,
+    )
+  }
+
+  const authResult = await authenticateWebLogin(username, password)
+  if (!authResult.ok) {
+    if (authResult.reason === "disabled") {
+      return c.json({ error: "This account has been disabled." }, 403)
+    }
+    const failResult = await recordLoginFailure(clientIp)
+    if (!failResult.allowed && failResult.retryAfterSeconds) {
+      c.header("Retry-After", String(failResult.retryAfterSeconds))
+    }
+    const errorMsg = failResult.reason ?? "Invalid username or password."
     const status = failResult.allowed ? 401 : 429
     return c.json({ error: errorMsg }, status)
   }
 
-  // Optional second factor: correct password yields a short-lived pre-auth
-  // token instead of a session; the TOTP step completes the login.
-  if (isTotpEnabled()) {
-    const totpToken = createTotpLoginToken()
+  // Optional second factor (currently admin-level TOTP)
+  if (authResult.user.role === "admin" && isTotpEnabled()) {
+    const totpToken = createTotpLoginToken(authResult.user.id)
     return c.json({ totpRequired: true, totpToken })
   }
 
   recordLoginSuccess(clientIp)
-  setAdminSession(c, remember)
-  return c.json({ ok: true })
+  setUserSession(c, authResult.user.id, remember)
+  return c.json({ ok: true, user: toPublicUser(authResult.user) })
 })
 
 adminRoutes.post("/login/totp", async (c) => {
@@ -393,7 +462,11 @@ adminRoutes.post("/login/totp", async (c) => {
     return c.json({ error: "Invalid request payload." }, 400)
   }
 
-  if (!totpToken || !code || !verifyTotpLogin(totpToken, code)) {
+  const verified =
+    totpToken && code ?
+      verifyTotpLoginWithUser(totpToken, code)
+    : { ok: false as const }
+  if (!verified.ok) {
     const failResult = await recordLoginFailure(clientIp)
     if (!failResult.allowed && failResult.retryAfterSeconds) {
       c.header("Retry-After", String(failResult.retryAfterSeconds))
@@ -404,7 +477,11 @@ adminRoutes.post("/login/totp", async (c) => {
   }
 
   recordLoginSuccess(clientIp)
-  setAdminSession(c, remember)
+  if (verified.userId) {
+    setUserSession(c, verified.userId, remember)
+  } else {
+    setAdminSession(c, remember)
+  }
   return c.json({ ok: true })
 })
 
@@ -420,6 +497,7 @@ adminRoutes.post("/setup", async (c) => {
     return c.json({ error: "Admin password is already configured." }, 400)
   }
 
+  let username: string | undefined
   let password: string | undefined
 
   try {
@@ -428,9 +506,14 @@ adminRoutes.post("/setup", async (c) => {
     if (contentType.includes("application/x-www-form-urlencoded")) {
       const body = await readTextBody(c.req.raw)
       const params = new URLSearchParams(body)
+      username = params.get("username")?.trim() || undefined
       password = params.get("password") || undefined
     } else {
-      const payload = await readJsonBody<{ password?: string }>(c.req.raw)
+      const payload = await readJsonBody<{
+        username?: string
+        password?: string
+      }>(c.req.raw)
+      username = payload.username?.trim() || undefined
       password = payload.password
     }
   } catch {
@@ -445,12 +528,21 @@ adminRoutes.post("/setup", async (c) => {
   }
 
   saveAdminPasswordToDb(password)
+  const admin = await ensureDefaultAdminUser({
+    username: username || "admin",
+    password,
+  })
   recordLoginSuccess(getClientIp(c))
-  setAdminSession(c, true)
-  return c.json({ ok: true })
+  setUserSession(c, admin.id, true)
+  return c.json({ ok: true, user: toPublicUser(admin) })
 })
 
 adminRoutes.post("/logout", (c) => {
-  clearAdminSession(c)
+  const actor = getAuthenticatedActor(c)
+  if (actor?.isSyntheticAdmin) {
+    clearAdminSession(c)
+  } else {
+    clearUserSession(c)
+  }
   return c.json({ ok: true })
 })

@@ -1,5 +1,7 @@
 import { Hono } from "hono"
 
+import { listProviderConnectionsForOwner } from "~/lib/provider-connections"
+import { actorOwnerUserId } from "~/lib/request-auth"
 import { readJsonBody } from "~/lib/request-body"
 import {
   DAY_NAMES,
@@ -34,7 +36,7 @@ function bodyError(error: unknown) {
 }
 
 routingGroupsApiRoutes.get("/", async (c) =>
-  c.json({ groups: await listRoutingGroups() }),
+  c.json({ groups: await listRoutingGroups(actorOwnerUserId(c)) }),
 )
 
 // The vocabulary the editor needs: the levels a rule may ask for, how a member
@@ -48,7 +50,7 @@ routingGroupsApiRoutes.get("/meta", (c) =>
 )
 
 routingGroupsApiRoutes.get("/references", async (c) => {
-  const groups = await listRoutingGroups()
+  const groups = await listRoutingGroups(actorOwnerUserId(c))
   return c.json({
     references: groups.map((group) => ({
       id: group.id,
@@ -58,28 +60,30 @@ routingGroupsApiRoutes.get("/references", async (c) => {
   })
 })
 
-// The group a bare model name resolves to, so the editor (and any client) can
-// ask "which group does `claude-opus-5.5` belong to?" without a group id in hand.
 routingGroupsApiRoutes.get("/lookup", async (c) => {
   const model = c.req.query("model") ?? ""
-  const reference = groupReferenceFor(model, await listRoutingGroups())
+  const reference = groupReferenceFor(
+    model,
+    await listRoutingGroups(actorOwnerUserId(c)),
+  )
   if (!reference) return c.json({ error: "No group for that model" }, 404)
   return c.json({ model, reference })
 })
 
-// The derived groups the user removed, so the editor can offer to restore them.
 routingGroupsApiRoutes.get("/hidden", async (c) =>
   c.json({ hidden: await listHiddenAutoGroups() }),
 )
 
-// The models a member may name, so the editor can offer a picker instead of a
-// free-text `provider/model` box.
 routingGroupsApiRoutes.get("/models", (c) =>
-  c.json({ models: listMemberOptions() }),
+  c.json({
+    models: listMemberOptions(
+      listProviderConnectionsForOwner(actorOwnerUserId(c)),
+    ),
+  }),
 )
 
 routingGroupsApiRoutes.get("/:id", async (c) => {
-  const group = await getRoutingGroup(c.req.param("id"))
+  const group = await getRoutingGroup(c.req.param("id"), actorOwnerUserId(c))
   if (!group) return c.json({ error: "Group not found" }, 404)
   return c.json({ group })
 })
@@ -87,7 +91,10 @@ routingGroupsApiRoutes.get("/:id", async (c) => {
 routingGroupsApiRoutes.post("/", async (c) => {
   try {
     const body = await readJsonBody<RoutingGroup>(c.req.raw)
-    return c.json({ group: await upsertRoutingGroup(body) }, 201)
+    return c.json(
+      { group: await upsertRoutingGroup(body, actorOwnerUserId(c)) },
+      201,
+    )
   } catch (error) {
     return c.json({ error: bodyError(error) }, 400)
   }
@@ -95,6 +102,7 @@ routingGroupsApiRoutes.post("/", async (c) => {
 
 routingGroupsApiRoutes.put("/", async (c) => {
   try {
+    const ownerId = actorOwnerUserId(c)
     const body = await readJsonBody<unknown>(c.req.raw)
     let groups: Array<RoutingGroup> | undefined
     if (Array.isArray(body)) {
@@ -107,6 +115,14 @@ routingGroupsApiRoutes.put("/", async (c) => {
       groups = (body as { groups: Array<RoutingGroup> }).groups
     }
     if (!groups) return c.json({ error: "groups must be an array" }, 400)
+    if (ownerId) {
+      const others = (await listRoutingGroups()).filter(
+        (existing) => existing.ownerUserId && existing.ownerUserId !== ownerId,
+      )
+      const owned = groups.map((group) => ({ ...group, ownerUserId: ownerId }))
+      await replaceRoutingGroups([...others, ...owned])
+      return c.json({ groups: await listRoutingGroups(ownerId) })
+    }
     return c.json({ groups: await replaceRoutingGroups(groups) })
   } catch (error) {
     return c.json({ error: bodyError(error) }, 400)
@@ -114,7 +130,7 @@ routingGroupsApiRoutes.put("/", async (c) => {
 })
 
 routingGroupsApiRoutes.delete("/:id", async (c) => {
-  if (!(await deleteRoutingGroup(c.req.param("id")))) {
+  if (!(await deleteRoutingGroup(c.req.param("id"), actorOwnerUserId(c)))) {
     return c.json({ error: "Group not found" }, 404)
   }
   return c.json({ ok: true })

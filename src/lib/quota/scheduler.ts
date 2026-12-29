@@ -15,6 +15,7 @@ import {
 } from "~/lib/balance/sync"
 import { createLogger } from "~/lib/logger"
 import { runWithLogContext } from "~/lib/log-context"
+import { isOwnerUserEnabled } from "~/lib/owner-scope"
 import {
   accountManagedProvider,
   isAccountManagedConnection,
@@ -145,6 +146,7 @@ async function refreshAllQuotasOnce(): Promise<void> {
   const connections = listAccountManagedConnections().filter(
     (conn) =>
       conn.enabled
+      && isOwnerUserEnabled(conn.ownerUserId)
       && conn.credentials[0]?.enabled === true
       && conn.credentials[0]?.status !== "disabled",
   )

@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto"
 
 import { logger } from "~/lib/logger"
+import { matchesOwnerScope, resolveDefaultOwnerUserId } from "~/lib/owner-scope"
 import { emitStateChange } from "~/lib/state-events"
 
 import { refreshConnectionAvailability } from "./availability"
@@ -64,10 +65,58 @@ export function listProviderConnections(): Array<ProviderConnection> {
   return stateRoot.connections
 }
 
+export function connectionBelongsToOwner(
+  connection: ProviderConnection,
+  ownerUserId?: string,
+): boolean {
+  return matchesOwnerScope(connection.ownerUserId, ownerUserId)
+}
+
+export function listProviderConnectionsForOwner(
+  ownerUserId?: string,
+): Array<ProviderConnection> {
+  if (!ownerUserId) return stateRoot.connections
+  return stateRoot.connections.filter((c) =>
+    matchesOwnerScope(c.ownerUserId, ownerUserId),
+  )
+}
+
 export function getProviderConnection(
   id: string,
 ): ProviderConnection | undefined {
   return stateRoot.connections.find((c) => c.id === id)
+}
+
+export function getOwnedProviderConnection(
+  id: string,
+  ownerUserId?: string,
+): ProviderConnection | undefined {
+  const connection = getProviderConnection(id)
+  if (!connection) return undefined
+  return matchesOwnerScope(connection.ownerUserId, ownerUserId) ? connection : (
+      undefined
+    )
+}
+
+export function getMutableOwnedProviderConnection(
+  id: string,
+  ownerUserId?: string,
+): ProviderConnection | undefined {
+  return getOwnedProviderConnection(id, ownerUserId)
+}
+
+export function removeProviderConnectionsForOwner(
+  ownerUserId: string,
+): Array<string> {
+  const removedIds: Array<string> = []
+  stateRoot.connections = stateRoot.connections.filter((conn) => {
+    if (conn.ownerUserId === ownerUserId) {
+      removedIds.push(conn.id)
+      return false
+    }
+    return true
+  })
+  return removedIds
 }
 
 export function findCredential(
@@ -133,6 +182,7 @@ async function withMutation<T>(operation: () => T | Promise<T>): Promise<T> {
 
 interface CreateConnectionInput {
   id?: string
+  ownerUserId?: string
   name: string
   protocol: ProviderProtocol
   baseUrl: string
@@ -163,14 +213,21 @@ export async function createConnection(
   input: CreateConnectionInput,
 ): Promise<ProviderConnection> {
   return withMutation(() => {
-    const id = input.id ?? slugifyId(input.name) ?? randomUUID().slice(0, 8)
+    let id = input.id ?? slugifyId(input.name) ?? randomUUID().slice(0, 8)
     if (stateRoot.connections.some((c) => c.id === id)) {
-      throw new Error(`Connection with id "${id}" already exists`)
+      if (input.id) {
+        throw new Error(`Connection with id "${id}" already exists`)
+      }
+      // Different users may pick the same friendly connection name (e.g. "DeepSeek").
+      // Suffix generated slugs to prevent cross-user ID collisions.
+      id = `${id}-${randomUUID().slice(0, 6)}`
     }
 
     const now = Date.now()
+    const ownerUserId = input.ownerUserId ?? resolveDefaultOwnerUserId()
     const connection: ProviderConnection = {
       id,
+      ...(ownerUserId ? { ownerUserId } : {}),
       name: input.name,
       protocol: input.protocol,
       baseUrl: input.baseUrl,

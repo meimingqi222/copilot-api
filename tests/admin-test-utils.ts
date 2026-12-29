@@ -18,6 +18,9 @@ export function clearAdminPasswordConfig(): void {
   state.adminPassword = undefined
   state.legacyApiKey = undefined
   statsStore.deleteConfig("admin_password_hash")
+  for (const user of state.users) {
+    if (user.role === "admin") user.passwordHash = undefined
+  }
 }
 
 export function adminHeaders(

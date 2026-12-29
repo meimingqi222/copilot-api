@@ -15,6 +15,7 @@ import type {
   UsageIntervalStats,
   UsageProviderStats,
   UsageStats,
+  UserSessionRecord,
 } from "~/lib/stats/types"
 
 import { PATHS } from "~/lib/paths"
@@ -126,11 +127,11 @@ class StatsStore {
     )
     const insertUsageStats = db.prepare(`
       INSERT INTO usage_stats (
-        date, account_id, user_id, model, provider, connection_id, credential_id,
+        date, account_id, user_id, api_key_id, model, provider, connection_id, credential_id,
         prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens,
         cache_unknown, total_tokens, cost, timestamp, ttft_ms, tps, streaming,
         performance_json, request_count
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     const recordCountsTx = db.transaction(
       (
@@ -314,6 +315,7 @@ class StatsStore {
       stats.date,
       stats.accountId,
       stats.userId ?? null,
+      stats.apiKeyId ?? null,
       stats.model,
       stats.provider ?? null,
       stats.connectionId ?? null,
@@ -375,6 +377,9 @@ class StatsStore {
   getUsageStatsByTimeRange(options: {
     accountId?: string
     userId?: string
+    apiKeyId?: string
+    ownedAccountIds?: Array<string>
+    includeLegacyNullUser?: boolean
     startMs: number
     endMs: number
     tz: string
@@ -384,7 +389,24 @@ class StatsStore {
     return groupRowsByViewerDate(rows, options.tz)
   }
 
+  getUsageRawRowsInRange(options: {
+    accountId?: string
+    userId?: string
+    apiKeyId?: string
+    ownedAccountIds?: Array<string>
+    includeLegacyNullUser?: boolean
+    startMs: number
+    endMs: number
+  }) {
+    const db = this.ensureDb()
+    return queryUsageRawRows(db, options)
+  }
+
   getUsageStatsByProviderInRange(options: {
+    userId?: string
+    apiKeyId?: string
+    ownedAccountIds?: Array<string>
+    includeLegacyNullUser?: boolean
     startMs: number
     endMs: number
   }): Record<string, UsageProviderStats> {
@@ -394,6 +416,10 @@ class StatsStore {
   }
 
   getPerformanceDetailsInRange(options: {
+    userId?: string
+    apiKeyId?: string
+    ownedAccountIds?: Array<string>
+    includeLegacyNullUser?: boolean
     startMs: number
     endMs: number
   }): PerformanceDetail[] {
@@ -402,13 +428,24 @@ class StatsStore {
     )
   }
 
-  getPerformanceSummaryInRange(options: { startMs: number; endMs: number }) {
+  getPerformanceSummaryInRange(options: {
+    userId?: string
+    apiKeyId?: string
+    ownedAccountIds?: Array<string>
+    includeLegacyNullUser?: boolean
+    startMs: number
+    endMs: number
+  }) {
     return computePerformanceSummary(
       queryUsageRawRows(this.ensureDb(), options),
     )
   }
 
   getPerformanceByModelInRange(options: {
+    userId?: string
+    apiKeyId?: string
+    ownedAccountIds?: Array<string>
+    includeLegacyNullUser?: boolean
     startMs: number
     endMs: number
   }): Array<{
@@ -427,6 +464,10 @@ class StatsStore {
   }
 
   getPerformanceByProviderModelInRange(options: {
+    userId?: string
+    apiKeyId?: string
+    ownedAccountIds?: Array<string>
+    includeLegacyNullUser?: boolean
     startMs: number
     endMs: number
   }): Array<{
@@ -450,12 +491,23 @@ class StatsStore {
    * 需要多个视图的调用方（/performance 端点）应改用这个方法，
    * 而不是分别调用三个 getter（各自重扫一遍）。
    */
-  getPerformanceInRange(options: { startMs: number; endMs: number }) {
+  getPerformanceInRange(options: {
+    userId?: string
+    apiKeyId?: string
+    ownedAccountIds?: Array<string>
+    includeLegacyNullUser?: boolean
+    startMs: number
+    endMs: number
+  }) {
     const rows = queryUsageRawRows(this.ensureDb(), options)
     return runPerformanceBundle(rows)
   }
 
   getPerformanceTrendInRange(options: {
+    userId?: string
+    apiKeyId?: string
+    ownedAccountIds?: Array<string>
+    includeLegacyNullUser?: boolean
     startMs: number
     endMs: number
     intervalMinutes?: number
@@ -480,6 +532,10 @@ class StatsStore {
     }
 
     const filter: Parameters<typeof queryUsageRawRows>[1] = {
+      userId: options.userId,
+      apiKeyId: options.apiKeyId,
+      ownedAccountIds: options.ownedAccountIds,
+      includeLegacyNullUser: options.includeLegacyNullUser,
       startMs: options.startMs,
       endMs: options.endMs,
       model: options.model,
@@ -506,6 +562,10 @@ class StatsStore {
   getUsageStatsByIntervalInRange(options: {
     intervalMinutes: number
     accountId?: string
+    userId?: string
+    apiKeyId?: string
+    ownedAccountIds?: Array<string>
+    includeLegacyNullUser?: boolean
     startMs: number
     endMs: number
   }): Array<UsageIntervalStats> {
@@ -635,6 +695,85 @@ class StatsStore {
   deleteConfig(key: string): void {
     const db = this.ensureDb()
     deleteConfig(db, key)
+  }
+
+  // Multi-user web sessions
+  createSession(session: {
+    tokenHash: string
+    userId: string
+    expiresAt: number
+    clientIp?: string
+    userAgent?: string
+  }): void {
+    const db = this.ensureDb()
+    const now = Date.now()
+    db.run(
+      `INSERT OR REPLACE INTO user_sessions
+        (token_hash, user_id, created_at, expires_at, client_ip, user_agent)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        session.tokenHash,
+        session.userId,
+        now,
+        session.expiresAt,
+        session.clientIp ?? null,
+        session.userAgent ?? null,
+      ],
+    )
+  }
+
+  getSession(tokenHash: string): UserSessionRecord | undefined {
+    const db = this.ensureDb()
+    const row = db
+      .query(
+        `SELECT token_hash, user_id, created_at, expires_at, client_ip, user_agent
+         FROM user_sessions WHERE token_hash = ?`,
+      )
+      .get(tokenHash) as
+      | {
+          token_hash: string
+          user_id: string
+          created_at: number
+          expires_at: number
+          client_ip: string | null
+          user_agent: string | null
+        }
+      | undefined
+    if (!row) return undefined
+    if (row.expires_at <= Date.now()) {
+      db.run("DELETE FROM user_sessions WHERE token_hash = ?", [tokenHash])
+      return undefined
+    }
+    return {
+      tokenHash: row.token_hash,
+      userId: row.user_id,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      clientIp: row.client_ip ?? undefined,
+      userAgent: row.user_agent ?? undefined,
+    }
+  }
+
+  deleteSession(tokenHash: string): void {
+    const db = this.ensureDb()
+    db.run("DELETE FROM user_sessions WHERE token_hash = ?", [tokenHash])
+  }
+
+  deleteSessionsForUser(userId: string, exceptTokenHash?: string): void {
+    const db = this.ensureDb()
+    if (exceptTokenHash) {
+      db.run(
+        "DELETE FROM user_sessions WHERE user_id = ? AND token_hash != ?",
+        [userId, exceptTokenHash],
+      )
+    } else {
+      db.run("DELETE FROM user_sessions WHERE user_id = ?", [userId])
+    }
+  }
+
+  pruneExpiredSessions(now = Date.now()): void {
+    const db = this.ensureDb()
+    db.run("DELETE FROM user_sessions WHERE expires_at <= ?", [now])
   }
 }
 

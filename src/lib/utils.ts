@@ -11,10 +11,14 @@ import {
   accountManagedProvider,
   classifyUpstreamError,
   getProviderConnection,
+  isAccountManagedConnection,
   listAccountManagedConnections,
+  listProviderConnections,
+  listProviderConnectionsForOwner,
   mergeProviderRefreshedModels,
   persistProviderConnections,
   upsertProviderConnection,
+  type ProviderConnection,
 } from "~/lib/provider-connections"
 import { hasEnabledCredential } from "~/lib/provider-connections/anonymous-credential"
 import type {
@@ -47,13 +51,19 @@ export { delay as sleep } from "~/lib/delay"
 export const isNullish = (value: unknown): value is null | undefined =>
   value === null || value === undefined
 
-export function cacheModels(): void {
-  // 用 connection 字段直接构建模型列表（替代原 listAccounts 路径）
-  // 只收录手动可用的 connection:conn.enabled + 至少一个 credential.enabled。
-  // 瞬时 status(cooldown/quota/auth_error)不影响列表,避免限流抖动导致闪烁;
-  // 它们的调度过滤由 buildRouteTargets(onlyAvailable) 负责。
-  const connectionModels = listAccountManagedConnections()
-    .filter((conn) => conn.enabled && hasEnabledCredential(conn))
+const ownerModelsCache = new Map<string, typeof state.models>()
+
+function buildCatalogFromConnections(
+  allConnections: Array<ProviderConnection>,
+  ownerUserId?: string,
+): typeof state.models {
+  const connectionModels = allConnections
+    .filter(
+      (conn) =>
+        isAccountManagedConnection(conn)
+        && conn.enabled
+        && hasEnabledCredential(conn),
+    )
     .map((conn, originalIndex) => ({ conn, originalIndex }))
     .sort((left, right) => {
       if (left.conn.priority !== right.conn.priority) {
@@ -67,10 +77,6 @@ export function cacheModels(): void {
         .map((model) => ({ model, conn })),
     )
 
-  // 全量重建:account 部分 + 端点连接部分合并为一次写入。
-  // appendProviderConnectionModels 的增量追加语义会导致禁用/删除后的模型
-  // 残留在 state.models 里(尤其纯端点连接场景下 connectionModels
-  // 为空,旧逻辑直接 early-return,从不收缩列表)。
   let accountData: NonNullable<typeof state.models>["data"] = []
   if (connectionModels.length > 0) {
     const merged = new Map<
@@ -86,12 +92,7 @@ export function cacheModels(): void {
       }
     >()
     for (const entry of connectionModels) {
-      // Only the bare model id is exposed; routing/auto-LB across providers
-      // happens transparently. Clients may still target a specific provider
-      // by sending a prefixed id (prefix/model), resolved via
-      // buildAccountModelAliases - but it is not listed here.
       const publicId = entry.model.publicId
-      // 折叠变体的连接(历史上)只在 metadata 里记档位,没有 efforts 字段。
       const levels =
         entry.model.efforts ?? listWindsurfSupportedEfforts(entry.model)
       const limits = mappingLimits(
@@ -143,10 +144,40 @@ export function cacheModels(): void {
 
   const endpointData = buildProviderConnectionEntries(
     new Set(accountData.map((m) => m.id)),
+    allConnections,
+    ownerUserId,
   )
   const combined = [...accountData, ...endpointData]
-  state.models =
-    combined.length > 0 ? { object: "list", data: combined } : undefined
+  return combined.length > 0 ? { object: "list", data: combined } : undefined
+}
+
+export function cacheModels(): void {
+  ownerModelsCache.clear()
+  state.models = buildCatalogFromConnections(listProviderConnections())
+}
+
+/**
+ * Return the model catalog scoped strictly to `ownerUserId`.
+ * When the system has zero provider connections (e.g. unit tests injecting
+ * `state.models` directly), falls back to `state.models`.
+ */
+export function getModelsCatalogForOwner(
+  ownerUserId?: string,
+): typeof state.models {
+  if (!ownerUserId || state.users.length === 0) return state.models
+  const allConnections = listProviderConnections()
+  if (allConnections.length === 0) return state.models
+  if (ownerModelsCache.has(ownerUserId)) {
+    return ownerModelsCache.get(ownerUserId)
+  }
+  const owned = listProviderConnectionsForOwner(ownerUserId)
+  const catalog = buildCatalogFromConnections(owned, ownerUserId)
+  ownerModelsCache.set(ownerUserId, catalog)
+  return catalog
+}
+
+export function invalidateOwnerModelsCache(): void {
+  ownerModelsCache.clear()
 }
 
 // 注册 models-stale 监听:persistProviderConnections 完成后
@@ -335,16 +366,14 @@ function buildModelEntry(input: {
  */
 function buildProviderConnectionEntries(
   existing: Set<string>,
+  connections: Array<ProviderConnection> = listProviderConnections(),
+  ownerUserId?: string,
 ): NonNullable<typeof state.models>["data"] {
-  // Auto-LB entry: bare publicId (added once, load-balanced across all
-  // providers). Provider-pinned ids (connectionId/publicId) are not listed;
-  // clients may still send one to target a specific connection, resolved
-  // via the route-target build path. 同一 publicId 的档位取交集后再公布。
   const byPublicId = new Map<
     string,
     { entry: ExposedPublicModel; efforts?: Array<string> }
   >()
-  for (const entry of listExposedPublicModels()) {
+  for (const entry of listExposedPublicModels(connections, ownerUserId)) {
     const merged = byPublicId.get(entry.publicId)
     if (!merged) {
       byPublicId.set(entry.publicId, {

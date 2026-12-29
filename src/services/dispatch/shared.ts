@@ -127,7 +127,8 @@ function chatSearchDetour(params: {
 }): Promise<{ credentialId: string; response: unknown }> | undefined {
   clearUsagePricingRounds(params.ctx?.c)
   if (!chatRequestsWebSearch(params.payload)) return undefined
-  const searchers = listSearchers()
+  const ownerUserId = params.ctx?.c?.get("userId")
+  const searchers = listSearchers(ownerUserId)
   if (searchers.length === 0) return undefined
   const request = decodeChatRequest(params.payload)
 

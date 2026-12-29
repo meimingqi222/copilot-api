@@ -21,11 +21,13 @@ import { server } from "~/server"
 const TEST_IP = "203.0.113.50"
 const originalAdminPassword = state.adminPassword
 const originalLegacyApiKey = state.legacyApiKey
+const originalUsers = state.users
 
 beforeEach(() => {
   resetLoginProtectionForTest()
   resetGuardForTest()
   statsStore.clearUsageStatsForTest()
+  state.users = []
   state.adminPassword = "test-admin-pass"
   state.legacyApiKey = undefined
 })
@@ -34,6 +36,7 @@ afterEach(() => {
   setSystemTime()
   resetLoginProtectionForTest()
   resetGuardForTest()
+  state.users = originalUsers
   state.adminPassword = originalAdminPassword
   state.legacyApiKey = originalLegacyApiKey
 })

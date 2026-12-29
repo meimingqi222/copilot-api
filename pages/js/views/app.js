@@ -1,6 +1,35 @@
 function adminApp() {
   return {
     currentView: "dashboard",
+    currentUser: null,
+    capabilities: {
+      isAdmin: false,
+      manageUsers: false,
+      systemConfig: false,
+      guard: false,
+      redaction: false,
+      systemLogs: false,
+      webLogin: false,
+      claudeCli: false,
+      localOAuthCallback: false,
+      localCliImport: false,
+    },
+    showPasswordModal: false,
+    passwordSaving: false,
+    passwordForm: {
+      currentPassword: "",
+      newPassword: "",
+      confirmPassword: "",
+    },
+    passwordError: "",
+
+    get isAdmin() {
+      // Before `checkAuth()` populates `currentUser`, the shell is hidden by
+      // `x-show="initialized"`; defaulting to `true` keeps pre-boot navigation
+      // lookup (and direct Alpine component unit tests) consistent.
+      return this.currentUser ? Boolean(this.capabilities?.isAdmin) : true
+    },
+
     /** Derived so a new view only needs its nav entry (one source of truth). */
     get validViews() {
       return this.navGroups.flatMap((group) =>
@@ -31,7 +60,12 @@ function adminApp() {
 
     applyHashView(hash) {
       const resolved = this.resolveHashView(hash)
-      if (!resolved) return
+      if (!resolved) {
+        if (!this.validViews.includes(this.currentView)) {
+          this.currentView = "dashboard"
+        }
+        return
+      }
       this.currentView = resolved.view
       if (globalThis.location.hash.slice(1) !== resolved.canonical) {
         globalThis.location.hash = resolved.canonical
@@ -39,11 +73,13 @@ function adminApp() {
     },
 
     async init() {
-      // Restore view from URL hash or default to dashboard
+      const me = await this.checkAuth()
+      if (!me) return
+
+      // Restore view from URL hash after user role & navGroups are known.
       const hash = globalThis.location.hash.slice(1)
       this.applyHashView(hash)
 
-      await this.checkAuth()
       globalThis.addEventListener("quota-display-mode", (event) => {
         if (["remaining", "used"].includes(event.detail)) {
           this.quotaDisplayMode = event.detail
@@ -56,6 +92,9 @@ function adminApp() {
       globalThis.__adminBooted = true
       clearTimeout(globalThis.__adminBootTimer)
       refreshAdminIcons(this.$el)
+      if (this.currentUser?.mustChangePassword) {
+        this.openPasswordModal()
+      }
       // Refresh quotas in background after login
       this.refreshQuotaInBackground()
 
@@ -104,8 +143,15 @@ function adminApp() {
       }
       this._quotaDisplayModePromise = (async () => {
         try {
-          const data = await API.request("/system-config")
-          this.quotaDisplayMode = data.settings.quotaDisplayMode || "remaining"
+          if (this.isAdmin || !API.me?.get) {
+            const data = await API.request("/system-config")
+            this.quotaDisplayMode =
+              data.settings.quotaDisplayMode || "remaining"
+          } else {
+            const me = await API.me.get()
+            this.quotaDisplayMode =
+              me.preferences?.quotaDisplayMode || "remaining"
+          }
           this._quotaDisplayModeFetchedAt = Date.now()
         } catch (error) {
           console.warn("Failed to load quota display preference:", error)
@@ -118,26 +164,81 @@ function adminApp() {
 
     async refreshQuotaInBackground() {
       try {
-        // Silently refresh quotas from GitHub Copilot API
         await API.quota.refresh()
       } catch (e) {
-        // Silent fail - quotas will be loaded from cache on quota view
         console.warn("Background quota refresh failed:", e)
       }
     },
 
     async checkAuth() {
       try {
-        const isAuth = await API.auth.check()
-        if (!isAuth) globalThis.location.href = "/admin/login"
+        const me = await API.auth.check()
+        if (!me || !me.user) {
+          globalThis.location.href = "/admin/login"
+          return null
+        }
+        this.currentUser = me.user
+        this.capabilities = me.capabilities || {
+          isAdmin: me.user.role === "admin",
+        }
+        if (me.preferences?.quotaDisplayMode) {
+          this.quotaDisplayMode = me.preferences.quotaDisplayMode
+          this._quotaDisplayModeFetchedAt = Date.now()
+        }
+        globalThis.__copilotUser = this.currentUser
+        globalThis.__copilotCapabilities = this.capabilities
+        return me
       } catch {
         globalThis.location.href = "/admin/login"
+        return null
+      }
+    },
+
+    openPasswordModal() {
+      this.passwordForm = {
+        currentPassword: "",
+        newPassword: "",
+        confirmPassword: "",
+      }
+      this.passwordError = ""
+      this.showPasswordModal = true
+      this.$nextTick(() => refreshAdminIcons(this.$el))
+    },
+
+    async changeMyPassword() {
+      this.passwordError = ""
+      const { currentPassword, newPassword, confirmPassword } =
+        this.passwordForm
+      if (!currentPassword) {
+        this.passwordError = this.t("account.password.currentRequired")
+        return
+      }
+      if (newPassword.length < 6) {
+        this.passwordError = this.t("account.password.tooShort")
+        return
+      }
+      if (newPassword !== confirmPassword) {
+        this.passwordError = this.t("account.password.mismatch")
+        return
+      }
+      this.passwordSaving = true
+      try {
+        await API.me.changePassword({ currentPassword, newPassword })
+        if (this.currentUser) {
+          this.currentUser.mustChangePassword = false
+        }
+        this.showPasswordModal = false
+        this.showToast(this.t("account.password.changed"), "success")
+      } catch (error) {
+        this.passwordError =
+          error?.message || this.t("account.password.changeFailed")
+      } finally {
+        this.passwordSaving = false
       }
     },
 
     // i18n helpers
     t(key, params = {}) {
-      // Access this.lang to establish reactive dependency
       void this.lang
       return I18n.t(key, params)
     },
@@ -160,6 +261,17 @@ function adminApp() {
     },
 
     get navGroups() {
+      const accessItems = [
+        { id: "api-keys", icon: "key-round", labelKey: "apiKeys" },
+      ]
+      if (this.isAdmin) {
+        accessItems.push(
+          { id: "users", icon: "users-round" },
+          { id: "guard", icon: "shield" },
+          { id: "redaction", icon: "shield-check" },
+          { id: "system-config", icon: "settings" },
+        )
+      }
       return [
         {
           id: "overview",
@@ -195,12 +307,7 @@ function adminApp() {
         },
         {
           id: "access",
-          items: [
-            { id: "users", icon: "key" },
-            { id: "guard", icon: "shield" },
-            { id: "redaction", icon: "shield-check" },
-            { id: "system-config", icon: "settings" },
-          ],
+          items: accessItems,
         },
       ].map((group) => ({
         ...group,
@@ -227,5 +334,3 @@ function adminApp() {
     },
   }
 }
-
-// Dashboard View Component

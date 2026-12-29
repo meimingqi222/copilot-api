@@ -8,9 +8,11 @@ const originalApiKey = state.legacyApiKey
 const originalAdminPassword = state.adminPassword
 const originalAdminSessionToken = state.adminSessionToken
 const originalAdminSessionExpiresAt = state.adminSessionExpiresAt
+const originalUsers = state.users
 
 beforeEach(() => {
   statsStore.clearUsageStatsForTest()
+  state.users = []
   state.legacyApiKey = undefined
   state.adminPassword = undefined
   state.adminSessionToken = undefined
@@ -18,6 +20,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  state.users = originalUsers
   state.legacyApiKey = originalApiKey
   state.adminPassword = originalAdminPassword
   state.adminSessionToken = originalAdminSessionToken

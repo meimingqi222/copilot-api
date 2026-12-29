@@ -30,17 +30,26 @@
       <form
         x-show="!totpRequired"
         @submit.prevent="login()"
-        class="space-y-6"
+        class="space-y-5"
         method="post"
         action="/admin/login"
       >
-        <!-- Hidden username field to help browser identify this as a login form -->
-        <input
-          type="hidden"
-          name="username"
-          value="admin"
-          autocomplete="username"
-        />
+        <div>
+          <label
+            class="block text-left text-sm text-[var(--apple-text-secondary)] mb-2 ml-1"
+          >
+            <span x-text="t('login.username')"></span>
+          </label>
+          <input
+            x-model="username"
+            type="text"
+            name="username"
+            id="username"
+            class="input text-center text-lg"
+            :placeholder="t('login.usernamePlaceholder')"
+            autocomplete="username"
+          />
+        </div>
 
         <div>
           <label
@@ -177,12 +186,14 @@
       const translations = {
         zh: {
           "login.title": "欢迎回来",
-          "login.subtitle": "登录到 Copilot API 管理控制台",
+          "login.subtitle": "登录到 Copilot API 控制台",
+          "login.username": "用户名",
+          "login.usernamePlaceholder": "请输入用户名（默认 admin）",
           "login.password": "密码",
-          "login.passwordPlaceholder": "请输入管理密码",
+          "login.passwordPlaceholder": "请输入登录密码",
           "login.submit": "登录",
-          "login.error": "密码错误",
-          "login.rememberMe": "记住密码",
+          "login.error": "用户名或密码错误",
+          "login.rememberMe": "记住登录状态",
           "login.totp": "两步验证码",
           "login.totpPlaceholder": "6 位验证码",
           "login.verify": "验证",
@@ -191,11 +202,13 @@
         },
         en: {
           "login.title": "Welcome Back",
-          "login.subtitle": "Sign in to Copilot API Admin Console",
+          "login.subtitle": "Sign in to Copilot API Console",
+          "login.username": "Username",
+          "login.usernamePlaceholder": "Enter username (default: admin)",
           "login.password": "Password",
-          "login.passwordPlaceholder": "Enter admin password",
+          "login.passwordPlaceholder": "Enter password",
           "login.submit": "Sign In",
-          "login.error": "Invalid password",
+          "login.error": "Invalid username or password",
           "login.rememberMe": "Remember me",
           "login.totp": "Two-factor code",
           "login.totpPlaceholder": "6-digit code",
@@ -207,6 +220,7 @@
 
       function loginApp() {
         return {
+          username: "",
           password: "",
           loading: false,
           error: null,
@@ -247,15 +261,19 @@
             this.error = null
 
             try {
+              const params = new URLSearchParams({
+                password: this.password,
+                remember: this.remember ? "on" : "",
+              })
+              if (this.username.trim()) {
+                params.set("username", this.username.trim())
+              }
               const res = await fetch("/admin/login", {
                 method: "POST",
                 headers: {
                   "Content-Type": "application/x-www-form-urlencoded",
                 },
-                body: new URLSearchParams({
-                  password: this.password,
-                  remember: this.remember ? "on" : "",
-                }),
+                body: params,
               })
 
               if (res.ok) {

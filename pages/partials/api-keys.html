@@ -1,0 +1,503 @@
+<div x-data="apiKeysView()" x-init="load()">
+  <header class="page-header mb-5">
+    <div class="page-heading">
+      <h2 class="text-headline" x-text="t('apiKeys.title')"></h2>
+      <p class="page-description" x-text="t('apiKeys.subtitle')"></p>
+    </div>
+    <div class="page-actions">
+      <button @click="openCreateModal()" class="btn btn-primary">
+        <i data-lucide="plus" class="w-4 h-4 mr-1"></i>
+        <span x-text="t('apiKeys.create')"></span>
+      </button>
+      <button
+        @click="load()"
+        class="btn btn-secondary"
+        :class="{ 'opacity-75': loading }"
+      >
+        <i
+          data-lucide="refresh-cw"
+          class="w-4 h-4"
+          :class="{ 'animate-spin': loading }"
+        ></i>
+      </button>
+    </div>
+  </header>
+
+  <div x-show="loading" class="flex justify-center py-20">
+    <div
+      class="animate-spin h-12 w-12 border-4 border-[var(--apple-blue)] border-t-transparent rounded-full"
+    ></div>
+  </div>
+
+  <div x-show="!loading" class="card overflow-hidden">
+    <table class="w-full text-sm">
+      <thead>
+        <tr
+          class="border-b border-[var(--apple-gray-5)] bg-[var(--apple-bg-secondary)]"
+        >
+          <th class="text-left p-3" x-text="t('apiKeys.name')"></th>
+          <th class="text-left p-3" x-text="t('apiKeys.prefix')"></th>
+          <th class="text-left p-3" x-text="t('users.status')"></th>
+          <th class="text-left p-3" x-text="t('users.quota')"></th>
+          <th class="text-left p-3" x-text="t('users.used')"></th>
+          <th class="text-left p-3" x-text="t('users.models')"></th>
+          <th class="text-left p-3" x-text="t('apiKeys.expiresAt')"></th>
+          <th class="text-left p-3" x-text="t('users.lastUsed')"></th>
+          <th class="text-left p-3" x-text="t('users.actions')"></th>
+        </tr>
+      </thead>
+      <tbody>
+        <template x-for="key in apiKeys" :key="key.id">
+          <tr
+            class="border-b border-[var(--apple-gray-5)] last:border-0 hover:bg-[var(--apple-bg-secondary)]"
+          >
+            <td class="p-3 font-medium" x-text="key.name"></td>
+            <td
+              class="p-3 font-mono text-xs text-[var(--apple-text-secondary)]"
+              x-text="key.keyPrefix || 'sk-...'"
+            ></td>
+            <td class="p-3">
+              <span
+                class="badge"
+                :class="!key.enabled ? 'badge-gray' : isExpired(key) ? 'badge-warning' : 'badge-success'"
+                x-text="!key.enabled ? t('users.status.disabled') : isExpired(key) ? t('apiKeys.expired') : t('users.status.enabled')"
+              ></span>
+            </td>
+            <td
+              class="p-3"
+              x-text="key.quotaLimit === 0 ? t('quota.unlimited') : formatTokens(key.quotaLimit)"
+            ></td>
+            <td class="p-3">
+              <div class="flex items-center gap-1">
+                <span x-text="formatTokens(key.usedTokens || 0)"></span>
+                <button
+                  @click="resetTokens(key)"
+                  class="w-5 h-5 rounded inline-flex items-center justify-center hover:bg-[var(--apple-gray-5)] transition-colors"
+                  :title="t('users.resetTokens')"
+                  style="font-size: 11px; color: var(--apple-text-tertiary)"
+                >
+                  ↺
+                </button>
+              </div>
+            </td>
+            <td class="p-3">
+              <button
+                @click="openModelsModal(key)"
+                class="badge badge-info"
+                x-text="modelAccessText(key)"
+              ></button>
+            </td>
+            <td
+              class="p-3 text-xs text-[var(--apple-text-secondary)]"
+              x-text="key.expiresAt ? formatTime(key.expiresAt) : t('apiKeys.neverExpires')"
+            ></td>
+            <td
+              class="p-3 text-xs text-[var(--apple-text-secondary)]"
+              x-text="key.lastUsedAt ? formatTime(key.lastUsedAt) : '-'"
+            ></td>
+            <td class="p-3">
+              <div class="flex gap-1">
+                <button
+                  @click="openEditModal(key)"
+                  class="btn-icon"
+                  :title="t('users.edit')"
+                  style="color: var(--apple-blue)"
+                >
+                  <i data-lucide="pencil" class="w-4 h-4"></i>
+                </button>
+                <button
+                  @click="toggleEnabled(key)"
+                  class="btn-icon"
+                  :title="t(key.enabled ? 'accounts.disable' : 'accounts.enable')"
+                  :style="key.enabled ? 'color:var(--apple-orange)' : 'color:var(--apple-green)'"
+                >
+                  <i
+                    :data-lucide="key.enabled ? 'pause-circle' : 'play-circle'"
+                    class="w-4 h-4"
+                  ></i>
+                </button>
+                <button
+                  @click="rotateKey(key)"
+                  class="btn-icon"
+                  :title="t('users.resetKey')"
+                >
+                  <i data-lucide="key" class="w-4 h-4"></i>
+                </button>
+                <button
+                  @click="deleteKey(key)"
+                  class="btn-icon"
+                  style="color: var(--apple-red)"
+                  :title="t('delete')"
+                >
+                  <i data-lucide="trash-2" class="w-4 h-4"></i>
+                </button>
+              </div>
+            </td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+    <div x-show="!apiKeys.length" class="empty-state py-12">
+      <i data-lucide="key-round" class="empty-state-icon"></i>
+      <p
+        class="text-body text-[var(--apple-text-secondary)]"
+        x-text="t('apiKeys.empty')"
+      ></p>
+    </div>
+  </div>
+
+  <!-- Create API Key Modal -->
+  <div
+    x-show="showCreateModal"
+    class="modal-overlay"
+    @click.self="showCreateModal = false"
+    x-cloak
+  >
+    <div class="modal">
+      <div class="modal-header">
+        <h3 class="text-title-3" x-text="t('apiKeys.create')"></h3>
+        <button @click="showCreateModal = false" class="btn-icon">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div class="modal-body space-y-4">
+        <div>
+          <label class="form-label" x-text="t('apiKeys.name')"></label>
+          <input
+            x-model="newKey.name"
+            type="text"
+            class="form-input"
+            :placeholder="t('apiKeys.namePlaceholder')"
+          />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="form-label">
+              <span x-text="t('users.quota')"></span>
+              <span
+                class="text-xs font-normal text-[var(--apple-text-tertiary)] ml-1"
+                x-text="'(' + t('users.quotaHint') + ')'"
+              ></span>
+            </label>
+            <input
+              x-model="newKey.quotaLimit"
+              type="text"
+              class="form-input"
+              placeholder="0"
+            />
+          </div>
+          <div>
+            <label class="form-label" x-text="t('apiKeys.expiresAt')"></label>
+            <input
+              x-model="newKey.expiresDate"
+              type="date"
+              class="form-input"
+            />
+          </div>
+        </div>
+        <div>
+          <label class="form-label">
+            <span x-text="t('users.models')"></span>
+            <span
+              class="text-xs font-normal text-[var(--apple-text-tertiary)] ml-1"
+              x-text="'(' + t('apiKeys.modelsHint') + ')'"
+            ></span>
+          </label>
+          <div class="flex gap-2 mb-2">
+            <button
+              type="button"
+              @click="newKey.allowedModels = []"
+              class="btn btn-secondary btn-xs"
+              x-text="t('users.models.unrestricted')"
+            ></button>
+            <button
+              type="button"
+              @click="newKey.allowedModels = models.map((m) => m.id)"
+              class="btn btn-secondary btn-xs"
+              x-text="t('users.models.selectAll')"
+            ></button>
+          </div>
+          <div
+            class="max-h-48 overflow-y-auto rounded-xl border border-[var(--apple-gray-5)] p-3 space-y-2"
+          >
+            <input
+              type="text"
+              x-model="modelSearch"
+              class="form-input mb-2"
+              :placeholder="t('search') + '...'"
+              style="padding: 4px 8px; font-size: 12px"
+            />
+            <template x-for="model in filteredModels" :key="model.id">
+              <label class="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  class="form-checkbox"
+                  x-model="newKey.allowedModels"
+                  :value="model.id"
+                />
+                <span
+                  class="font-mono"
+                  x-text="model.displayId || model.id"
+                ></span>
+                <span
+                  x-show="model.provider"
+                  class="text-xs text-[var(--apple-text-tertiary)]"
+                  x-text="'via ' + model.provider"
+                ></span>
+              </label>
+            </template>
+            <p
+              x-show="!models.length"
+              class="text-sm text-[var(--apple-text-tertiary)]"
+              x-text="t('users.noModels')"
+            ></p>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button
+          @click="showCreateModal = false"
+          class="btn btn-secondary"
+          x-text="t('cancel')"
+        ></button>
+        <button
+          @click="createKey()"
+          class="btn btn-primary"
+          x-text="t('create')"
+        ></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit API Key Modal -->
+  <div
+    x-show="showEditModal"
+    class="modal-overlay"
+    @click.self="showEditModal = false"
+    x-cloak
+  >
+    <template x-if="editingKey">
+      <div class="modal">
+        <div class="modal-header">
+          <h3 class="text-title-3" x-text="t('apiKeys.edit')"></h3>
+          <button @click="showEditModal = false" class="btn-icon">
+            <i data-lucide="x" class="w-5 h-5"></i>
+          </button>
+        </div>
+        <div class="modal-body space-y-4">
+          <div>
+            <label class="form-label" x-text="t('apiKeys.name')"></label>
+            <input x-model="editingKey.name" type="text" class="form-input" />
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="form-label" x-text="t('users.quota')"></label>
+              <input
+                x-model="editingKey.quotaLimit"
+                type="text"
+                class="form-input"
+              />
+            </div>
+            <div>
+              <label class="form-label" x-text="t('apiKeys.expiresAt')"></label>
+              <input
+                x-model="editingKey.expiresDate"
+                type="date"
+                class="form-input"
+              />
+            </div>
+          </div>
+          <div>
+            <label class="form-label" x-text="t('users.models')"></label>
+            <div class="flex gap-2 mb-2">
+              <button
+                type="button"
+                @click="editingKey.allowedModels = []"
+                class="btn btn-secondary btn-xs"
+                x-text="t('users.models.unrestricted')"
+              ></button>
+              <button
+                type="button"
+                @click="editingKey.allowedModels = models.map((m) => m.id)"
+                class="btn btn-secondary btn-xs"
+                x-text="t('users.models.selectAll')"
+              ></button>
+            </div>
+            <div
+              class="max-h-48 overflow-y-auto rounded-xl border border-[var(--apple-gray-5)] p-3 space-y-2"
+            >
+              <input
+                type="text"
+                x-model="modelSearchEdit"
+                class="form-input mb-2"
+                :placeholder="t('search') + '...'"
+                style="padding: 4px 8px; font-size: 12px"
+              />
+              <template x-for="model in filteredModelsEdit" :key="model.id">
+                <label class="flex items-center gap-2 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    class="form-checkbox"
+                    :checked="editingKey.allowedModels.includes(model.id)"
+                    @change="toggleEditModel(model.id)"
+                  />
+                  <span
+                    class="font-mono"
+                    x-text="model.displayId || model.id"
+                  ></span>
+                  <span
+                    x-show="model.provider"
+                    class="text-xs text-[var(--apple-text-tertiary)]"
+                    x-text="'via ' + model.provider"
+                  ></span>
+                </label>
+              </template>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button
+            @click="showEditModal = false"
+            class="btn btn-secondary"
+            x-text="t('cancel')"
+          ></button>
+          <button
+            @click="saveEditKey()"
+            class="btn btn-primary"
+            x-text="t('save')"
+          ></button>
+        </div>
+      </div>
+    </template>
+  </div>
+
+  <!-- Quick Models Modal -->
+  <div
+    x-show="showModelsModal"
+    class="modal-overlay"
+    @click.self="showModelsModal = false"
+    x-cloak
+  >
+    <div class="modal" style="max-width: 640px">
+      <div class="modal-header">
+        <h3
+          class="text-title-3"
+          x-text="t('users.modelsTitle', { name: selectedKey?.name || '' })"
+        ></h3>
+        <button @click="showModelsModal = false" class="btn-icon">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div class="modal-body space-y-4">
+        <p
+          class="text-sm text-[var(--apple-text-secondary)]"
+          x-text="t('apiKeys.modelsHint')"
+        ></p>
+        <div class="flex gap-2">
+          <button
+            @click="selectedModels = []"
+            class="btn btn-secondary"
+            x-text="t('users.models.unrestricted')"
+          ></button>
+          <button
+            @click="selectedModels = models.map((m) => m.id)"
+            class="btn btn-secondary"
+            x-text="t('users.models.selectAll')"
+          ></button>
+        </div>
+        <div
+          class="max-h-80 overflow-y-auto rounded-xl border border-[var(--apple-gray-5)] p-3 space-y-2"
+        >
+          <input
+            type="text"
+            x-model="modelSearch"
+            class="form-input mb-2"
+            :placeholder="t('search') + '...'"
+            style="padding: 4px 8px; font-size: 12px"
+          />
+          <template x-for="model in filteredModels" :key="model.id">
+            <label class="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                class="form-checkbox"
+                :checked="isModelSelected(model.id)"
+                @change="toggleModel(model.id)"
+              />
+              <span
+                class="font-mono"
+                x-text="model.displayId || model.id"
+              ></span>
+              <span
+                x-show="model.provider"
+                class="text-xs text-[var(--apple-text-tertiary)]"
+                x-text="'via ' + model.provider"
+              ></span>
+            </label>
+          </template>
+          <p
+            x-show="!models.length"
+            class="text-sm text-[var(--apple-text-tertiary)]"
+            x-text="t('users.noModels')"
+          ></p>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button
+          @click="showModelsModal = false"
+          class="btn btn-secondary"
+          x-text="t('cancel')"
+        ></button>
+        <button
+          @click="saveModels()"
+          class="btn btn-primary"
+          x-text="t('save')"
+        ></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- One-time API Key Display Modal -->
+  <div
+    x-show="showKeyModal"
+    class="modal-overlay"
+    @click.self="showKeyModal = false"
+    x-cloak
+  >
+    <div class="modal" style="max-width: 520px">
+      <div class="modal-header">
+        <h3 class="text-title-3" x-text="t('users.newApiKey')"></h3>
+        <button @click="showKeyModal = false" class="btn-icon">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div class="modal-body text-center">
+        <div
+          class="w-14 h-14 bg-[var(--apple-green)] rounded-2xl flex items-center justify-center mx-auto mb-4"
+        >
+          <i data-lucide="key" class="w-7 h-7 text-white"></i>
+        </div>
+        <p
+          class="text-sm text-[var(--apple-red)] mb-5"
+          x-text="t('users.keyWarning')"
+        ></p>
+        <div class="bg-[var(--apple-bg-secondary)] rounded-xl p-4">
+          <code
+            class="text-sm break-all select-all font-mono"
+            x-text="newRawKey"
+          ></code>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button @click="copyKey()" class="btn btn-primary">
+          <i data-lucide="copy" class="w-4 h-4 mr-1"></i>
+          <span x-text="t('copy')"></span>
+        </button>
+        <button
+          @click="showKeyModal = false"
+          class="btn btn-secondary"
+          x-text="t('close')"
+        ></button>
+      </div>
+    </div>
+  </div>
+</div>

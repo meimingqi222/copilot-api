@@ -32,6 +32,7 @@ import {
   isAccountManagedConnection,
   isCredentialAvailable,
   listProviderConnections,
+  listProviderConnectionsForOwner,
   refreshConnectionAvailability,
   supportsCompactEndpoint,
   type ApiCredential,
@@ -102,6 +103,8 @@ interface BuildRouteTargetsOptions {
   onlyAvailable?: boolean
   /** 自定义 connection 列表(供测试)。 */
   connections?: Array<ProviderConnection>
+  /** 仅匹配指定用户号池的 connection（多租户严格隔离）。 */
+  ownerUserId?: string
   /** 仅匹配指定 legacy provider 的 account-managed connection。 */
   legacyProvider?: ProviderId
   /** 仅匹配指定 modelPrefix 的 account-managed connection。 */
@@ -120,7 +123,8 @@ export function buildRouteTargets(
   options: BuildRouteTargetsOptions = {},
 ): Array<RouteTarget> {
   const onlyAvailable = options.onlyAvailable ?? true
-  const connections = options.connections ?? listProviderConnections()
+  const connections =
+    options.connections ?? listProviderConnectionsForOwner(options.ownerUserId)
 
   const targets: Array<RouteTarget> = []
 
@@ -295,6 +299,8 @@ interface ModelRouteTargetOptions {
   compact?: boolean
   /** 保留暂时不可用的候选(诊断 / trace 需要)。默认 true。 */
   onlyAvailable?: boolean
+  /** 仅从该用户拥有的 connection 池构建候选。 */
+  ownerUserId?: string
 }
 
 /**
@@ -316,6 +322,7 @@ export function buildRouteTargetsForRouting(
     endpoint: options.endpoint,
     onlyAvailable: options.onlyAvailable,
     compact: options.compact,
+    ownerUserId: options.ownerUserId,
   })
 }
 
@@ -403,6 +410,7 @@ export interface ExposedPublicModel {
 
 export function listExposedPublicModels(
   connections: Array<ProviderConnection> = listProviderConnections(),
+  ownerUserId?: string,
 ): Array<ExposedPublicModel> {
   const out: Array<ExposedPublicModel> = []
   for (const connection of connections) {
@@ -436,5 +444,5 @@ export function listExposedPublicModels(
       }
     }
   }
-  return [...out, ...getExposedAliasEntries(out, connections)]
+  return [...out, ...getExposedAliasEntries(out, connections, ownerUserId)]
 }
