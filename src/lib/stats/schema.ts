@@ -66,6 +66,25 @@ export function createTables(db: Database): void {
   db.run(`
     CREATE INDEX IF NOT EXISTS idx_usage_timestamp ON usage_stats(timestamp)
   `)
+  // Composite indexes keep time-bounded queries (per-user, per-account,
+  // per-key, per-model, per-provider, and admin legacy-null-user OR queries)
+  // within the requested timestamp slice instead of scanning full history.
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_usage_account_timestamp
+    ON usage_stats(account_id, timestamp)
+  `)
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_usage_user_timestamp
+    ON usage_stats(user_id, timestamp)
+  `)
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_usage_api_key_timestamp
+    ON usage_stats(api_key_id, timestamp)
+  `)
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_usage_model_timestamp
+    ON usage_stats(model, timestamp)
+  `)
 
   // Application configuration (e.g. admin password hash)
   db.run(`
@@ -117,6 +136,9 @@ export function createTables(db: Database): void {
     db.run(
       "CREATE INDEX IF NOT EXISTS idx_request_timestamp ON request_stats(timestamp)",
     )
+    db.run(
+      "CREATE INDEX IF NOT EXISTS idx_request_timestamp_account_counts ON request_stats(timestamp, account_id, requests, errors)",
+    )
   })()
 
   // Add performance columns to usage_stats (migration for existing DBs)
@@ -137,6 +159,10 @@ export function createTables(db: Database): void {
   ensureColumn(db, "usage_stats", "credential_id", "TEXT")
   db.run(`
     CREATE INDEX IF NOT EXISTS idx_usage_provider ON usage_stats(provider)
+  `)
+  db.run(`
+    CREATE INDEX IF NOT EXISTS idx_usage_provider_timestamp
+    ON usage_stats(provider, timestamp)
   `)
   db.run(`
     CREATE INDEX IF NOT EXISTS idx_usage_connection ON usage_stats(connection_id)

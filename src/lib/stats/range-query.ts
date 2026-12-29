@@ -11,7 +11,12 @@ import type {
   UsageRawRow,
 } from "~/lib/stats/types"
 
-import { formatDateInTimeZone, resolveTimeZone } from "~/lib/stats/timezone"
+import {
+  addDays,
+  formatDateInTimeZone,
+  resolveTimeZone,
+  startOfDayMs,
+} from "~/lib/stats/timezone"
 import { readGenerationSample } from "~/lib/stats/performance-generation"
 import {
   providerBucketKey,
@@ -50,12 +55,21 @@ export function groupRowsByViewerDate(
 ): Array<UsageDayStats> {
   const timeZone = resolveTimeZone(tz)
   const byDate = new Map<string, UsageDayStats>()
+  // Rows arrive sorted by timestamp ASC: keep the current viewer-day window
+  // [curStartMs, curEndMs) so same-day rows avoid per-row Intl formatting.
+  let curDate = ""
+  let curStartMs = Number.POSITIVE_INFINITY
+  let curEndMs = Number.NEGATIVE_INFINITY
   for (const row of rows) {
-    const date = formatDateInTimeZone(row.timestamp, timeZone)
-    let day = byDate.get(date)
+    if (row.timestamp < curStartMs || row.timestamp >= curEndMs) {
+      curDate = formatDateInTimeZone(row.timestamp, timeZone)
+      curStartMs = startOfDayMs(curDate, timeZone)
+      curEndMs = startOfDayMs(addDays(curDate, 1), timeZone)
+    }
+    let day = byDate.get(curDate)
     if (!day) {
-      day = { date, ...emptyModelStats(), models: {} }
-      byDate.set(date, day)
+      day = { date: curDate, ...emptyModelStats(), models: {} }
+      byDate.set(curDate, day)
     }
     addRowToModelStats(day, row)
     const modelKey = row.model || "unknown"

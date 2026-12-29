@@ -42,10 +42,10 @@
       })()
     </script>
     <script src="/admin/static/js/i18n.js?v=0.7.37"></script>
-    <script src="/admin/static/js/api.js?v=0.7.5"></script>
+    <script src="/admin/static/js/api.js?v=0.7.6"></script>
     <script src="/admin/static/js/admin-icons.js?v=0.7.0"></script>
     <script src="/admin/static/js/view-helpers.js?v=0.7.6"></script>
-    <script src="/admin/static/js/usage-auto-refresh.js?v=0.7.0"></script>
+    <script src="/admin/static/js/usage-auto-refresh.js?v=0.7.1"></script>
     <script src="/admin/static/js/quota-display.js?v=0.7.6"></script>
   </head>
   <body x-data="adminApp()" x-cloak>
@@ -156,6 +156,7 @@
               <template x-for="item in group.items" :key="item.id">
                 <a
                   :href="'#' + item.id"
+                  @mouseenter="typeof prefetchPartialForView === 'function' && prefetchPartialForView(item.id)"
                   @click="sidebarOpen = false"
                   class="nav-item"
                   :class="{ 'active': currentView === item.id }"
@@ -2002,7 +2003,7 @@
                           </div>
                         </template>
                         <div
-                          x-show="account.availableModels && account.availableModels.length"
+                          x-show="hasAccountModels(account)"
                           class="mb-4 flex-1"
                         >
                           <div class="flex items-center justify-between mb-1.5">
@@ -2017,7 +2018,7 @@
                               ></span>
                               <span
                                 class="text-[var(--apple-text-tertiary)]"
-                                x-text="'(' + (account.availableModels?.length || 0) + ')'"
+                                x-text="'(' + accountModelCount(account) + ')'"
                               ></span>
                               <span
                                 class="text-[var(--apple-blue)] ml-1"
@@ -2107,7 +2108,12 @@
                                   </div>
                                 </template>
                                 <p
-                                  x-show="getFilteredModels(account).length === 0"
+                                  x-show="loadingAccountModels[account.id]"
+                                  class="text-xs text-[var(--apple-text-tertiary)] text-center py-2"
+                                  x-text="t('loading')"
+                                ></p>
+                                <p
+                                  x-show="!loadingAccountModels[account.id] && getFilteredModels(account).length === 0"
                                   class="text-xs text-[var(--apple-text-tertiary)] text-center py-2"
                                 >
                                   <span
@@ -2119,7 +2125,7 @@
                           </template>
                         </div>
                         <div
-                          x-show="!account.availableModels || !account.availableModels.length"
+                          x-show="!hasAccountModels(account)"
                           class="mb-4 flex-1"
                         >
                           <p
@@ -4123,7 +4129,7 @@
               </div>
               <div class="page-actions">
                 <button
-                  @click="showPricingModal = true; $nextTick(() => refreshAdminIcons($root))"
+                  @click="openPricingModal()"
                   class="btn btn-secondary text-xs px-3"
                 >
                   <i data-lucide="settings" class="w-3.5 h-3.5"></i>
@@ -8891,23 +8897,23 @@
       </div>
     </div>
 
-    <script src="/admin/static/js/views/app.js?v=0.8.0"></script>
+    <script src="/admin/static/js/views/app.js?v=0.8.1"></script>
     <script src="/admin/static/js/views/system-config.js?v=0.7.3"></script>
     <script src="/admin/static/js/views/redaction.js?v=0.8.13"></script>
     <script src="/admin/static/js/views/dashboard.js?v=0.7.4"></script>
     <script src="/admin/static/js/views/api-keys.js?v=0.1.0"></script>
-    <script src="/admin/static/js/views/users.js?v=0.8.0"></script>
-    <script src="/admin/static/js/views/accounts.js?v=0.7.8"></script>
+    <script src="/admin/static/js/views/users.js?v=0.8.1"></script>
+    <script src="/admin/static/js/views/accounts.js?v=0.7.9"></script>
     <script src="/admin/static/js/views/connections.js?v=0.7.9"></script>
     <script src="/admin/static/js/views/model-aliases.js?v=0.7.3"></script>
     <script src="/admin/static/js/views/routing-groups.js?v=0.7.8"></script>
-    <script src="/admin/static/js/views/usage.js?v=0.7.4"></script>
+    <script src="/admin/static/js/views/usage.js?v=0.7.5"></script>
     <script src="/admin/static/js/views/quotas.js?v=0.7.7"></script>
-    <script src="/admin/static/js/views/performance.js?v=0.7.10"></script>
+    <script src="/admin/static/js/views/performance.js?v=0.7.11"></script>
     <script src="/admin/static/js/views/traces.js?v=0.7.12"></script>
     <script src="/admin/static/js/views/guard.js?v=0.7.3"></script>
     <script src="/admin/static/js/views/logs.js?v=0.7.7"></script>
     <script src="/admin/static/js/views/system-logs.js?v=0.1.0"></script>
-    <script src="/admin/static/js/partials.js?v=0.7.4"></script>
+    <script src="/admin/static/js/partials.js?v=0.7.5"></script>
   </body>
 </html>

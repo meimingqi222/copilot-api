@@ -218,6 +218,8 @@ function accountsView() {
     editLabelValue: "",
     modelSearch: {},
     expandedModels: {},
+    loadedAccountModels: {},
+    loadingAccountModels: {},
     // 账号模型管理(与 provider 共用同一套语义:开关/改名/别名;
     // 上游 ID 由供应商决定只读,不提供增删,后端亦有 guard)
     showAccountModels: false,
@@ -232,17 +234,31 @@ function accountsView() {
       this.loading = true
       try {
         const [data, providerData] = await Promise.all([
-          API.accounts.list(),
+          API.accounts.list({ includeModels: false }),
           API.providers.list(),
         ])
         this.accounts = data.accounts || []
         this.claudeCli = data.claudeCli ?? null
         this.providers = providerData.providers || []
+        this.loadedAccountModels = {}
         registerProviderIcons(this.providers)
+        this.lastUpdatedAt = Date.now()
+        // If any card is already expanded, refresh its lazy model list.
+        for (const [accId, expanded] of Object.entries(
+          this.expandedModels || {},
+        )) {
+          if (expanded) {
+            const acc = this.accounts.find((item) => item.id === accId)
+            if (acc && !Array.isArray(acc.availableModels)) {
+              void this.loadAccountCardModels(accId)
+            }
+          }
+        }
       } catch {
         this.showToast(I18n.t("error.load"), "error")
       } finally {
         this.loading = false
+        this.scheduleNextAutoRefresh?.()
         this.$nextTick(() => refreshAdminIcons(this.$el))
       }
     },
@@ -265,7 +281,7 @@ function accountsView() {
         || this.editingLabel
       )
         return
-      const data = await API.accounts.list()
+      const data = await API.accounts.list({ includeModels: false })
       const nextAccounts = data.accounts || []
       const nextClaudeCli = data.claudeCli ?? this.claudeCli
       let changed = false
@@ -1598,24 +1614,97 @@ function accountsView() {
       }
     },
 
+    accountModelCount(account) {
+      if (Array.isArray(account?.availableModels)) {
+        return account.availableModels.length
+      }
+      return typeof account?.availableModelsCount === "number" ?
+          account.availableModelsCount
+        : 0
+    },
+
+    hasAccountModels(account) {
+      return this.accountModelCount(account) > 0
+    },
+
+    mapConnectionModelsToCardModels(models) {
+      return (models || []).map((m) => ({
+        id: m.publicId,
+        name: m.name || m.publicId,
+        vendor: m.vendor || "",
+        pickerEnabled: m.pickerEnabled !== false,
+        pickerCategory: m.pickerCategory,
+        supportedEndpoints: (m.endpoints || []).map((ep) => {
+          if (ep === "messages") return "/v1/messages"
+          if (ep === "chat") return "/chat/completions"
+          if (ep === "responses") return "/responses"
+          return ep
+        }),
+      }))
+    },
+
+    async loadAccountCardModels(accountId) {
+      if (
+        !accountId
+        || typeof API?.accounts?.getModels !== "function"
+        || this.loadingAccountModels[accountId]
+      )
+        return
+      this.loadingAccountModels = {
+        ...this.loadingAccountModels,
+        [accountId]: true,
+      }
+      try {
+        const res = await API.accounts.getModels(accountId)
+        this.loadedAccountModels = {
+          ...this.loadedAccountModels,
+          [accountId]: this.mapConnectionModelsToCardModels(res.models || []),
+        }
+        this.$nextTick(() => refreshAdminIcons(this.$root || this.$el))
+      } catch (e) {
+        console.warn("Failed to load account models:", e)
+      } finally {
+        this.loadingAccountModels = {
+          ...this.loadingAccountModels,
+          [accountId]: false,
+        }
+      }
+    },
+
     isModelsExpanded(accountId) {
       return Boolean(this.expandedModels[accountId])
     },
 
     toggleModelsExpanded(accountId) {
+      const nextExpanded = !this.expandedModels[accountId]
       this.expandedModels = {
         ...this.expandedModels,
-        [accountId]: !this.expandedModels[accountId],
+        [accountId]: nextExpanded,
       }
-      if (this.expandedModels[accountId]) {
+      if (nextExpanded) {
+        const account = (this.accounts || []).find(
+          (item) => item.id === accountId,
+        )
+        if (
+          account
+          && !Array.isArray(account.availableModels)
+          && (account.availableModelsCount ?? 0) > 0
+          && !this.loadedAccountModels[accountId]
+        ) {
+          void this.loadAccountCardModels(accountId)
+        }
         this.$nextTick(() => refreshAdminIcons(this.$root || this.$el))
       }
     },
 
     getFilteredModels(account) {
+      const source =
+        Array.isArray(account?.availableModels) ?
+          account.availableModels
+        : this.loadedAccountModels[account?.id] || []
       const q = (this.modelSearch[account.id] || "").toLowerCase()
-      if (!q) return account.availableModels || []
-      return (account.availableModels || []).filter((m) => {
+      if (!q) return source
+      return source.filter((m) => {
         return (
           (m.id || "").toLowerCase().includes(q)
           || (m.name || "").toLowerCase().includes(q)

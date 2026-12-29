@@ -214,6 +214,7 @@ function performanceView() {
         this.showToast(I18n.t("error.load"), "error")
       } finally {
         this.loading = false
+        this.scheduleNextAutoRefresh?.()
         this.$nextTick?.(() => refreshAdminIcons(this.$el))
       }
     },
@@ -247,6 +248,8 @@ function performanceView() {
           this.providerFilter = "all"
         }
         this.period = data.period || { startDate: "", endDate: "" }
+        this.lastUpdatedAt = Date.now()
+        this.scheduleNextAutoRefresh?.()
       } catch (e) {
         console.error("Failed to load performance data:", e)
         this.summary = null

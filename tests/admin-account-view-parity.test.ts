@@ -448,4 +448,58 @@ describe("admin account view parity (Phase 4 G1 freeze)", () => {
     const creds = cp.credentials as Record<string, unknown>
     expect(creds.githubToken).toBe("gh-parity")
   })
+
+  test("GET /admin/api/accounts?includeModels=0 omits availableModels and returns availableModelsCount", async () => {
+    setTestAccounts([
+      {
+        ...copilotAccount({ id: "cp-with-models" }),
+        availableModels: [
+          {
+            id: "gpt-4o",
+            name: "GPT-4o",
+            vendor: "openai",
+            pickerEnabled: true,
+            supportedEndpoints: ["chat/completions"],
+          },
+          {
+            id: "claude-sonnet-4",
+            name: "Claude Sonnet 4",
+            vendor: "anthropic",
+            pickerEnabled: true,
+            supportedEndpoints: ["messages"],
+          },
+        ],
+      },
+      windsurfAccount({ id: "ws-unloaded" }),
+    ])
+    initializeProviderRegistry()
+
+    const compactRes = await adminJson(
+      "http://localhost/admin/api/accounts?includeModels=0",
+    )
+    expect(compactRes.status).toBe(200)
+    const compactBody = (await compactRes.json()) as {
+      accounts: Array<Record<string, unknown>>
+    }
+    const withModels = compactBody.accounts.find(
+      (a) => a.id === "cp-with-models",
+    )
+    const unloaded = compactBody.accounts.find((a) => a.id === "ws-unloaded")
+    expect(withModels?.availableModels).toBeUndefined()
+    expect(withModels?.availableModelsCount).toBe(2)
+    expect(unloaded?.availableModels).toBeUndefined()
+    expect(unloaded?.availableModelsCount).toBeNull()
+
+    // Default endpoint retains frozen G1 contract with full availableModels.
+    const fullRes = await adminJson("http://localhost/admin/api/accounts")
+    expect(fullRes.status).toBe(200)
+    const fullBody = (await fullRes.json()) as {
+      accounts: Array<Record<string, unknown>>
+    }
+    const fullWithModels = fullBody.accounts.find(
+      (a) => a.id === "cp-with-models",
+    )
+    expect(Array.isArray(fullWithModels?.availableModels)).toBe(true)
+    expect(fullWithModels?.availableModelsCount).toBeUndefined()
+  })
 })

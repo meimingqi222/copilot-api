@@ -7,6 +7,7 @@ function usageView() {
     dateRange: "today",
     selectedMonth: "",
     showPricingModal: false,
+    pricingLoading: false,
     pricingSearch: "",
     pricingFilter: "all",
     selectedPricingProvider: "all",
@@ -247,16 +248,22 @@ function usageView() {
       this.loading = true
       try {
         await this.loadUsageStats()
-        await this.loadModelPricing()
       } catch {
         this.showToast(I18n.t("error.load"), "error")
       } finally {
         this.loading = false
+        this.scheduleNextAutoRefresh?.()
         this.$nextTick(() => {
           refreshAdminIcons(this.$el)
           this.renderChart()
         })
       }
+    },
+
+    openPricingModal() {
+      this.showPricingModal = true
+      this.$nextTick(() => refreshAdminIcons(this.$root || this.$el))
+      void this.loadModelPricing()
     },
 
     pricingForm(price) {
@@ -330,6 +337,7 @@ function usageView() {
     },
 
     async loadModelPricing() {
+      this.pricingLoading = true
       try {
         const data = await API.usage.getPricing()
         this.modelPrices = {}
@@ -344,6 +352,8 @@ function usageView() {
         })
       } catch (e) {
         console.error("Failed to load model pricing:", e)
+      } finally {
+        this.pricingLoading = false
       }
     },
 
@@ -708,6 +718,7 @@ function usageView() {
         if (version !== this.usageReadVersion) return
         this.usageSummary = data
         this.lastUpdatedAt = Date.now()
+        this.scheduleNextAutoRefresh?.()
       } catch (e) {
         console.error("Failed to load usage stats:", e)
         throw e
@@ -731,13 +742,16 @@ function usageView() {
       this.refreshing = true
       try {
         await this.loadUsageStats()
-        await this.loadModelPricing()
+        if (this.showPricingModal) {
+          await this.loadModelPricing()
+        }
         this.showToast(this.t("usage.refreshSuccess"), "success")
         this.$nextTick(() => this.renderChart())
       } catch {
         this.showToast(this.t("usage.refreshError"), "error")
       } finally {
         this.refreshing = false
+        this.scheduleNextAutoRefresh?.()
       }
     },
 

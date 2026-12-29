@@ -9,6 +9,46 @@ const setViewerTimezone = (qs) => {
 
 const API = {
   baseUrl: "/admin/api",
+  _cache: new Map(),
+  _inflight: new Map(),
+
+  clearCache(key) {
+    if (key) {
+      this._cache.delete(key)
+      this._inflight.delete(key)
+    } else {
+      this._cache.clear()
+      this._inflight.clear()
+    }
+  },
+
+  _cachedGet(key, ttlMs, fetcher) {
+    const now = Date.now()
+    const hit = this._cache.get(key)
+    if (hit && now - hit.at < ttlMs) {
+      return Promise.resolve(hit.value)
+    }
+    const inflight = this._inflight.get(key)
+    if (inflight) return inflight
+    let rawPromise
+    try {
+      rawPromise = Promise.resolve(fetcher())
+    } catch (error) {
+      return Promise.reject(error)
+    }
+    const pending = rawPromise
+      .then((value) => {
+        this._cache.set(key, { at: Date.now(), value })
+        return value
+      })
+      .finally(() => {
+        if (this._inflight.get(key) === pending) {
+          this._inflight.delete(key)
+        }
+      })
+    this._inflight.set(key, pending)
+    return pending
+  },
 
   // Helper: Extract error message from response
   extractErrorMessage(errorText, responseStatus) {
@@ -143,7 +183,12 @@ const API = {
 
   // Accounts
   accounts: {
-    list: () => API.request("/accounts"),
+    list: (options = {}) =>
+      API.request(
+        options?.includeModels === false ?
+          "/accounts?includeModels=0"
+        : "/accounts",
+      ),
     create: (data) => API.request("/accounts", { method: "POST", body: data }),
     update: (id, data) =>
       API.request(`/accounts/${id}`, { method: "PUT", body: data }),
@@ -214,13 +259,19 @@ const API = {
   },
 
   providers: {
-    list: () => API.request("/providers"),
+    list: () =>
+      API._cachedGet("providers.list", 300_000, () =>
+        API.request("/providers"),
+      ),
   },
 
   providerConnections: {
     list: () => API.request("/provider-connections"),
     get: (id) => API.request(`/provider-connections/${id}`),
-    presets: () => API.request("/provider-connections/presets"),
+    presets: () =>
+      API._cachedGet("providerConnections.presets", 300_000, () =>
+        API.request("/provider-connections/presets"),
+      ),
     fetchModels: (data) =>
       API.request("/provider-connections/fetch-models", {
         method: "POST",
@@ -373,7 +424,10 @@ const API = {
     models: () => API.request("/routing-groups/models"),
     lookup: (model) =>
       API.request(`/routing-groups/lookup?model=${encodeURIComponent(model)}`),
-    meta: () => API.request("/routing-groups/meta"),
+    meta: () =>
+      API._cachedGet("routingGroups.meta", 300_000, () =>
+        API.request("/routing-groups/meta"),
+      ),
   },
 
   accountFlows: {

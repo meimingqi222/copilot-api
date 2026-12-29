@@ -78,9 +78,19 @@ class StatsStore {
   private cachedStatements: CachedStatements | null = null
   private isTestMode = false
   private usageRevision = 0
+  private requestCountRevision = 0
+  private pricingRevision = 0
 
   getUsageRevision(): number {
     return this.usageRevision
+  }
+
+  getRequestCountRevision(): number {
+    return this.requestCountRevision
+  }
+
+  getPricingRevision(): number {
+    return this.pricingRevision
   }
 
   useTestDb(): void {
@@ -96,6 +106,8 @@ class StatsStore {
     this.db = new Database(":memory:")
     createTables(this.db)
     this.usageRevision++
+    this.requestCountRevision++
+    this.pricingRevision++
   }
 
   private ensureDb(): Database {
@@ -216,6 +228,7 @@ class StatsStore {
       requests,
       errors,
     )
+    this.requestCountRevision++
   }
 
   getRequestCountsInRange(startMs: number, endMs: number) {
@@ -385,7 +398,10 @@ class StatsStore {
     tz: string
   }): Array<UsageDayStats> {
     const db = this.ensureDb()
-    const rows = queryUsageRawRows(db, options)
+    const rows = queryUsageRawRows(db, {
+      ...options,
+      includePerformance: false,
+    })
     return groupRowsByViewerDate(rows, options.tz)
   }
 
@@ -397,6 +413,7 @@ class StatsStore {
     includeLegacyNullUser?: boolean
     startMs: number
     endMs: number
+    includePerformance?: boolean
   }) {
     const db = this.ensureDb()
     return queryUsageRawRows(db, options)
@@ -411,7 +428,10 @@ class StatsStore {
     endMs: number
   }): Record<string, UsageProviderStats> {
     const db = this.ensureDb()
-    const rows = queryUsageRawRows(db, options)
+    const rows = queryUsageRawRows(db, {
+      ...options,
+      includePerformance: false,
+    })
     return groupRowsByProvider(rows)
   }
 
@@ -570,7 +590,10 @@ class StatsStore {
     endMs: number
   }): Array<UsageIntervalStats> {
     const db = this.ensureDb()
-    const rows = queryUsageRawRows(db, options)
+    const rows = queryUsageRawRows(db, {
+      ...options,
+      includePerformance: false,
+    })
     return bucketRowsByInterval({
       rows,
       intervalMs: options.intervalMinutes * 60 * 1000,
@@ -623,11 +646,14 @@ class StatsStore {
   ): void {
     const db = this.ensureDb()
     setModelPricing(db, model, pricing)
+    this.pricingRevision++
   }
 
   deleteModelPricing(model: string): boolean {
     const db = this.ensureDb()
-    return deleteModelPricing(db, model)
+    const deleted = deleteModelPricing(db, model)
+    this.pricingRevision++
+    return deleted
   }
 
   hasManualModelPricing(model: string): boolean {

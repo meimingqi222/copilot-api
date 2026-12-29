@@ -508,4 +508,27 @@ describe("Admin Dashboard API", () => {
     // Actionable error should be sorted first
     expect(data2.alerts[0].actionable).toBe(true)
   })
+
+  test("uses one combined usage scan per miss, caches hits, and invalidates on writes", async () => {
+    const rawSpy = spyOn(statsStore, "getUsageRawRowsInRange")
+    try {
+      const url = "http://localhost/admin/api/dashboard?tz=Asia/Shanghai"
+      const first = await server.fetch(adminRequest(url))
+      expect(first.status).toBe(200)
+      expect(rawSpy).toHaveBeenCalledTimes(1)
+
+      const second = await server.fetch(adminRequest(url))
+      expect(second.status).toBe(200)
+      expect(rawSpy).toHaveBeenCalledTimes(1)
+
+      statsStore.incrementRequests("acc-dash-1")
+      const afterCount = await server.fetch(adminRequest(url))
+      expect(afterCount.status).toBe(200)
+      const countData = (await afterCount.json()) as { requestsToday: number }
+      expect(countData.requestsToday).toBe(1)
+      expect(rawSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      rawSpy.mockRestore()
+    }
+  })
 })

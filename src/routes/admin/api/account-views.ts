@@ -30,6 +30,15 @@ import { initializeProviderRegistry } from "~/services/providers"
 import { getProviderRuntime } from "~/services/providers/registry"
 import { publicQuotaSnapshot, publicQuotaWindows } from "~/lib/quota/allowance"
 
+export interface PublicAccountOptions {
+  /**
+   * Include the full `availableModels` array (default `true`, frozen G1 API
+   * contract). Passing `false` omits the potentially multi-hundred-entry array
+   * and returns `availableModelsCount` instead so UI polling stays small.
+   */
+  includeModels?: boolean
+}
+
 /**
  * 从 ProviderConnection 派生 admin API 的 publicAccount JSON 视图。
  * 完全 connection 原生,不调用 getAccount/connectionToAccount。
@@ -37,6 +46,7 @@ import { publicQuotaSnapshot, publicQuotaWindows } from "~/lib/quota/allowance"
 export function publicAccountFromConnection(
   conn: ProviderConnection,
   activeAccountId?: string,
+  options?: PublicAccountOptions,
 ) {
   initializeProviderRegistry()
   // codebuddy / codebuddy-cn 共用协议，必须用 metadata.provider 优先的派生
@@ -44,7 +54,11 @@ export function publicAccountFromConnection(
   const runtime = getProviderRuntime(provider)
   const availability = getConnectionAvailabilityForAdmin(conn)
   const subtitle = connectionOAuthSubtitle(conn)
-  const availableModels = connectionModelsToAccountModels(conn)
+  const includeModels = options?.includeModels !== false
+  const availableModels =
+    includeModels ? connectionModelsToAccountModels(conn) : undefined
+  const availableModelsCount =
+    includeModels ? undefined : (conn.models?.length ?? null)
   const settings = { ...getConnectionSettings(conn) }
   // 有效代理值(连接级 → 系统默认)。UI 用它回显，留空表示跟随默认。
   const proxyUrl = getConnectionProxyUrl(conn) ?? null
@@ -91,7 +105,7 @@ export function publicAccountFromConnection(
     label: conn.name,
     subtitle,
     provider,
-    availableModels,
+    ...(includeModels ? { availableModels } : { availableModelsCount }),
     enabled: conn.enabled,
     priority: conn.priority,
     // Cooldown and quota are separate states: a cooldown lifts by itself and
@@ -128,10 +142,11 @@ export function publicAccountFromConnection(
  */
 export function publicAccountsFromConnections(
   connections: ReadonlyArray<ProviderConnection>,
+  options?: PublicAccountOptions,
 ) {
   const activeAccountId = getActiveAccountId()
   return connections.map((conn) =>
-    publicAccountFromConnection(conn, activeAccountId),
+    publicAccountFromConnection(conn, activeAccountId, options),
   )
 }
 

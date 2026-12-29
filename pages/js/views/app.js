@@ -134,7 +134,7 @@ function adminApp() {
       if (
         !force
         && this._quotaDisplayModeFetchedAt
-        && Date.now() - this._quotaDisplayModeFetchedAt < 10_000
+        && Date.now() - this._quotaDisplayModeFetchedAt < 60_000
       ) {
         return
       }

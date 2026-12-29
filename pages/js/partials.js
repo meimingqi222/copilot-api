@@ -7,16 +7,60 @@
  * 因此加载完成后无需手动 Alpine.initTree。
  * 加载失败时显示静态错误(不依赖 i18n/Alpine)并可一键重试。
  */
+const partialHtmlCache = new Map()
+const partialInflight = new Map()
+
+function fetchPartialHtml(partialPath) {
+  if (!partialPath) return Promise.reject(new Error("Missing partial path"))
+  const url = `/admin/static/${partialPath}`
+  if (partialHtmlCache.has(url)) {
+    return Promise.resolve(partialHtmlCache.get(url))
+  }
+  if (partialInflight.has(url)) {
+    return partialInflight.get(url)
+  }
+  const pending = fetch(url, { credentials: "same-origin" })
+    .then(async (response) => {
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`)
+      }
+      const html = await response.text()
+      partialHtmlCache.set(url, html)
+      return html
+    })
+    .finally(() => {
+      partialInflight.delete(url)
+    })
+  partialInflight.set(url, pending)
+  return pending
+}
+
+/**
+ * Prefetch a view's lazy HTML partial when the user hovers its sidebar item so
+ * clicking the tab skips the extra round-trip before the view mounts.
+ */
+function prefetchPartialForView(viewId) {
+  if (!viewId || typeof document === "undefined") return
+  for (const tpl of document.querySelectorAll("template")) {
+    const content = tpl.content
+    if (!content) continue
+    const node = content.querySelector("[data-partial]")
+    if (!node) continue
+    const showExpr = node.getAttribute("x-show") || ""
+    if (showExpr.includes(`'${viewId}'`)) {
+      void fetchPartialHtml(node.dataset.partial).catch(() => {})
+      return
+    }
+  }
+}
+
 async function loadPartial(el) {
   if (!el || el.dataset.partialLoading === "1") return
   el.dataset.partialLoading = "1"
-  const url = `/admin/static/${el.dataset.partial}`
+  const partialPath = el.dataset.partial
+  const url = `/admin/static/${partialPath}`
   try {
-    const response = await fetch(url, { credentials: "same-origin" })
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`)
-    }
-    el.innerHTML = await response.text()
+    el.innerHTML = await fetchPartialHtml(partialPath)
     refreshAdminIcons(el)
   } catch (error) {
     console.error(`Failed to load partial ${url}:`, error)

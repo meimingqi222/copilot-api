@@ -29,6 +29,12 @@ import {
   providerBucketLabel,
   providerSummaryLabel,
 } from "~/lib/stats/provider-labels"
+import { usageAccountIds } from "~/lib/stats/queries"
+import {
+  bucketRowsByInterval,
+  groupRowsByProvider,
+  groupRowsByViewerDate,
+} from "~/lib/stats/range-query"
 import { statsStore } from "~/lib/stats-store"
 import {
   addDays,
@@ -38,6 +44,7 @@ import {
   todayInTimeZone,
   weekdayInTimeZone,
 } from "~/lib/stats/timezone"
+import type { UsageRawRow } from "~/lib/stats/types"
 import { listUserApiKeys } from "~/lib/users"
 
 /**
@@ -58,8 +65,38 @@ const MODEL_HINTS_TTL_MS = 5_000
 let modelHintsCache:
   | { at: number; hints: Map<string, ProviderConnection> }
   | undefined
+let pricingResponseCache:
+  | {
+      at: number
+      pricingRevision: number
+      modelsRef: typeof state.models
+      payload: {
+        pricing: Record<string, PricingEntryResponse>
+        sources: Record<
+          string,
+          "manual" | "models-dev" | "devin-official" | "builtin" | "unmatched"
+        >
+        providers: Record<string, string>
+      }
+    }
+  | undefined
+
+interface PricingEntryResponse {
+  promptPricePer1k: number
+  completionPricePer1k: number
+  cacheReadPricePer1k: number
+  cacheWritePricePer1k: number
+  contextThresholdTokens: number | null
+  extendedPromptPricePer1k: number | null
+  extendedCompletionPricePer1k: number | null
+  extendedCacheReadPricePer1k: number | null
+  extendedCacheWritePricePer1k: number | null
+}
+
 onStateChange("models-stale", () => {
   modelHintsCache = undefined
+  pricingResponseCache = undefined
+  summaryCache.clear()
 })
 
 function buildModelProviderHints(): Map<string, ProviderConnection> {
@@ -238,20 +275,18 @@ function toNullableNumber(value: unknown): number | null {
 
 // Get model pricing
 usageApiRoutes.get("/pricing", (c) => {
-  const pricing: Record<
-    string,
-    {
-      promptPricePer1k: number
-      completionPricePer1k: number
-      cacheReadPricePer1k: number
-      cacheWritePricePer1k: number
-      contextThresholdTokens: number | null
-      extendedPromptPricePer1k: number | null
-      extendedCompletionPricePer1k: number | null
-      extendedCacheReadPricePer1k: number | null
-      extendedCacheWritePricePer1k: number | null
-    }
-  > = {}
+  const now = Date.now()
+  const pricingRevision = statsStore.getPricingRevision()
+  if (
+    pricingResponseCache
+    && pricingResponseCache.pricingRevision === pricingRevision
+    && pricingResponseCache.modelsRef === state.models
+    && now - pricingResponseCache.at < MODEL_HINTS_TTL_MS
+  ) {
+    return c.json(pricingResponseCache.payload)
+  }
+
+  const pricing: Record<string, PricingEntryResponse> = {}
   const sources: Record<
     string,
     "manual" | "models-dev" | "devin-official" | "builtin" | "unmatched"
@@ -268,8 +303,8 @@ usageApiRoutes.get("/pricing", (c) => {
     sources[item.model] = "manual"
   }
 
+  const providerHints = buildModelProviderHints()
   if (state.models?.data) {
-    const providerHints = buildModelProviderHints()
     for (const model of state.models.data) {
       if (Object.hasOwn(pricing, model.id)) {
         continue
@@ -305,51 +340,58 @@ usageApiRoutes.get("/pricing", (c) => {
     }
   }
 
-  // Deduplicate pricing entries: a bare model id is redundant when a
-  // provider-prefixed version exists. The prefixed id is more specific
-  // and should take precedence. We keep the bare id only when it is
-  // a manual entry and the prefixed version is not (user may have set
-  // the bare-id price intentionally).
-  const toRemove = new Set<string>()
-  for (const id of Object.keys(pricing)) {
-    if (id.includes("/")) continue
-    for (const otherId of Object.keys(pricing)) {
-      if (otherId === id) continue
-      if (!otherId.endsWith(`/${id}`)) continue
-      // Bare id is a manual entry but prefixed is not — keep the manual one.
-      if (sources[id] === "manual" && sources[otherId] !== "manual") {
-        continue
-      }
-      toRemove.add(id)
-      break
+  // Deduplicate pricing entries in O(N): a bare model id is redundant when a
+  // provider-prefixed version exists, except when the bare id is manual and
+  // no prefixed version is manual.
+  const prefixedAny = new Set<string>()
+  const prefixedManual = new Set<string>()
+  const allIds = Object.keys(pricing)
+  for (const otherId of allIds) {
+    const slash = otherId.lastIndexOf("/")
+    if (slash < 0) continue
+    const bare = otherId.slice(slash + 1)
+    prefixedAny.add(bare)
+    if (sources[otherId] === "manual") {
+      prefixedManual.add(bare)
     }
   }
-  const providerHints = buildModelProviderHints()
-  const providers: Record<string, string> = {}
-  for (const id of Object.keys(pricing)) {
+  const toRemove = new Set<string>()
+  for (const id of allIds) {
+    if (id.includes("/")) continue
+    if (
+      sources[id] === "manual" ? prefixedManual.has(id) : prefixedAny.has(id)
+    ) {
+      toRemove.add(id)
+    }
+  }
+
+  const filteredPricing: Record<string, PricingEntryResponse> = {}
+  const filteredSources: typeof sources = {}
+  const filteredProviders: Record<string, string> = {}
+  for (const id of allIds) {
+    if (toRemove.has(id)) continue
+    filteredPricing[id] = pricing[id]
+    filteredSources[id] = sources[id]
     const hint = providerHints.get(id)
     if (hint) {
-      providers[id] = connectionPricingProvider(hint)
+      filteredProviders[id] = connectionPricingProvider(hint)
     } else if (id.includes("/")) {
-      providers[id] = id.split("/")[0]
+      filteredProviders[id] = id.split("/")[0]
     }
   }
 
-  const filteredPricing = Object.fromEntries(
-    Object.entries(pricing).filter(([id]) => !toRemove.has(id)),
-  )
-  const filteredSources = Object.fromEntries(
-    Object.entries(sources).filter(([id]) => !toRemove.has(id)),
-  )
-  const filteredProviders = Object.fromEntries(
-    Object.entries(providers).filter(([id]) => !toRemove.has(id)),
-  )
-
-  return c.json({
+  const payload = {
     pricing: filteredPricing,
     sources: filteredSources,
     providers: filteredProviders,
-  })
+  }
+  pricingResponseCache = {
+    at: now,
+    pricingRevision,
+    modelsRef: state.models,
+    payload,
+  }
+  return c.json(payload)
 })
 
 // Update model pricing (admin only)
@@ -758,15 +800,70 @@ function aggregateStats(allStats: ReturnType<typeof statsStore.getUsageStats>) {
   }
 }
 
-// Helper: Aggregate by account (scoped to owner)
-function aggregateByAccount(
-  range: {
-    startMs: number
-    endMs: number
-    tz: string
+function addRawRowToMetrics(target: UsageMetricsBase, row: UsageRawRow): void {
+  target.requests += row.request_count ?? 1
+  target.promptTokens += row.prompt_tokens
+  target.completionTokens += row.completion_tokens
+  target.cacheReadTokens += row.cache_read_tokens
+  target.cacheWriteTokens += row.cache_write_tokens
+  if (row.cache_unknown === 1) {
+    target.cacheUnknownPromptTokens += row.prompt_tokens
+  }
+  target.totalTokens += row.total_tokens
+  target.cost += row.cost
+}
+
+function addRawRowToBucket(
+  bucket: {
+    totals: UsageMetricsBase
+    models: Record<string, UsageMetricsBase>
   },
-  scope: UsageOwnerScope,
+  row: UsageRawRow,
+): void {
+  addRawRowToMetrics(bucket.totals, row)
+  const modelKey = row.model || "unknown"
+  const modelSummary = getOrCreateMetrics(bucket.models, modelKey)
+  addRawRowToMetrics(modelSummary, row)
+  bucket.models[modelKey] = modelSummary
+}
+
+// Helper: Aggregate by account in memory from one shared row scan.
+function aggregateByAccountFromRows(
+  rows: Array<UsageRawRow>,
+  managedConnections: Array<ProviderConnection>,
 ) {
+  const buckets = new Map<
+    string,
+    {
+      label: string
+      totals: UsageMetricsBase
+      models: Record<string, UsageMetricsBase>
+    }
+  >()
+  const accountIdToConns = new Map<string, Array<string>>()
+
+  for (const conn of managedConnections) {
+    buckets.set(conn.id, {
+      label: conn.name,
+      totals: createUsageMetrics(),
+      models: {},
+    })
+    for (const id of usageAccountIds(conn.id)) {
+      const list = accountIdToConns.get(id)
+      if (list) list.push(conn.id)
+      else accountIdToConns.set(id, [conn.id])
+    }
+  }
+
+  for (const row of rows) {
+    const connIds = accountIdToConns.get(row.account_id)
+    if (!connIds) continue
+    for (const connId of connIds) {
+      const bucket = buckets.get(connId)
+      if (bucket) addRawRowToBucket(bucket, row)
+    }
+  }
+
   const byAccount: Record<
     string,
     UsageMetrics & {
@@ -774,44 +871,48 @@ function aggregateByAccount(
       models: Record<string, UsageMetrics>
     }
   > = {}
-
-  for (const conn of listAccountManagedConnectionsForOwner(scope.ownerId)) {
-    const accountStats = statsStore.getUsageStatsByTimeRange({
-      accountId: conn.id,
-      userId: scope.userId,
-      apiKeyId: scope.apiKeyId,
-      ownedAccountIds: scope.ownedAccountIds,
-      includeLegacyNullUser: scope.includeLegacyNullUser,
-      startMs: range.startMs,
-      endMs: range.endMs,
-      tz: range.tz,
-    })
-    const totals = createUsageMetrics()
-    const models: Record<string, UsageMetricsBase> = {}
-
-    for (const stat of accountStats) {
-      mergeUsageMetrics(totals, stat)
-      aggregateModelUsage(models, stat.models)
-    }
-
-    byAccount[conn.id] = {
-      label: conn.name,
-      ...enrichUsageMetrics(totals),
-      models: enrichMetricsMap(models),
+  for (const [id, bucket] of buckets) {
+    byAccount[id] = {
+      label: bucket.label,
+      ...enrichUsageMetrics(bucket.totals),
+      models: enrichMetricsMap(bucket.models),
     }
   }
-
   return byAccount
 }
 
-function aggregateByUser(
-  range: {
-    startMs: number
-    endMs: number
-    tz: string
-  },
+function aggregateByUserFromRows(
+  rows: Array<UsageRawRow>,
   scope: UsageOwnerScope,
+  targetUsers: typeof state.users,
 ) {
+  const buckets = new Map<
+    string,
+    {
+      username: string
+      totals: UsageMetricsBase
+      models: Record<string, UsageMetricsBase>
+    }
+  >()
+  for (const user of targetUsers) {
+    buckets.set(user.id, {
+      username: user.username,
+      totals: createUsageMetrics(),
+      models: {},
+    })
+  }
+
+  const singleOwnerBucket =
+    scope.ownerId ? buckets.get(scope.ownerId) : undefined
+  for (const row of rows) {
+    if (scope.ownerId) {
+      if (singleOwnerBucket) addRawRowToBucket(singleOwnerBucket, row)
+    } else if (row.user_id) {
+      const bucket = buckets.get(row.user_id)
+      if (bucket) addRawRowToBucket(bucket, row)
+    }
+  }
+
   const byUser: Record<
     string,
     UsageMetrics & {
@@ -819,48 +920,20 @@ function aggregateByUser(
       models: Record<string, UsageMetrics>
     }
   > = {}
-
-  const targetUsers =
-    scope.ownerId ?
-      state.users.filter((u) => u.id === scope.ownerId)
-    : state.users
-  for (const user of targetUsers) {
-    const userStats = statsStore.getUsageStatsByTimeRange({
-      userId: user.id,
-      apiKeyId: scope.apiKeyId,
-      ownedAccountIds:
-        user.id === scope.ownerId ? scope.ownedAccountIds : undefined,
-      includeLegacyNullUser:
-        user.id === scope.ownerId ? scope.includeLegacyNullUser : undefined,
-      startMs: range.startMs,
-      endMs: range.endMs,
-      tz: range.tz,
-    })
-    const totals = createUsageMetrics()
-    const models: Record<string, UsageMetricsBase> = {}
-
-    for (const stat of userStats) {
-      mergeUsageMetrics(totals, stat)
-      aggregateModelUsage(models, stat.models)
-    }
-
-    byUser[user.id] = {
-      username: user.username,
-      ...enrichUsageMetrics(totals),
-      models: enrichMetricsMap(models),
+  for (const [id, bucket] of buckets) {
+    byUser[id] = {
+      username: bucket.username,
+      ...enrichUsageMetrics(bucket.totals),
+      models: enrichMetricsMap(bucket.models),
     }
   }
-
   return byUser
 }
 
-function aggregateByApiKey(
-  range: {
-    startMs: number
-    endMs: number
-    tz: string
-  },
+function aggregateByApiKeyFromRows(
+  rows: Array<UsageRawRow>,
   scope: UsageOwnerScope,
+  apiKeys: ReturnType<typeof listUserApiKeys>,
 ) {
   const byApiKey: Record<
     string,
@@ -873,46 +946,52 @@ function aggregateByApiKey(
   > = {}
   if (!scope.ownerId) return byApiKey
 
-  for (const key of listUserApiKeys(scope.ownerId)) {
-    if (scope.apiKeyId && key.id !== scope.apiKeyId) continue
-    const keyStats = statsStore.getUsageStatsByTimeRange({
-      userId: scope.ownerId,
-      apiKeyId: key.id,
-      startMs: range.startMs,
-      endMs: range.endMs,
-      tz: range.tz,
-    })
-    const totals = createUsageMetrics()
-    const models: Record<string, UsageMetricsBase> = {}
-    for (const stat of keyStats) {
-      mergeUsageMetrics(totals, stat)
-      aggregateModelUsage(models, stat.models)
+  const buckets = new Map<
+    string,
+    {
+      name: string
+      keyPrefix: string
+      enabled: boolean
+      totals: UsageMetricsBase
+      models: Record<string, UsageMetricsBase>
     }
-    byApiKey[key.id] = {
+  >()
+  for (const key of apiKeys) {
+    if (scope.apiKeyId && key.id !== scope.apiKeyId) continue
+    buckets.set(key.id, {
       name: key.name,
       keyPrefix: key.keyPrefix,
       enabled: key.enabled,
-      ...enrichUsageMetrics(totals),
-      models: enrichMetricsMap(models),
-    }
+      totals: createUsageMetrics(),
+      models: {},
+    })
   }
 
+  for (const row of rows) {
+    if (row.user_id !== scope.ownerId || !row.api_key_id) continue
+    const bucket = buckets.get(row.api_key_id)
+    if (bucket) addRawRowToBucket(bucket, row)
+  }
+
+  for (const [id, bucket] of buckets) {
+    byApiKey[id] = {
+      name: bucket.name,
+      keyPrefix: bucket.keyPrefix,
+      enabled: bucket.enabled,
+      ...enrichUsageMetrics(bucket.totals),
+      models: enrichMetricsMap(bucket.models),
+    }
+  }
   return byApiKey
 }
 
-// Helper: Aggregate by provider (account -> model nested under each provider).
-function aggregateByProvider(
-  range: { startMs: number; endMs: number },
+// Helper: Aggregate by provider (account -> model nested under each provider)
+// from one shared row scan.
+function aggregateByProviderFromRows(
+  rows: Array<UsageRawRow>,
   scope: UsageOwnerScope,
 ) {
-  const raw = statsStore.getUsageStatsByProviderInRange({
-    userId: scope.userId,
-    apiKeyId: scope.apiKeyId,
-    ownedAccountIds: scope.ownedAccountIds,
-    includeLegacyNullUser: scope.includeLegacyNullUser,
-    startMs: range.startMs,
-    endMs: range.endMs,
-  })
+  const raw = groupRowsByProvider(rows)
   const result: Record<
     string,
     UsageMetrics & {
@@ -992,6 +1071,99 @@ function enrichIntervalSeries(
   }))
 }
 
+interface SummaryPayload {
+  totals: UsageMetrics
+  byAccount: ReturnType<typeof aggregateByAccountFromRows>
+  byProvider: ReturnType<typeof aggregateByProviderFromRows>
+  byUser: ReturnType<typeof aggregateByUserFromRows>
+  byApiKey: ReturnType<typeof aggregateByApiKeyFromRows>
+  byModel: Record<string, UsageMetrics>
+  timeSeries: ReturnType<typeof aggregateStats>["timeSeries"]
+  intervalSeries: ReturnType<typeof enrichIntervalSeries>
+  period: { startDate: string; endDate: string; timeZone: string }
+}
+
+// ── /summary 短缓存 ─────────────────────────────────────────────
+const summaryCache = createTtlCache<SummaryPayload>({
+  ttlMs: 3_000,
+  maxEntries: 64,
+  revision: () => statsStore.getUsageRevision(),
+})
+
+function buildSummaryPayload(params: {
+  scope: UsageOwnerScope
+  startDate: string
+  endDate: string
+  startMs: number
+  endMs: number
+  timeZone: string
+}): SummaryPayload {
+  const { scope, startDate, endDate, startMs, endMs, timeZone } = params
+  const managedConnections = listAccountManagedConnectionsForOwner(
+    scope.ownerId,
+  )
+  const targetUsers =
+    scope.ownerId ?
+      state.users.filter((u) => u.id === scope.ownerId)
+    : state.users
+  const apiKeys = scope.ownerId ? listUserApiKeys(scope.ownerId) : []
+
+  const connSig = managedConnections
+    .map(
+      (conn) =>
+        `${conn.id}:${conn.name}:${conn.credentials.map((cred) => cred.id).join(",")}`,
+    )
+    .join("|")
+  const userSig = targetUsers.map((u) => `${u.id}:${u.username}`).join("|")
+  const keySig = apiKeys
+    .map((k) => `${k.id}:${k.name}:${k.keyPrefix}:${k.enabled ? 1 : 0}`)
+    .join("|")
+  const cacheKey = `${scope.ownerId ?? "*"}:${scope.isAdmin ? 1 : 0}:${scope.apiKeyId ?? ""}:${startMs}:${endMs}:${timeZone}:${startDate === endDate ? 1 : 0}:${connSig}:${userSig}:${keySig}`
+
+  return summaryCache.get(cacheKey, () => {
+    // One lightweight SQLite scan (no performance_json) feeds every breakdown.
+    const rows = statsStore.getUsageRawRowsInRange({
+      userId: scope.userId,
+      apiKeyId: scope.apiKeyId,
+      ownedAccountIds: scope.ownedAccountIds,
+      includeLegacyNullUser: scope.includeLegacyNullUser,
+      startMs,
+      endMs,
+      includePerformance: false,
+    })
+
+    const allStats = groupRowsByViewerDate(rows, timeZone)
+    const { totals, timeSeries, byModel } = aggregateStats(allStats)
+    const byAccount = aggregateByAccountFromRows(rows, managedConnections)
+    const byUser = aggregateByUserFromRows(rows, scope, targetUsers)
+    const byApiKey = aggregateByApiKeyFromRows(rows, scope, apiKeys)
+    const byProvider = aggregateByProviderFromRows(rows, scope)
+
+    // Only show 15-minute interval breakdown when the range is a single day
+    const intervalSeries = enrichIntervalSeries(
+      startDate === endDate ?
+        bucketRowsByInterval({
+          rows,
+          intervalMs: 15 * 60 * 1000,
+          alignMs: startMs,
+        })
+      : null,
+    )
+
+    return {
+      totals,
+      byAccount,
+      byProvider,
+      byUser,
+      byApiKey,
+      byModel,
+      timeSeries,
+      intervalSeries,
+      period: { startDate, endDate, timeZone },
+    }
+  })
+}
+
 // Get summary statistics
 usageApiRoutes.get("/summary", (c) => {
   try {
@@ -1008,50 +1180,13 @@ usageApiRoutes.get("/summary", (c) => {
       endDate: requestedEndDate,
       tz,
     })
-    const { startDate, endDate, startMs, endMs, timeZone } = resolved
 
-    const allStats = statsStore.getUsageStatsByTimeRange({
-      userId: scope.userId,
-      apiKeyId: scope.apiKeyId,
-      ownedAccountIds: scope.ownedAccountIds,
-      includeLegacyNullUser: scope.includeLegacyNullUser,
-      startMs,
-      endMs,
-      tz: timeZone,
-    })
-    const { totals, timeSeries, byModel } = aggregateStats(allStats)
-    const rangeBounds = { startMs, endMs, tz: timeZone }
-    const byAccount = aggregateByAccount(rangeBounds, scope)
-    const byUser = aggregateByUser(rangeBounds, scope)
-    const byApiKey = aggregateByApiKey(rangeBounds, scope)
-    const byProvider = aggregateByProvider(rangeBounds, scope)
-
-    // Only show 15-minute interval breakdown when the range is a single day
-    const intervalSeries = enrichIntervalSeries(
-      startDate === endDate ?
-        statsStore.getUsageStatsByIntervalInRange({
-          intervalMinutes: 15,
-          userId: scope.userId,
-          apiKeyId: scope.apiKeyId,
-          ownedAccountIds: scope.ownedAccountIds,
-          includeLegacyNullUser: scope.includeLegacyNullUser,
-          startMs,
-          endMs,
-        })
-      : null,
+    return c.json(
+      buildSummaryPayload({
+        scope,
+        ...resolved,
+      }),
     )
-
-    return c.json({
-      totals,
-      byAccount,
-      byProvider,
-      byUser,
-      byApiKey,
-      byModel,
-      timeSeries,
-      intervalSeries,
-      period: { startDate, endDate, timeZone },
-    })
   } catch (error) {
     recordTraceError(c, error)
     return forwardError(c, error)

@@ -21,15 +21,250 @@ import { state } from "~/lib/state"
 import { statsStore } from "~/lib/stats-store"
 import { countedInputTokens } from "~/lib/stats/cache-counting"
 import {
+  bucketRowsByInterval,
+  computePerformanceSummary,
+} from "~/lib/stats/range-query"
+import {
   addDays,
   resolveTimeZone,
   startOfDayMs,
   todayInTimeZone,
 } from "~/lib/stats/timezone"
 import { recentTraces } from "~/lib/trace-bus"
+import { createTtlCache } from "~/lib/ttl-cache"
 import { listUserApiKeys } from "~/lib/users"
 
 export const dashboardApiRoutes = new Hono()
+
+const hourFormatterCache = new Map<string, Intl.DateTimeFormat>()
+
+function getHourFormatter(tz: string): Intl.DateTimeFormat {
+  let formatter = hourFormatterCache.get(tz)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz,
+      hour: "2-digit",
+      hourCycle: "h23",
+    })
+    hourFormatterCache.set(tz, formatter)
+  }
+  return formatter
+}
+
+interface DashboardStatsSnapshot {
+  todayTotals: {
+    requests: number
+    errors: number
+    byAccount: Map<string, { requests: number; errors: number }>
+    sinceMs: number | null
+  }
+  todayTokens: {
+    promptTokens: number
+    completionTokens: number
+    cacheReadTokens: number
+    cacheWriteTokens: number
+    totalTokens: number
+    cost: number
+    cacheHitRate: number | null
+  }
+  topModels: Array<{
+    model: string
+    requests: number
+    totalTokens: number
+    cost: number
+    percentage: number
+  }>
+  performance: {
+    avgTtftMs: number | null
+    avgTps: number | null
+  }
+  hourlyTrend: Array<{
+    slotTs: number
+    hour: string
+    requests: number
+    totalTokens: number
+    cost: number
+  }>
+}
+
+const dashboardStatsCache = createTtlCache<DashboardStatsSnapshot>({
+  ttlMs: 3_000,
+  maxEntries: 32,
+  revision: () =>
+    statsStore.getUsageRevision() + statsStore.getRequestCountRevision(),
+})
+
+function computeDashboardStatsSnapshot(params: {
+  now: number
+  tz: string
+  startOfDay: number
+  endOfDay: number
+  ownerId?: string
+  isAdmin: boolean
+  ownedAccountIds: Array<string>
+}): DashboardStatsSnapshot {
+  const { now, tz, startOfDay, endOfDay, ownerId, isAdmin, ownedAccountIds } =
+    params
+  const cacheKey = `${ownerId ?? "*"}:${isAdmin ? 1 : 0}:${ownedAccountIds.join(",")}:${tz}:${startOfDay}:${endOfDay}:${Math.floor(now / 5_000)}`
+
+  return dashboardStatsCache.get(cacheKey, () => {
+    const usageOwnerFilter =
+      ownerId ?
+        {
+          userId: ownerId,
+          ownedAccountIds,
+          includeLegacyNullUser: isAdmin,
+        }
+      : {}
+
+    const rawTodayTotals = statsStore.getRequestCountsInRange(
+      startOfDay,
+      endOfDay,
+    )
+    const ownedIdSet = ownerId ? new Set(ownedAccountIds) : undefined
+    const scopedByAccount = new Map<
+      string,
+      { requests: number; errors: number }
+    >()
+    let scopedRequests = 0
+    let scopedErrors = 0
+    for (const [accId, counts] of rawTodayTotals.byAccount) {
+      if (ownedIdSet && !ownedIdSet.has(accId)) continue
+      scopedByAccount.set(accId, counts)
+      scopedRequests += counts.requests
+      scopedErrors += counts.errors
+    }
+    const todayTotals = {
+      requests: ownedIdSet ? scopedRequests : rawTodayTotals.requests,
+      errors: ownedIdSet ? scopedErrors : rawTodayTotals.errors,
+      byAccount: scopedByAccount,
+      sinceMs: rawTodayTotals.sinceMs,
+    }
+
+    // One combined scan over [min(startOfDay, past24hMs), max(endOfDay, now))
+    // feeds today's tokens/models, today's performance summary, and the 24h
+    // hourly trend instead of scanning usage_stats three separate times.
+    const past24hMs = now - 24 * 60 * 60 * 1000
+    const windowRows = statsStore.getUsageRawRowsInRange({
+      ...usageOwnerFilter,
+      startMs: Math.min(startOfDay, past24hMs),
+      endMs: Math.max(endOfDay, now),
+      includePerformance: true,
+    })
+
+    const todayRows: typeof windowRows = []
+    const past24hRows: typeof windowRows = []
+    let promptTokens = 0
+    let completionTokens = 0
+    let cacheReadTokens = 0
+    let cacheWriteTokens = 0
+    let cacheUnknownPromptTokens = 0
+    let totalTokens = 0
+    let cost = 0
+    let modelRequests = 0
+    const modelUsageMap = new Map<
+      string,
+      { requests: number; totalTokens: number; cost: number }
+    >()
+
+    for (const row of windowRows) {
+      if (row.timestamp >= startOfDay && row.timestamp < endOfDay) {
+        todayRows.push(row)
+        const reqCount = row.request_count ?? 1
+        modelRequests += reqCount
+        promptTokens += row.prompt_tokens
+        completionTokens += row.completion_tokens
+        cacheReadTokens += row.cache_read_tokens
+        cacheWriteTokens += row.cache_write_tokens
+        if (row.cache_unknown === 1) {
+          cacheUnknownPromptTokens += row.prompt_tokens
+        }
+        totalTokens += row.total_tokens
+        cost += row.cost
+
+        const model = row.model || "unknown"
+        const existing = modelUsageMap.get(model)
+        if (existing) {
+          existing.requests += reqCount
+          existing.totalTokens += row.total_tokens
+          existing.cost += row.cost
+        } else {
+          modelUsageMap.set(model, {
+            requests: reqCount,
+            totalTokens: row.total_tokens,
+            cost: row.cost,
+          })
+        }
+      }
+      if (row.timestamp >= past24hMs && row.timestamp < now) {
+        past24hRows.push(row)
+      }
+    }
+
+    const counted = countedInputTokens({
+      promptTokens,
+      cacheReadTokens,
+      cacheUnknownPromptTokens,
+    })
+    const cacheHitRate =
+      counted > 0 ?
+        Number(((cacheReadTokens / counted) * 100).toFixed(1))
+      : null
+
+    const topModels = [...modelUsageMap.entries()]
+      .sort((left, right) => right[1].requests - left[1].requests)
+      .slice(0, 5)
+      .map(([model, s]) => ({
+        model,
+        requests: s.requests,
+        totalTokens: s.totalTokens,
+        cost: Number(s.cost.toFixed(4)),
+        percentage:
+          modelRequests > 0 ?
+            Number(((s.requests / modelRequests) * 100).toFixed(1))
+          : 0,
+      }))
+
+    const performance = computePerformanceSummary(todayRows)
+    const avgTtftMs =
+      performance.avgTtftMs !== null ? Math.round(performance.avgTtftMs) : null
+    const avgTps =
+      performance.avgTps !== null ? Number(performance.avgTps.toFixed(1)) : null
+
+    const hourFormatter = getHourFormatter(tz)
+    const hourlySlots = bucketRowsByInterval({
+      rows: past24hRows,
+      intervalMs: 60 * 60 * 1000,
+      alignMs: past24hMs,
+    })
+    const hourlyTrend = hourlySlots.map((slot) => ({
+      slotTs: slot.slotTs,
+      hour: `${hourFormatter.format(slot.slotTs)}:00`,
+      requests: slot.requests,
+      totalTokens: slot.totalTokens,
+      cost: Number(slot.cost.toFixed(4)),
+    }))
+
+    return {
+      todayTotals,
+      todayTokens: {
+        promptTokens,
+        completionTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        totalTokens,
+        cost: Number(cost.toFixed(4)),
+        cacheHitRate,
+      },
+      topModels,
+      performance: {
+        avgTtftMs,
+        avgTps,
+      },
+      hourlyTrend,
+    }
+  })
+}
 
 interface AggregatedQuota {
   allAccountsUnlimited: boolean
@@ -358,16 +593,21 @@ dashboardApiRoutes.get("/", (c) => {
   const isAdmin = hasAdminRole(c)
   const ownedAllConnections = listProviderConnectionsForOwner(ownerId)
   const ownedAccountIds = ownedAllConnections.map((conn) => conn.id)
-  const usageOwnerFilter =
-    ownerId ?
-      {
-        userId: ownerId,
-        ownedAccountIds,
-        includeLegacyNullUser: isAdmin,
-      }
-    : {}
 
-  // 1. 基础汇总数据（按当前登录用户的号池严格隔离）
+  // 1. SQLite 统计汇总（合并为单次扫描 + 按 revision 短缓存）
+  const stats = computeDashboardStatsSnapshot({
+    now,
+    tz,
+    startOfDay,
+    endOfDay,
+    ownerId,
+    isAdmin,
+    ownedAccountIds,
+  })
+  const { todayTotals, todayTokens, topModels, performance, hourlyTrend } =
+    stats
+
+  // 2. 基础汇总数据（内存实时态，按当前登录用户的号池严格隔离）
   const aggregated = aggregateQuotaInfo(ownerId)
   const activeQuotaInfo = getActiveQuotaInfo(ownerId)
   const activeUsers =
@@ -378,43 +618,20 @@ dashboardApiRoutes.get("/", (c) => {
     isAdmin ? state.users.length
     : ownerId ? listUserApiKeys(ownerId).length
     : 0
-  const rawTodayTotals = statsStore.getRequestCountsInRange(
-    startOfDay,
-    endOfDay,
-  )
-  const ownedIdSet = ownerId ? new Set(ownedAccountIds) : undefined
-  const scopedByAccount = new Map<
-    string,
-    { requests: number; errors: number }
-  >()
-  let scopedRequests = 0
-  let scopedErrors = 0
-  for (const [accId, counts] of rawTodayTotals.byAccount) {
-    if (ownedIdSet && !ownedIdSet.has(accId)) continue
-    scopedByAccount.set(accId, counts)
-    scopedRequests += counts.requests
-    scopedErrors += counts.errors
-  }
-  const todayTotals = {
-    requests: ownedIdSet ? scopedRequests : rawTodayTotals.requests,
-    errors: ownedIdSet ? scopedErrors : rawTodayTotals.errors,
-    byAccount: scopedByAccount,
-    sinceMs: rawTodayTotals.sinceMs,
-  }
   const connections = listAccountManagedConnectionsForOwner(ownerId)
   const activeAccounts = connections.filter((conn) =>
     isConnectionAvailable(conn),
   ).length
   const totalAccounts = connections.length
 
-  // 2. 上游健康矩阵与告警
+  // 3. 上游健康矩阵与告警
   const { alerts, fleet } = collectFleetAndAlerts(
     now,
     todayTotals.byAccount,
     ownerId,
   )
 
-  // 3. 实时并发与请求追踪（仅展示当前用户的请求）
+  // 4. 实时并发与请求追踪（仅展示当前用户的请求）
   const recentTraceRecords = recentTraces(50)
     .filter((t) => {
       if (!ownerId) return true
@@ -443,106 +660,6 @@ dashboardApiRoutes.get("/", (c) => {
       generationTps: t.generationTps,
       isTranslated: Boolean(t.isTranslated),
     }))
-
-  // 4. 今日 Token、成本与热门模型聚合
-  const dayStats = statsStore.getUsageStatsByTimeRange({
-    ...usageOwnerFilter,
-    startMs: startOfDay,
-    endMs: endOfDay,
-    tz,
-  })
-
-  let promptTokens = 0
-  let completionTokens = 0
-  let cacheReadTokens = 0
-  let cacheWriteTokens = 0
-  let cacheUnknownPromptTokens = 0
-  let totalTokens = 0
-  let cost = 0
-  const modelUsageMap = new Map<
-    string,
-    { requests: number; totalTokens: number; cost: number }
-  >()
-
-  for (const day of dayStats) {
-    promptTokens += day.promptTokens
-    completionTokens += day.completionTokens
-    cacheReadTokens += day.cacheReadTokens
-    cacheWriteTokens += day.cacheWriteTokens
-    cacheUnknownPromptTokens += day.cacheUnknownPromptTokens
-    totalTokens += day.totalTokens
-    cost += day.cost
-
-    for (const [model, s] of Object.entries(day.models)) {
-      const existing = modelUsageMap.get(model) || {
-        requests: 0,
-        totalTokens: 0,
-        cost: 0,
-      }
-      existing.requests += s.requests
-      existing.totalTokens += s.totalTokens
-      existing.cost += s.cost
-      modelUsageMap.set(model, existing)
-    }
-  }
-
-  const counted = countedInputTokens({
-    promptTokens,
-    cacheReadTokens,
-    cacheUnknownPromptTokens,
-  })
-  const cacheHitRate =
-    counted > 0 ? Number(((cacheReadTokens / counted) * 100).toFixed(1)) : null
-
-  const modelRequests = dayStats.reduce((sum, day) => sum + day.requests, 0)
-  const topModels = [...modelUsageMap.entries()]
-    .sort((left, right) => right[1].requests - left[1].requests)
-    .slice(0, 5)
-    .map(([model, s]) => ({
-      model,
-      requests: s.requests,
-      totalTokens: s.totalTokens,
-      cost: Number(s.cost.toFixed(4)),
-      percentage:
-        modelRequests > 0 ?
-          Number(((s.requests / modelRequests) * 100).toFixed(1))
-        : 0,
-    }))
-
-  // 5. 今日性能均值 (TTFT, TPS)
-  const performance = statsStore.getPerformanceSummaryInRange({
-    ...usageOwnerFilter,
-    startMs: startOfDay,
-    endMs: endOfDay,
-  })
-  const avgTtftMs =
-    performance.avgTtftMs !== null ? Math.round(performance.avgTtftMs) : null
-  const avgTps =
-    performance.avgTps !== null ? Number(performance.avgTps.toFixed(1)) : null
-
-  // 6. 过去 24 小时走势
-  const past24hMs = now - 24 * 60 * 60 * 1000
-  const hourlySlots = statsStore.getUsageStatsByIntervalInRange({
-    ...usageOwnerFilter,
-    intervalMinutes: 60,
-    startMs: past24hMs,
-    endMs: now,
-  })
-  const hourlyTrend = hourlySlots.map((slot) => {
-    const hourStr =
-      new Intl.DateTimeFormat("en-GB", {
-        timeZone: tz,
-        hour: "2-digit",
-        hourCycle: "h23",
-      }).format(slot.slotTs) + ":00"
-    return {
-      slotTs: slot.slotTs,
-      hour: hourStr,
-      requests: slot.requests,
-      totalTokens: slot.totalTokens,
-      cost: Number(slot.cost.toFixed(4)),
-    }
-  })
 
   const successRate =
     todayTotals.requests > 0 ?
@@ -580,19 +697,8 @@ dashboardApiRoutes.get("/", (c) => {
       requestCountsSince: todayTotals.sinceMs,
       successRate,
       inFlightRequests,
-      todayTokens: {
-        promptTokens,
-        completionTokens,
-        cacheReadTokens,
-        cacheWriteTokens,
-        totalTokens,
-        cost: Number(cost.toFixed(4)),
-        cacheHitRate,
-      },
-      performance: {
-        avgTtftMs,
-        avgTps,
-      },
+      todayTokens,
+      performance,
     },
     alerts,
     fleet,

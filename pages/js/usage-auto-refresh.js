@@ -30,6 +30,10 @@ function usageAutoRefresh(viewName) {
       this.autoRefreshTimer = setInterval(() => void this.pollUsageView(), 1000)
     },
 
+    scheduleNextAutoRefresh() {
+      this.autoRefreshDue = Date.now() + this.autoRefreshSeconds * 1000
+    },
+
     setAutoRefresh(value) {
       const seconds = Number(value)
       if (![0, 5, 10, 30, 60].includes(seconds)) return

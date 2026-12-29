@@ -265,3 +265,158 @@ test("accounts refresh keeps unchanged cards intact and refreshes icons only on 
   expect(view.isModelsExpanded("acc-1")).toBe(true)
   expect(iconRefreshes).toBe(2)
 })
+
+test("usage load schedules next poll into the future and defers pricing until modal opens", async () => {
+  let summaryCalls = 0
+  let pricingCalls = 0
+  const document = {
+    hidden: false,
+    querySelector: () => ({}),
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const view = runInNewContext(
+    readFileSync("pages/js/usage-auto-refresh.js", "utf8")
+      + "\n"
+      + readFileSync("pages/js/views/usage.js", "utf8")
+      + "\nusageView()",
+    {
+      ViewHelpers: { showToast() {} },
+      I18n: { t: (k: string) => k },
+      document,
+      Alpine: { $data: () => ({ currentView: "usage" }) },
+      refreshAdminIcons() {},
+      API: {
+        usage: {
+          summary: async () => {
+            summaryCalls++
+            return { totals: { requests: 1 } }
+          },
+          getPricing: async () => {
+            pricingCalls++
+            return { pricing: {}, sources: {}, providers: {} }
+          },
+        },
+      },
+      console,
+    },
+  ) as {
+    $el: unknown
+    $root: unknown
+    $nextTick(cb: () => void): void
+    renderChart(): void
+    load(): Promise<void>
+    pollUsageView(): Promise<void>
+    openPricingModal(): void
+    showPricingModal: boolean
+    autoRefreshDue: number
+  }
+  view.$el = {}
+  view.$root = {}
+  view.$nextTick = (cb) => cb()
+  view.renderChart = () => {}
+
+  await view.load()
+  expect(summaryCalls).toBe(1)
+  expect(pricingCalls).toBe(0)
+  expect(view.autoRefreshDue).toBeGreaterThan(Date.now())
+
+  // Immediate poll right after load must wait until autoRefreshDue expires.
+  await view.pollUsageView()
+  expect(summaryCalls).toBe(1)
+
+  // Opening the pricing modal lazily loads model pricing on demand.
+  view.openPricingModal()
+  expect(view.showPricingModal).toBe(true)
+  await Promise.resolve()
+  expect(pricingCalls).toBe(1)
+})
+
+test("compact account cards lazily fetch models only when expanded and API caches static descriptors", async () => {
+  let getModelsCalls = 0
+  const view = runInNewContext(
+    readFileSync("pages/js/usage-auto-refresh.js", "utf8")
+      + "\n"
+      + readFileSync("pages/js/views/accounts.js", "utf8")
+      + "\naccountsView()",
+    {
+      ViewHelpers: {},
+      refreshAdminIcons() {},
+      API: {
+        accounts: {
+          getModels: async () => {
+            getModelsCalls++
+            return {
+              models: [
+                {
+                  publicId: "gpt-5",
+                  name: "GPT-5",
+                  vendor: "openai",
+                  pickerEnabled: true,
+                  endpoints: ["chat", "responses"],
+                },
+              ],
+            }
+          },
+        },
+      },
+      console,
+    },
+  ) as {
+    $el: unknown
+    $root: unknown
+    $nextTick(cb: () => void): void
+    accounts: Array<{ id: string; availableModelsCount?: number | null }>
+    toggleModelsExpanded(id: string): void
+    getFilteredModels(account: { id: string }): Array<{
+      id: string
+      supportedEndpoints: Array<string>
+    }>
+    hasAccountModels(account: { availableModelsCount?: number | null }): boolean
+    accountModelCount(account: { availableModelsCount?: number | null }): number
+  }
+  view.$el = {}
+  view.$root = {}
+  view.$nextTick = (cb) => cb()
+  const compactAcc = { id: "acc-compact", availableModelsCount: 1 }
+  view.accounts = [compactAcc]
+
+  expect(view.hasAccountModels(compactAcc)).toBe(true)
+  expect(view.accountModelCount(compactAcc)).toBe(1)
+  expect(getModelsCalls).toBe(0)
+
+  view.toggleModelsExpanded("acc-compact")
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(getModelsCalls).toBe(1)
+  expect(view.getFilteredModels(compactAcc)).toEqual([
+    expect.objectContaining({
+      id: "gpt-5",
+      supportedEndpoints: ["/chat/completions", "/responses"],
+    }),
+  ])
+
+  // Verify quasi-static API.providers.list deduplicates and caches calls.
+  let providerRequests = 0
+  let releaseProviders = () => {}
+  const api = runInNewContext(
+    `${readFileSync("pages/js/api.js", "utf8")}\nAPI`,
+    { URLSearchParams },
+  ) as {
+    request: (endpoint: string) => Promise<unknown>
+    providers: { list: () => Promise<{ providers: Array<string> }> }
+  }
+  api.request = () => {
+    providerRequests++
+    return new Promise((resolve) => {
+      releaseProviders = () => resolve({ providers: ["codex"] })
+    })
+  }
+  const p1 = api.providers.list()
+  const p2 = api.providers.list()
+  expect(providerRequests).toBe(1)
+  releaseProviders()
+  await Promise.all([p1, p2])
+  const p3 = await api.providers.list()
+  expect(providerRequests).toBe(1)
+  expect(p3.providers).toEqual(["codex"])
+})

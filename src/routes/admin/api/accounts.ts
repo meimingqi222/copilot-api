@@ -54,13 +54,16 @@ accountFlowApiRoutes.route("/", deviceFlowRoutes)
 accountApiRoutes.get("/", async (c) => {
   const ownerId = actorOwnerUserId(c)
   const isAdmin = !isRestrictedNonAdmin(c)
+  const includeModelsParam = c.req.query("includeModels")
+  const includeModels =
+    includeModelsParam !== "0" && includeModelsParam !== "false"
   const connections = listAccountManagedConnectionsForOwner(ownerId)
   // OAuth label 升级:直接操作 connection,不再经由 Account 快照
   if (upgradeOAuthConnectionLabels(connections)) {
     await persistProviderConnections()
   }
   return c.json({
-    accounts: publicAccountsFromConnections(connections),
+    accounts: publicAccountsFromConnections(connections, { includeModels }),
     claudeCli:
       isAdmin ?
         {

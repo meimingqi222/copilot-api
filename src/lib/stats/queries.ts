@@ -394,6 +394,12 @@ interface UsageRawRowFilter {
   connectionId?: string
   startMs: number
   endMs: number
+  /**
+   * Include `ttft_ms`, `tps`, `performance_json`, `streaming`. Callers that
+   * only aggregate tokens/cost/requests should pass `false` to skip reading
+   * the `performance_json` blob on every row.
+   */
+  includePerformance?: boolean
 }
 
 /**
@@ -426,23 +432,19 @@ export function queryUsageRawRows(
     filterParams.push(filter.provider)
   }
   const extraWhere = whereParts.join(" ")
+  const perfColumns =
+    filter.includePerformance === false ?
+      `NULL AS ttft_ms,
+      NULL AS tps,
+      NULL AS performance_json,
+      NULL AS streaming`
+    : `ttft_ms,
+      tps,
+      performance_json,
+      streaming`
 
-  const countQuery = `
-    SELECT COUNT(*) as count
-    FROM usage_stats
-    WHERE timestamp >= ?
-      AND timestamp < ?
-      ${extraWhere}
-  `
-  const countRow = db
-    .prepare(countQuery)
-    .get(filter.startMs, filter.endMs, ...filterParams) as {
-    count: number
-  }
-  if (countRow.count > MAX_USAGE_RAW_ROWS) {
-    throw new UsageRangeTooLargeError(MAX_USAGE_RAW_ROWS)
-  }
-
+  // Enforce the row budget with LIMIT MAX+1 in one pass instead of running a
+  // separate COUNT(*) scan over the same rows before fetching them.
   const query = `
     SELECT
       model,
@@ -460,22 +462,24 @@ export function queryUsageRawRows(
       total_tokens,
       cost,
       timestamp,
-      ttft_ms,
-      tps,
-      performance_json,
-      streaming
+      ${perfColumns}
     FROM usage_stats
     WHERE timestamp >= ?
       AND timestamp < ?
       ${extraWhere}
     ORDER BY timestamp ASC
+    LIMIT ${MAX_USAGE_RAW_ROWS + 1}
   `
   const stmt = db.prepare(query)
-  return stmt.all(
+  const rows = stmt.all(
     filter.startMs,
     filter.endMs,
     ...filterParams,
   ) as Array<UsageRawRow>
+  if (rows.length > MAX_USAGE_RAW_ROWS) {
+    throw new UsageRangeTooLargeError(MAX_USAGE_RAW_ROWS)
+  }
+  return rows
 }
 
 export function getUsageByTimestampRangeData(
