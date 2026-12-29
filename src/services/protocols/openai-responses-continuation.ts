@@ -23,7 +23,7 @@ import type {
 } from "~/lib/provider-connections"
 import type { ResponsesPayload } from "~/services/protocols/responses/types"
 
-import { HTTPError } from "~/lib/error"
+import { LocalResponsesHistoryError } from "~/lib/error"
 import { asRecord } from "~/lib/json-shape"
 import { logger } from "~/lib/logger"
 import {
@@ -147,23 +147,6 @@ function withoutForeignIds(items: Array<unknown>, history: number) {
   return out
 }
 
-function notFound(): never {
-  const body = JSON.stringify({
-    error: {
-      type: "invalid_request_error",
-      code: "previous_response_not_found",
-      param: "previous_response_id",
-      message:
-        "Previous response history is unavailable. Retry with complete input history and without previous_response_id.",
-    },
-  })
-  throw new HTTPError(
-    "previous_response_not_found: full input replay required",
-    new Response(body, { status: 400 }),
-    body,
-  )
-}
-
 export function planResponsesContinuation(input: {
   connection: ProviderConnection
   credential: ApiCredential
@@ -220,7 +203,7 @@ export function planResponsesContinuation(input: {
     // Only a vendor that keeps responses (OpenAI/Azure) may still resolve the
     // id on its own. A relay that ignores it would silently answer from this
     // turn alone, so a miss there asks for the full history instead.
-    if (strip || relay) notFound()
+    if (strip || relay) throw new LocalResponsesHistoryError()
     return plan(payload, undefined, "passthrough")
   }
   if (!cached) {

@@ -9,7 +9,11 @@ import type {
   ResponsesResponse,
 } from "~/services/protocols/responses/types"
 
-import { HTTPError, UpstreamTransportError } from "~/lib/error"
+import {
+  HTTPError,
+  LocalResponsesHistoryError,
+  UpstreamTransportError,
+} from "~/lib/error"
 import { logStore } from "~/lib/log-store"
 import { logger } from "~/lib/logger"
 import {
@@ -110,6 +114,9 @@ export function createResponsesWebSocketSession(c: Context) {
   let activeController: AbortController | undefined
   let activeTurn: ReturnType<typeof createDetachedRequestLog> | undefined
   const queue: Array<QueuedResponsesTurn> = []
+  // Keep only the last acknowledgement outside the evictable history.
+  // It can prove a local loss, never authorize replay of a different id.
+  const receipt: SocketReceipt = {}
   const executionSessionId = randomUUID()
   const handshakeRequestId = getRequestLogContext(c)?.requestId ?? randomUUID()
   const transcriptScopeId = resolveTranscriptScopeId(c)
@@ -201,6 +208,7 @@ export function createResponsesWebSocketSession(c: Context) {
     turnCtx.finish = () => finishTurn(turnCtx.entry.statusCode ?? 500)
 
     void processResponseCreate({
+      receipt,
       c,
       ws,
       payload,
@@ -430,7 +438,12 @@ function parseResponsePayload(
   return payloadCandidate as unknown as ResponsesPayload
 }
 
+interface SocketReceipt {
+  lastId?: string
+}
+
 interface ProcessResponseCreateOptions {
+  receipt: SocketReceipt
   c: Context
   ws: WebSocketSendTarget
   payload: ResponsesPayload
@@ -555,6 +568,7 @@ async function processResponseCreate(
       }
       outcome = await runWithPerformanceContext(c, () =>
         runResponsesAttempt({
+          receipt: options.receipt,
           c,
           ws,
           payload,
@@ -599,6 +613,7 @@ async function processResponseCreate(
 }
 
 interface RunResponsesAttemptParams {
+  receipt: SocketReceipt
   c: Context
   ws: WebSocketSendTarget
   payload: ResponsesPayload
@@ -772,6 +787,11 @@ async function runResponsesAttempt(
     }
 
     if (state.committed && completedResponse) {
+      if (completedResponse.status !== "failed")
+        params.receipt.lastId =
+          typeof completedResponse.id === "string" ?
+            completedResponse.id.trim()
+          : undefined
       // 上游终态响应自报的模型：这是 WS 路径唯一的观测点（不存在逐事件
       // 观测——pumpWithLeadingBuffer 只回传终态）。用显式 turn context，
       // 避免依赖 c 此刻的绑定状态。
@@ -797,7 +817,22 @@ async function runResponsesAttempt(
       executedTarget,
     })
     return { type: "done" }
-  } catch (error) {
+  } catch (cause) {
+    // If a confirmed baseline disappeared during tool execution, a client
+    // with canonical history can retry the turn in full on a fresh socket.
+    let error = cause
+    if (cause instanceof LocalResponsesHistoryError) {
+      const acknowledged = Boolean(
+        params.receipt.lastId
+          && params.receipt.lastId === payload.previous_response_id?.trim(),
+      )
+      if (acknowledged) error = new LocalResponsesHistoryError("lost")
+      logger.warn("[responses-ws] local history missing", {
+        requestId: getRequestLogContext(c)?.requestId,
+        acknowledged,
+        translated: Boolean(executedTarget.isTranslated),
+      })
+    }
     const failure = classifyWsFailure(error)
     let failureStatus: number | undefined
     if (error instanceof HTTPError) {

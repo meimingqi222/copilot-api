@@ -855,12 +855,13 @@ function* responsesPartStartEvents(input: {
 export async function* encodeResponsesStream(
   stream: AsyncIterable<StreamEvent>,
   request?: RequestIR | ResponsesPayload,
+  translatedResponseId?: string,
 ): AsyncIterable<CopilotStreamEventLike> {
   const parts = new Map<number, IRPart>()
   const customInputs = new Map<number, CustomToolInputDecoder>()
   // Minted so a turn whose upstream names no id still gets one of its own;
   // every event of the turn then carries it.
-  const mintedId = `resp_${randomUUID()}`
+  const mintedId = translatedResponseId ?? `resp_${randomUUID()}`
   let responseId = mintedId
   let model = request?.model ?? "unknown"
   let source: ResultIR["source"] = { wire: "responses" }
@@ -924,7 +925,8 @@ export async function* encodeResponsesStream(
         return
       }
       if (current.type === "message_start") {
-        responseId = current.id || mintedId
+        if (!started && !translatedResponseId)
+          responseId = current.id || mintedId
         model = current.model
         source = current.source
         createdAt = current.createdAt

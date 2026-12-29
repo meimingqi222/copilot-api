@@ -147,6 +147,8 @@ upstream's.
 
 ## Verification
 
+Local transcript misses also skip HTTP recovery. They remain request-scoped and do not enter credential saturation handling.
+
 - `tests/responses-ws-concurrency.test.ts::a WS turn at the in-flight cap is rejected without a same-account HTTP retry`
 - `tests/responses-ws-concurrency.test.ts::a saturated WS turn rotates to the next account instead of being refused`
 - `tests/responses-ws-concurrency.test.ts::a WS turn holds a slot while in flight and releases it on client close`

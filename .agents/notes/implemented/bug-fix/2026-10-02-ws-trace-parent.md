@@ -22,6 +22,8 @@ Sequential WS turns retain distinct request ids and a shared parent whether or n
 
 ## Verification
 
+Continuation ids identify replay history only. A replay or branch on the same socket retains the handshake parent and receives a fresh turn request id.
+
 - `tests/responses-ws-route.test.ts`
 - `tests/responses-ws-route.test.ts::WS /responses supports sequential response.create requests`
 

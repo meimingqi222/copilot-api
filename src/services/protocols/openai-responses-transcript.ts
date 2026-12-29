@@ -49,9 +49,12 @@ interface StatelessTranscript {
 
 /** 单条转录本(全量 input + output)上限:超了就丢,降级为无状态。 */
 const MAX_TRANSCRIPT_ITEMS = 4000
-const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
+const MAX_HTTP_TRANSCRIPT_BYTES = 8 * 1024 * 1024
 /** Magpie's budget (prevCap): bytes, not entries, bound what is kept. */
 const MAX_TOTAL_TRANSCRIPT_BYTES = 256 * 1024 * 1024
+// Allow a full default 32 MiB socket frame plus replies and tool results,
+// but never let one snapshot claim more than a quarter of the shared store.
+const MAX_WS_TRANSCRIPT_BYTES = MAX_TOTAL_TRANSCRIPT_BYTES / 4
 const MAX_TRANSCRIPT_ENTRIES = 4096
 
 /** Magpie's prevTTL: a turn is kept this long after it was answered. */
@@ -124,6 +127,9 @@ export function recordStatelessTranscript(args: {
   const key = statelessTranscriptKey(connectionId, responseId)
   let input = [...args.input, ...args.output]
   if (input.length > MAX_TRANSCRIPT_ITEMS) {
+    logger.warn("[openai-responses-transcript] history exceeds item limit", {
+      items: input.length,
+    })
     transcripts.delete(key)
     return
   }
@@ -135,7 +141,16 @@ export function recordStatelessTranscript(args: {
     ) as Array<unknown>
   }
   const bytes = estimateBytes(input, instructions)
-  if (bytes > MAX_TRANSCRIPT_BYTES) {
+  const limit =
+    args.executionSessionId ?
+      MAX_WS_TRANSCRIPT_BYTES
+    : MAX_HTTP_TRANSCRIPT_BYTES
+  if (bytes > limit) {
+    logger.warn("[openai-responses-transcript] history exceeds byte limit", {
+      bytes,
+      limit,
+      items: input.length,
+    })
     transcripts.delete(key)
     return
   }
@@ -352,7 +367,7 @@ function estimateBytes(input: Array<unknown>, instructions?: string): number {
     logger.warn(
       "[openai-responses-transcript] failed to estimate transcript bytes, dropping",
     )
-    return MAX_TRANSCRIPT_BYTES + 1
+    return Number.POSITIVE_INFINITY
   }
 }
 

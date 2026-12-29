@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { HTTPError } from "~/lib/error"
+import { HTTPError, LocalResponsesHistoryError } from "~/lib/error"
 import { ClientAbortError } from "~/lib/request-lifecycle"
 import { CredentialConcurrencyLimitError } from "~/services/dispatch/concurrency"
 import { classifyWsFailure } from "~/services/responses/ws-failure"
@@ -150,6 +150,14 @@ describe("classifyWsFailure — connection scope (same-account)", () => {
     expect(result).toMatchObject({
       scope: "connection",
       kind: "connection_limit",
+    })
+  })
+
+  test("a local history miss cannot recover over upstream HTTP", () => {
+    expect(classifyWsFailure(new LocalResponsesHistoryError())).toMatchObject({
+      scope: "request",
+      kind: "previous_response_not_found",
+      status: 400,
     })
   })
 

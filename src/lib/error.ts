@@ -20,6 +20,27 @@ export class HTTPError extends Error {
   }
 }
 
+/** A local replay miss cannot be fixed by redialing the upstream. */
+export class LocalResponsesHistoryError extends HTTPError {
+  constructor(reason: "unknown" | "lost" = "unknown") {
+    const body = JSON.stringify({
+      error: {
+        type: reason === "lost" ? "server_error" : "invalid_request_error",
+        ...(reason === "lost" && { retryable: true }),
+        code: "previous_response_not_found",
+        param: "previous_response_id",
+        message:
+          "Previous response history is unavailable. Retry with complete input history and without previous_response_id.",
+      },
+    })
+    super(
+      "previous_response_not_found: full input replay required",
+      new Response(body, { status: reason === "lost" ? 503 : 400 }),
+      body,
+    )
+  }
+}
+
 /** The upstream cannot serve this model; preserve its error and try another target. */
 export class UpstreamModelUnavailableError extends HTTPError {}
 

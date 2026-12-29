@@ -59,10 +59,17 @@ adapter only sends:
   Closing a socket drops its local transcripts
   (`clearStatelessTranscriptsByExecutionId` alongside the codex/xAI transcript
   clear); it cannot delete or isolate responses stored at the upstream.
-- A translated turn whose Chat upstream names no response is minted
-  `resp_<uuid>` instead of a shared `resp_unknown`, so each turn's id resolves
-  only to itself. Derive output item IDs from that same response ID so
-  different ID-less replies do not collide during history deduplication.
+- Every translated result gets its own proxy-issued `resp_<uuid>`, including
+  when the upstream supplies an id. A Chat completion can name a thread or
+  repeat a placeholder across replies. Reusing it overwrites earlier branches.
+  Keep the same id from creation through the terminal snapshot and cache.
+- WebSocket history gets up to 64 MiB per snapshot within the 256 MiB store.
+  The HTTP limit of 8 MiB would discard a legal 32 MiB socket input before
+  the next tool result. Keep no partial transcript.
+- A local miss never redials the upstream. The socket remembers its last
+  acknowledged id separately, without content. Losing that baseline returns
+  retryable 503 with `previous_response_not_found` so clients can retry in
+  full. Unknown ids still get 400. Neither permits dispatching a delta alone.
 
 ## Alternatives considered
 
@@ -85,6 +92,12 @@ require replay. The local store is bounded (256 MiB, six hours); after expiry,
 only official upstream passthrough can still resolve a missing ID.
 
 ## Verification
+
+- `tests/responses-ws-route.test.ts::WS translated tool turns keep distinct replayable histories`
+- `tests/ws-failure.test.ts::a local history miss cannot recover over upstream HTTP`
+
+Before the change three turns with one vendor id yielded one replay key.
+The socket test also reproduced a 400 on the first continuation over 8 MiB.
 
 - `tests/openai-responses-strip-previous.test.ts::OpenAI gets the delta; another account gets the whole conversation`
 - `tests/openai-responses-strip-previous.test.ts::a refused delta is sent again whole`

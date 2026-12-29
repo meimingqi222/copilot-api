@@ -30,6 +30,8 @@ summed, and missing historical values remain missing.
 
 ## Verification
 
+The socket receipt carries just an id across turns. Performance context still belongs to each individual attempt.
+
 `tests/responses-ws-route.test.ts` checks that both sequential response.create
 turns expose an active performance context during upstream execution.
 `tests/upstream-performance.test.ts` pins isolation and preprocessing error handling.

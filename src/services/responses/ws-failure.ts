@@ -28,7 +28,11 @@
  * `HTTPError`; it also accepts raw transport/abort errors.
  */
 
-import { HTTPError, LocalConcurrencyLimitError } from "~/lib/error"
+import {
+  HTTPError,
+  LocalConcurrencyLimitError,
+  LocalResponsesHistoryError,
+} from "~/lib/error"
 import { classifyUpstreamError } from "~/lib/provider-connections"
 import { readUsageLimitRefusal } from "~/lib/reset-hint"
 import { isAbortLikeError } from "~/services/responses/upstream-ws"
@@ -100,6 +104,13 @@ export function classifyWsFailure(error: unknown): ClassifiedWsFailure {
   if (error instanceof LocalConcurrencyLimitError) {
     return { scope: "local_saturation", kind: "concurrency_limit" }
   }
+
+  if (error instanceof LocalResponsesHistoryError)
+    return {
+      scope: "request",
+      kind: "previous_response_not_found",
+      status: error.response.status,
+    }
 
   if (error instanceof HTTPError) {
     const status = error.response.status

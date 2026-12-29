@@ -22,6 +22,8 @@ Live trace subscribers receive actual results immediately after each turn settle
 
 ## Verification
 
+A missing acknowledged transcript settles as a failed turn even when the client can replay it. A replay starts a separate trace.
+
 - `tests/responses-ws-route.test.ts`
 - `tests/responses-ws-route.test.ts::WS /responses supports sequential response.create requests`
 - `tests/responses-ws-route.test.ts::WS /v1/responses queues concurrent response.create requests in order`

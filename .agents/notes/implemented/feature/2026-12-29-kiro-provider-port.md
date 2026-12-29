@@ -102,6 +102,10 @@ Hosted search consumes Kiro-side searches through InvokeMCP and never exposes
 
 ## Verification
 
+The local sign-in test restores PATH after probing executable lookup.
+Otherwise subsequent ACP launchers using `/usr/bin/env bun` exit 127 in
+the serial suite, and the Claude startup diagnostic cannot find its probe.
+
 - `tests/kiro.test.ts` — module/strategy/callback wiring; request shaping
   (system turn, cache points, tool names, split tool results, schemas, images,
   structured output, reasoning sealing, prompt tokens); event-stream and

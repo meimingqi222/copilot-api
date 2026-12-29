@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { updateMemoryTrace } from "~/lib/memory-diagnostics"
 import { measureLocalWork } from "~/lib/upstream-performance"
 
@@ -26,7 +27,11 @@ import type {
   StreamEvent,
 } from "~/services/ir/types"
 
-import { HTTPError, LocalPayloadUnsupportedError } from "~/lib/error"
+import {
+  HTTPError,
+  LocalPayloadUnsupportedError,
+  LocalResponsesHistoryError,
+} from "~/lib/error"
 import {
   clearUsagePricingRounds,
   createUsagePricingRecorder,
@@ -246,14 +251,21 @@ const responsesSpec: WireSpec = {
       response as Parameters<typeof decodeResponsesResult>[0],
       { issuer: ctx.issuer },
     ),
-  encodeResult: (result, ctx) => encodeResponsesResult(result, ctx.request),
+  // Only the proxy owns a translated response. Vendor ids may be blank,
+  // reused across turns or identify a thread rather than one completion.
+  encodeResult: (result, ctx) =>
+    encodeResponsesResult(
+      { ...result, id: `resp_${randomUUID()}` },
+      ctx.request,
+    ),
   decodeStream: (stream, ctx) =>
     decodeResponsesStream(
       stream as Parameters<typeof decodeResponsesStream>[0],
       ctx.model,
       { issuer: ctx.issuer },
     ),
-  encodeStream: (stream, ctx) => encodeResponsesStream(stream, ctx.request),
+  encodeStream: (stream, ctx) =>
+    encodeResponsesStream(stream, ctx.request, `resp_${randomUUID()}`),
 }
 
 const geminiSpec: WireSpec = {
@@ -486,7 +498,7 @@ export async function createTranslatedCall(
   // A Chat/Messages/Gemini target keeps no server-side state, so the proxy
   // keeps each turn's full history under the response id the client saw,
   // scoped to the caller, and expands a continuation from it. A miss still
-  // asks the client for a full replay (translateCall rejects the id).
+  // asks the client for a full replay before decoding the delta.
   const payload = params.targetPayload as ResponsesPayload
   // A socket's history is that socket's (Magpie's responses_ws.go), so two
   // sockets of one caller never resolve each other's turns. Shared with the
@@ -498,6 +510,8 @@ export async function createTranslatedCall(
     : ""
   const cached =
     previousId ? getStatelessTranscript(scope, previousId) : undefined
+  if (payload.previous_response_id && !cached)
+    throw new LocalResponsesHistoryError()
   const delta = normalizeResponsesInputToItems(payload.input)
   const input = cached ? buildStatelessRequestInput(cached.input, delta) : delta
   const instructions = payload.instructions ?? cached?.instructions
@@ -622,28 +636,6 @@ async function translateCall(
       }
     : decodedRequest
   if (geminiSignatures) requestIR = geminiSignatures.restoreRequest(requestIR)
-  if (
-    source === "responses"
-    && target !== "responses"
-    && requestIR.generation?.previousResponseId
-  ) {
-    // A Chat/Messages/Gemini target cannot resolve a Responses continuation ID.
-    // Codex recognizes this code and can retry with the complete transcript.
-    const errorBody = JSON.stringify({
-      error: {
-        type: "invalid_request_error",
-        code: "previous_response_not_found",
-        param: "previous_response_id",
-        message:
-          "This translated Responses request requires full input replay without previous_response_id.",
-      },
-    })
-    throw new HTTPError(
-      "previous_response_not_found: full input replay required",
-      new Response(errorBody, { status: 400 }),
-      errorBody,
-    )
-  }
   if (
     source === "responses"
     && target !== "responses"

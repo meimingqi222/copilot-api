@@ -4751,6 +4751,7 @@ describe("Kiro auth, import and local sign-ins", () => {
 
   test("local kiro-cli SQLite and Kiro IDE sign-ins are read, imported and saved back", async () => {
     const home = mkdtempSync(join(tmpdir(), "kiro-home-"))
+    const originalPath = process.env.PATH
     process.env.HOME = home
     try {
       expect(cliDbPath()).toContain("kiro-cli")
@@ -5001,6 +5002,9 @@ describe("Kiro auth, import and local sign-ins", () => {
         "Neither kiro-cli nor the Kiro IDE is signed in on this server.",
       )
     } finally {
+      // Later loopback fixtures launch via /usr/bin/env bun in this process.
+      if (originalPath === undefined) delete process.env.PATH
+      else process.env.PATH = originalPath
       rmSync(home, { recursive: true, force: true })
     }
   })

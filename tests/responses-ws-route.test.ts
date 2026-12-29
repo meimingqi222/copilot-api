@@ -21,6 +21,7 @@ import { performanceContext } from "~/lib/upstream-performance"
 
 import { sendText } from "~/routes/responses/ws-pump"
 import { server } from "~/server"
+import { clearStatelessTranscriptsForTest } from "~/services/protocols/openai-responses-transcript"
 
 import { setTestAccounts } from "./helpers/set-accounts"
 import { loopbackTest } from "./helpers/loopback-test"
@@ -630,41 +631,179 @@ loopbackTest(
   },
 )
 
+function setupChatEndpoint() {
+  // Only an endpoint (non-account) connection carries this model.
+  setTestAccounts([])
+  upsertProviderConnection({
+    id: "endpoint-ws",
+    name: "endpoint-ws",
+    baseUrl: "https://endpoint.invalid/v1",
+    protocol: "openai-compatible",
+    enabled: true,
+    priority: 10,
+    weight: 1,
+    createdAt: 1,
+    credentials: [
+      {
+        id: "endpoint-ws-key",
+        authMode: "bearer",
+        value: "fake",
+        enabled: true,
+        status: "ready",
+        createdAt: 1,
+      },
+    ],
+    models: [
+      {
+        publicId: "endpoint-model",
+        upstreamId: "vendor/endpoint-model-v2",
+        enabled: true,
+        // Declared, but openai-compatible has no Responses method: the turn
+        // must be translated to Chat rather than sent to a missing method.
+        endpoints: ["chat", "responses"],
+      },
+    ],
+  })
+}
+// A Chat completion id can be a constant, whitespace or an upstream session id.
+// Each terminal Responses id must still identify exactly one replayable turn.
+loopbackTest(
+  "WS translated tool turns keep distinct replayable histories",
+  async () => {
+    setupChatEndpoint()
+    const sent: string[] = []
+    globalThis.fetch = mock((_url: string, init?: RequestInit) => {
+      sent.push(String(init?.body))
+      const tool = {
+        index: 0,
+        id: "call_" + sent.length,
+        type: "function",
+        function: { name: "inspect", arguments: "{}" },
+      }
+      const chunk = {
+        id: "shared",
+        model: "endpoint-model",
+        object: "chat.completion.chunk",
+        created: 1,
+        choices: [
+          {
+            index: 0,
+            delta: { role: "assistant", tool_calls: [tool] },
+            finish_reason: "tool_calls",
+          },
+        ],
+      }
+      return new Response(
+        "data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n",
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    }) as unknown as typeof fetch
+    using appServer = Bun.serve({
+      port: 0,
+      fetch: server.fetch,
+      websocket: bunWebsocket,
+    })
+    const { ws, queue } = await openSocket(
+      `ws://localhost:${appServer.port}/v1/responses`,
+    )
+    const turn = async (input: unknown, previous_response_id?: string) => {
+      ws.send(
+        JSON.stringify({
+          type: "response.create",
+          model: "endpoint-model",
+          store: false,
+          input,
+          previous_response_id,
+          tools: [
+            {
+              type: "function",
+              name: "inspect",
+              parameters: { type: "object", properties: {} },
+            },
+          ],
+        }),
+      )
+      let created = ""
+      for (;;) {
+        const frame = JSON.parse(await queue.next()) as {
+          type: string
+          response?: { id: string }
+          error?: { message: string }
+        }
+        if (frame.type === "error") throw new Error(frame.error?.message)
+        if (frame.type === "response.created") created = frame.response!.id
+        if (frame.type === "response.completed") {
+          expect(frame.response!.id).toBe(created)
+          return created
+        }
+      }
+    }
+    const output = (n: number, text: string) => [
+      { type: "function_call_output", call_id: "call_" + n, output: text },
+    ]
+    try {
+      const first = await turn("initial question")
+      const second = await turn(output(1, "result one"), first)
+      const third = await turn(output(2, "result two"), second)
+      expect(sent[2]).toContain("initial question")
+      expect(sent[2]).toContain("result one")
+      expect(sent[2]).toContain("result two")
+      expect(sent[2].match(/"role":"tool"/g)).toHaveLength(2)
+      expect(new Set([first, second, third]).size).toBe(3)
+      const branch = await turn(output(1, "branch"), first)
+      expect(sent[3]).not.toContain("result two")
+      expect(sent[3]).toContain("initial question")
+      // Simulate eviction while the client is running a command. Only an id
+      // acknowledged on this socket is evidence of lost server state.
+      clearStatelessTranscriptsForTest()
+      for (const [id, status] of [
+        [branch, 503],
+        ["resp_foreign", 400],
+      ] as const) {
+        ws.send(
+          JSON.stringify({
+            type: "response.create",
+            model: "endpoint-model",
+            store: false,
+            previous_response_id: id,
+            input: output(4, "result four"),
+          }),
+        )
+        const frame = JSON.parse(await queue.next())
+        expect(frame).toMatchObject({
+          type: "error",
+          status,
+          error: {
+            code: "previous_response_not_found",
+            param: "previous_response_id",
+          },
+        })
+        expect(frame.error.retryable === true).toBe(status === 503)
+      }
+      expect(sent).toHaveLength(4)
+      await turn([
+        { role: "user", content: "initial question" },
+        {
+          type: "function_call",
+          call_id: "call_4",
+          name: "inspect",
+          arguments: "{}",
+        },
+        ...output(4, "result four"),
+      ])
+      expect(sent[4]).toContain("result four")
+      expect(sent[4]).toContain("initial question")
+    } finally {
+      ws.close()
+      removeProviderConnection("endpoint-ws")
+    }
+  },
+)
+
 loopbackTest(
   "WS /v1/responses serves a model routed to an endpoint connection",
   async () => {
-    // Only an endpoint (non-account) connection carries this model.
-    setTestAccounts([])
-    upsertProviderConnection({
-      id: "endpoint-ws",
-      name: "endpoint-ws",
-      baseUrl: "https://endpoint.invalid/v1",
-      protocol: "openai-compatible",
-      enabled: true,
-      priority: 10,
-      weight: 1,
-      createdAt: 1,
-      credentials: [
-        {
-          id: "endpoint-ws-key",
-          authMode: "bearer",
-          value: "fake",
-          enabled: true,
-          status: "ready",
-          createdAt: 1,
-        },
-      ],
-      models: [
-        {
-          publicId: "endpoint-model",
-          upstreamId: "vendor/endpoint-model-v2",
-          enabled: true,
-          // Declared, but openai-compatible has no Responses method: the turn
-          // must be translated to Chat rather than sent to a missing method.
-          endpoints: ["chat", "responses"],
-        },
-      ],
-    })
+    setupChatEndpoint()
     const chunk = (delta: Record<string, unknown>, finish: string | null) =>
       `data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 0, model: "endpoint-model", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
     const fetchMock = mock(

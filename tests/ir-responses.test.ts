@@ -3095,6 +3095,13 @@ test("a socket keeps its turns despite store false, scoped to that socket", asyn
     }),
   ).rejects.toThrow("executionSessionId")
 
+  // The WS ingress accepts more than 8 MiB. A successful large turn must
+  // not vanish at the old HTTP transcript limit before its first tool result.
+  const large = (await call("large-prefix" + "x".repeat(8 * 1024 * 1024), "s1"))
+    .response as ResponsesResponse
+  await call("large follow-up", "s1", { previous_response_id: large.id })
+  expect(JSON.stringify(sent.at(-1)).includes("large-prefix")).toBe(true)
+
   // Closing the socket drops its kept turns.
   expect(clearStatelessTranscriptsByExecutionId("s1")).toBeGreaterThan(0)
   await expect(

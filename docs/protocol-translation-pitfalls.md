@@ -279,10 +279,15 @@ trailing whitespace"）。剥空的 assistant turn 若正好落在数组末尾�
 
 ### 3.11 Responses 续接与 Windsurf 指令角色
 
-Responses 请求携带 `previous_response_id` 时，Chat、Messages 和 Gemini 转换
-目标无法解析这个续接 ID。共享转换入口必须在发起上游调用前返回
-`previous_response_not_found`，要求客户端重放完整 input；不可静默丢掉 ID
-后只发送增量工具结果。原生 Responses 的续接路径不受此限制。
+Chat、Messages 和 Gemini 没有 Responses 续接状态。代理为每个转换结果生成
+独立的 `resp_` ID，按调用方和传输会话保存完整历史。收到 `previous_response_id`
+后，先还原历史，再把本轮增量转给目标。HTTP 的 `store: false` 不留记录。
+WebSocket 的 `store: false` 仅在当前连接内可续接，断线后客户端需重放完整历史。
+
+本地历史缺失时，禁止只发增量，也不向同一上游重复尝试。未知 ID 返回 400
+`previous_response_not_found`。若客户端引用的是当前 WebSocket 刚确认的上一轮，
+代理丢失了这份历史，返回 503 和同一错误码，标记 `retryable: true`。恢复时须去掉
+`previous_response_id` 并重发完整输入。原生服务能自行解析的 ID 仍可透传。
 
 `conversation` 同理：它是服务端会话，转换目标拿不到会话里的历史条目，必须在
 发起上游调用前返回 `conversation_not_found`，要求完整重放，不能只发增量。
