@@ -16,6 +16,7 @@ const BRAND_ICON_MAP = {
   antigravity: "antigravity-color",
   kimi: "kimi",
   moonshot: "kimi",
+  kiro: "kiro-color",
   xai: "xai",
   codebuddy: "workbuddy-color",
   "codebuddy-cn": "workbuddy-color",

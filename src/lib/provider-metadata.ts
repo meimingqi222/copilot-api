@@ -22,6 +22,7 @@ import { providerMetadata as geminiMetadata } from "~/lib/provider-descriptors/g
 import { providerMetadata as geminiAppMetadata } from "~/lib/provider-descriptors/gemini-app"
 import { providerMetadata as inkstoneMetadata } from "~/lib/provider-descriptors/inkstone"
 import { providerMetadata as kimiMetadata } from "~/lib/provider-descriptors/kimi"
+import { providerMetadata as kiroMetadata } from "~/lib/provider-descriptors/kiro"
 import { providerMetadata as lobsteraiMetadata } from "~/lib/provider-descriptors/lobsterai"
 import { providerMetadata as meooMetadata } from "~/lib/provider-descriptors/meoo"
 import { providerMetadata as mimoMetadata } from "~/lib/provider-descriptors/mimo-aistudio"
@@ -51,6 +52,7 @@ export const PROVIDER_METADATA_ENTRIES = [
   claudeMetadata,
   antigravityMetadata,
   kimiMetadata,
+  kiroMetadata,
   xaiMetadata,
   codebuddyMetadata,
   codebuddyCnMetadata,

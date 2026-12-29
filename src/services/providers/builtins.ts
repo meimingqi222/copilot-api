@@ -8,6 +8,7 @@ import { getCodexModule } from "~/services/providers/modules/codex"
 import { getClaudeModule } from "~/services/providers/modules/claude"
 import { getAntigravityModule } from "~/services/providers/modules/antigravity"
 import { getKimiModule } from "~/services/providers/modules/kimi"
+import { getKiroModule } from "~/services/providers/modules/kiro"
 import { getXaiModule } from "~/services/providers/modules/xai"
 import { getCodebuddyModule } from "~/services/providers/modules/codebuddy"
 import { getCodebuddyCnModule } from "~/services/providers/modules/codebuddy-cn"
@@ -60,6 +61,7 @@ const modules: Record<ProviderId, () => ProviderModule> = {
   claude: getClaudeModule,
   antigravity: getAntigravityModule,
   kimi: getKimiModule,
+  kiro: getKiroModule,
   xai: getXaiModule,
   minimax: getMinimaxModule,
   factory: getFactoryModule,

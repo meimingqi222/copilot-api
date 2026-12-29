@@ -95,6 +95,7 @@ export function defaultEndpointsForProtocol(
     || protocol === "minimax-native"
     || protocol === "zcode-native"
     || protocol === "zed-native"
+    || protocol === "kiro-native"
   ) {
     return ["messages"]
   }

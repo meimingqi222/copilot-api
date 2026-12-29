@@ -936,7 +936,7 @@ function accountsView() {
 
     isWindsurfCliImport() {
       return (
-        ["windsurf", "aws-quick"].includes(this.newAccount.provider)
+        ["windsurf", "aws-quick", "kiro"].includes(this.newAccount.provider)
         && !this.isReauthFlow()
         && this.getAccountFieldValue({ key: "importCli" }) === true
       )

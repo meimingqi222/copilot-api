@@ -703,6 +703,14 @@ const i18n = {
         "两套域名和凭证不通用：国内版 platform.stepfun.com + api.stepfun.com，国际版 platform.stepfun.ai + api.stepfun.ai。换版本需要重新登录。",
       "accounts.provider.stepfun.deviceHint":
         "点击「授权」后会打开 StepCode 登录页；登录完成后自动拿回 Step Plan API key 与网页会话（用于每日活动额度），无需手工粘贴 token。",
+      "accounts.provider.kiro": "Kiro",
+      "accounts.provider.kiro.name": "Kiro",
+      "accounts.provider.kiro.hint":
+        "用 Kiro 订阅（Google、GitHub、AWS Builder ID 或 IAM Identity Center）。点击「授权」打开 Kiro 登录页，登录后把浏览器地址栏里的 localhost 回调地址粘贴回来；Builder ID / IAM Identity Center 会再打开 AWS 登录页，需要再粘贴一次最终地址。",
+      "accounts.provider.kiro.importCli":
+        "导入服务器上的 Kiro CLI 或 Kiro IDE 登录",
+      "accounts.provider.kiro.importCliHint":
+        "跳过浏览器登录：读取服务器上 kiro-cli 的数据库或 Kiro IDE 的 ~/.aws/sso/cache/kiro-auth-token.json；刷新后的 token 会写回原处。",
       "accounts.provider.aws-quick": "Amazon Quick",
       "accounts.provider.aws-quick.name": "Amazon Quick",
       "accounts.provider.aws-quick.hint":
@@ -888,6 +896,13 @@ const i18n = {
       "accounts.pat.claude.hint":
         "在装了 Claude Code 的电脑上运行 claude setup-token，把打印的 token 粘贴到这里。它只有推理权限，有效期一年：不会自动续期，额度卡片也读不到。",
       "accounts.pat.claude.required": "请粘贴 claude setup-token 打印的 token",
+      "accounts.pat.kiro.login": "API Key / JSON 导入",
+      "accounts.pat.kiro.label": "Kiro API Key 或登录 JSON",
+      "accounts.pat.kiro.placeholder":
+        'ksk_… 或 {"refreshToken":"…","provider":"Google"}',
+      "accounts.pat.kiro.hint":
+        "粘贴 Kiro API Key（ksk_…），或 Kiro Account Manager / kiro2api / Kiro IDE 的登录 JSON（含 refreshToken 与 provider；Builder ID / IAM Identity Center 还需 clientId、clientSecret、region）。导入时会先向 Kiro 续期一次。",
+      "accounts.pat.kiro.required": "请粘贴 Kiro API Key 或登录 JSON",
       "accounts.oauth.codexCallbackLabel": "Codex 回调地址",
       "accounts.oauth.codexCallbackPlaceholder":
         "http://localhost:1455/auth/callback?code=...&state=...",
@@ -928,6 +943,13 @@ const i18n = {
         "http://127.0.0.1:53692/callback?nonce=... 或 http://127.0.0.1:53692/?code=...&state=...",
       "accounts.oauth.aws-quickCallbackHint":
         "登录分两步：先粘贴跳到 /callback?nonce=… 的地址，面板会打开第二个授权页；授权后再粘贴 /?code=… 的地址。页面打不开是正常的，复制地址栏即可。",
+      "accounts.oauth.kiroManualInstruction":
+        "在打开的 Kiro 登录页选择 Google、GitHub、AWS Builder ID 或 IAM Identity Center 登录；页面最后会跳到 localhost 回调地址（打不开是正常的），复制地址栏完整 URL 粘贴到这里。",
+      "accounts.oauth.kiroCallbackLabel": "Kiro 回调地址",
+      "accounts.oauth.kiroCallbackPlaceholder":
+        "http://localhost:49153/oauth/callback?login_option=...&code=...&state=...",
+      "accounts.oauth.kiroCallbackHint":
+        "请粘贴完整回调地址，单独复制授权码会丢失 state。Builder ID / IAM Identity Center 会先跳到 AWS 登录页，完成后把 AWS 最终跳回的 127.0.0.1 地址再粘贴一次。",
       "accounts.oauth.nextStepOpened":
         "已打开下一步授权页，完成后粘贴新的地址。",
       "accounts.provider.astudio.cookie": "AStudio 网页 Cookie（可选）",
@@ -1241,6 +1263,14 @@ const i18n = {
       "quota.window.stepfun-subscription": "订阅额度",
       "quota.window.stepfun-topup": "加油包",
       "quota.window.bonusExpiring": "即将过期的赠送积分",
+      "quota.window.free-trial": "免费试用",
+      "quota.window.overage": "超额用量",
+      "quota.window.plan-credits": "套餐积分",
+      "quota.window.credits-overage": "积分 + 超额",
+      "quota.window.credits-us-east-1": "积分 (us-east-1)",
+      "quota.window.credits-eu-central-1": "积分 (eu-central-1)",
+      "quota.window.overage-us-east-1": "超额 (us-east-1)",
+      "quota.window.overage-eu-central-1": "超额 (eu-central-1)",
       "quota.oauth.claude.fiveHour": "5 小时窗口",
       "quota.oauth.claude.sevenDay": "7 天窗口",
       "quota.oauth.claude.sevenDayOAuth": "7 天 OAuth 应用",
@@ -3059,6 +3089,14 @@ const i18n = {
         "The two regions use separate hosts and credentials: CN is platform.stepfun.com + api.stepfun.com, Global is platform.stepfun.ai + api.stepfun.ai. Switching regions requires signing in again.",
       "accounts.provider.stepfun.deviceHint":
         "Clicking Authorize opens the StepCode sign-in page; the Step Plan API key and the web session used for daily activity credits are returned automatically. No token paste needed.",
+      "accounts.provider.kiro": "Kiro",
+      "accounts.provider.kiro.name": "Kiro",
+      "accounts.provider.kiro.hint":
+        "Use a Kiro subscription (Google, GitHub, AWS Builder ID or IAM Identity Center). Authorize opens Kiro's sign-in page; after signing in, paste the localhost callback address from the browser's address bar. Builder ID / IAM Identity Center then open AWS and ask for the final address once more.",
+      "accounts.provider.kiro.importCli":
+        "Import the Kiro CLI or Kiro IDE sign-in on this server",
+      "accounts.provider.kiro.importCliHint":
+        "Skips the browser sign-in: reads kiro-cli's database or Kiro IDE's ~/.aws/sso/cache/kiro-auth-token.json on this server, and writes refreshed tokens back.",
       "accounts.provider.aws-quick": "Amazon Quick",
       "accounts.provider.aws-quick.name": "Amazon Quick",
       "accounts.provider.aws-quick.hint":
@@ -3251,6 +3289,13 @@ const i18n = {
         "Run claude setup-token on any computer with Claude Code and paste the token it prints. It can only run models and lasts a year: it is never renewed, and its usage card can't be read.",
       "accounts.pat.claude.required":
         "Paste the token claude setup-token printed",
+      "accounts.pat.kiro.login": "API key / JSON import",
+      "accounts.pat.kiro.label": "Kiro API key or sign-in JSON",
+      "accounts.pat.kiro.placeholder":
+        'ksk_… or {"refreshToken":"…","provider":"Google"}',
+      "accounts.pat.kiro.hint":
+        "Paste a Kiro API key (ksk_…) or a Kiro Account Manager / kiro2api / Kiro IDE sign-in JSON (refreshToken and provider; Builder ID / IAM Identity Center also need clientId, clientSecret and region). Each sign-in is renewed with Kiro once before it is added.",
+      "accounts.pat.kiro.required": "Paste a Kiro API key or sign-in JSON",
       "accounts.oauth.codexCallbackLabel": "Codex callback URL",
       "accounts.oauth.codexCallbackPlaceholder":
         "http://localhost:1455/auth/callback?code=...&state=...",
@@ -3292,6 +3337,13 @@ const i18n = {
         "http://127.0.0.1:53692/callback?nonce=... or http://127.0.0.1:53692/?code=...&state=...",
       "accounts.oauth.aws-quickCallbackHint":
         "Sign-in takes two pastes: first the /callback?nonce=… address, which opens a second authorization page; then the /?code=… address it lands on. The page failing to load is expected; copy the address bar.",
+      "accounts.oauth.kiroManualInstruction":
+        "On Kiro's sign-in page choose Google, GitHub, AWS Builder ID or IAM Identity Center. The browser ends on a localhost callback address (it failing to load is expected): copy the full address bar URL and paste it here.",
+      "accounts.oauth.kiroCallbackLabel": "Kiro callback URL",
+      "accounts.oauth.kiroCallbackPlaceholder":
+        "http://localhost:49153/oauth/callback?login_option=...&code=...&state=...",
+      "accounts.oauth.kiroCallbackHint":
+        "Paste the full callback URL; the code alone does not carry the state. Builder ID / IAM Identity Center first open an AWS page — after finishing there, paste the final 127.0.0.1 address once more.",
       "accounts.oauth.nextStepOpened":
         "Opened the next authorization page; paste the new address when it finishes.",
       "accounts.provider.astudio.cookie": "AStudio web Cookie (optional)",
@@ -3615,6 +3667,14 @@ const i18n = {
       "quota.window.stepfun-subscription": "Subscription credits",
       "quota.window.stepfun-topup": "Top-up credits",
       "quota.window.bonusExpiring": "Expiring bonus credits",
+      "quota.window.free-trial": "Free trial",
+      "quota.window.overage": "Overage",
+      "quota.window.plan-credits": "Plan credits",
+      "quota.window.credits-overage": "Credits + overage",
+      "quota.window.credits-us-east-1": "Credits (us-east-1)",
+      "quota.window.credits-eu-central-1": "Credits (eu-central-1)",
+      "quota.window.overage-us-east-1": "Overage (us-east-1)",
+      "quota.window.overage-eu-central-1": "Overage (eu-central-1)",
       "quota.oauth.claude.fiveHour": "5-hour window",
       "quota.oauth.claude.sevenDay": "7-day window",
       "quota.oauth.claude.sevenDayOAuth": "7-day OAuth apps",
