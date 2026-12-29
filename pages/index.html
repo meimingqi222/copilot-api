@@ -1029,7 +1029,6 @@
                     <th class="text-left p-3" x-text="t('users.apiKeys')"></th>
                     <th class="text-left p-3" x-text="t('users.quota')"></th>
                     <th class="text-left p-3" x-text="t('users.used')"></th>
-                    <th class="text-left p-3" x-text="t('users.models')"></th>
                     <th class="text-left p-3" x-text="t('users.lastUsed')"></th>
                     <th class="text-left p-3" x-text="t('users.actions')"></th>
                   </tr>
@@ -1083,13 +1082,6 @@
                             ↺
                           </button>
                         </div>
-                      </td>
-                      <td class="p-3">
-                        <button
-                          @click="openModelsModal(user)"
-                          class="badge badge-info"
-                          x-text="modelAccessText(user)"
-                        ></button>
                       </td>
                       <td
                         class="p-3 text-[var(--apple-text-secondary)]"
@@ -1225,52 +1217,6 @@
                       placeholder="e.g. 700m"
                     />
                   </div>
-                  <div>
-                    <label class="form-label">
-                      <span x-text="t('users.models')"></span>
-                      <span
-                        class="text-xs font-normal text-[var(--apple-text-tertiary)] ml-1"
-                        x-text="'(' + t('users.modelsHint') + ')'"
-                      ></span>
-                    </label>
-                    <div
-                      class="max-h-48 overflow-y-auto rounded-xl border border-[var(--apple-gray-5)] p-3 space-y-2"
-                    >
-                      <input
-                        type="text"
-                        x-model="modelSearch"
-                        class="form-input mb-2"
-                        :placeholder="t('search') + '...'"
-                        style="padding: 4px 8px; font-size: 12px"
-                      />
-                      <template x-for="model in filteredModels" :key="model.id">
-                        <label
-                          class="flex items-center gap-2 text-sm cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            class="form-checkbox"
-                            x-model="newUser.allowedModels"
-                            :value="model.id"
-                          />
-                          <span
-                            class="font-mono"
-                            x-text="model.displayId || model.id"
-                          ></span>
-                          <span
-                            x-show="model.provider"
-                            class="text-xs text-[var(--apple-text-tertiary)]"
-                            x-text="'via ' + model.provider"
-                          ></span>
-                        </label>
-                      </template>
-                      <p
-                        x-show="!models.length"
-                        class="text-sm text-[var(--apple-text-tertiary)]"
-                        x-text="t('users.noModels')"
-                      ></p>
-                    </div>
-                  </div>
                 </div>
                 <div class="modal-footer">
                   <button
@@ -1282,93 +1228,6 @@
                     @click="createUser()"
                     class="btn btn-primary"
                     x-text="t('create')"
-                  ></button>
-                </div>
-              </div>
-            </div>
-
-            <!-- Edit User Model Access Modal -->
-            <div
-              x-show="showModelsModal"
-              class="modal-overlay"
-              @click.self="showModelsModal = false"
-              x-cloak
-            >
-              <div class="modal" style="max-width: 640px">
-                <div class="modal-header">
-                  <h3
-                    class="text-title-3"
-                    x-text="t('users.modelsTitle', { name: selectedUser?.username || '' })"
-                  ></h3>
-                  <button @click="showModelsModal = false" class="btn-icon">
-                    <i data-lucide="x" class="w-5 h-5"></i>
-                  </button>
-                </div>
-                <div class="modal-body space-y-4">
-                  <p
-                    class="text-sm text-[var(--apple-text-secondary)]"
-                    x-text="t('users.modelsHint')"
-                  ></p>
-                  <div class="flex gap-2">
-                    <button
-                      @click="selectedModels = []"
-                      class="btn btn-secondary"
-                      x-text="t('users.models.unrestricted')"
-                    ></button>
-                    <button
-                      @click="selectedModels = models.map((m) => m.id)"
-                      class="btn btn-secondary"
-                      x-text="t('users.models.selectAll')"
-                    ></button>
-                  </div>
-                  <div
-                    class="max-h-80 overflow-y-auto rounded-xl border border-[var(--apple-gray-5)] p-3 space-y-2"
-                  >
-                    <input
-                      type="text"
-                      x-model="modelSearch"
-                      class="form-input mb-2"
-                      :placeholder="t('search') + '...'"
-                      style="padding: 4px 8px; font-size: 12px"
-                    />
-                    <template x-for="model in filteredModels" :key="model.id">
-                      <label
-                        class="flex items-center gap-2 text-sm cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          class="form-checkbox"
-                          :checked="isModelSelected(model.id)"
-                          @change="toggleModel(model.id)"
-                        />
-                        <span
-                          class="font-mono"
-                          x-text="model.displayId || model.id"
-                        ></span>
-                        <span
-                          x-show="model.provider"
-                          class="text-xs text-[var(--apple-text-tertiary)]"
-                          x-text="'via ' + model.provider"
-                        ></span>
-                      </label>
-                    </template>
-                    <p
-                      x-show="!models.length"
-                      class="text-sm text-[var(--apple-text-tertiary)]"
-                      x-text="t('users.noModels')"
-                    ></p>
-                  </div>
-                </div>
-                <div class="modal-footer">
-                  <button
-                    @click="showModelsModal = false"
-                    class="btn btn-secondary"
-                    x-text="t('cancel')"
-                  ></button>
-                  <button
-                    @click="saveModels()"
-                    class="btn btn-primary"
-                    x-text="t('save')"
                   ></button>
                 </div>
               </div>
@@ -1435,71 +1294,6 @@
                         class="form-input"
                         placeholder="e.g. 700m"
                       />
-                    </div>
-                    <div>
-                      <label class="form-label">
-                        <span x-text="t('users.models')"></span>
-                        <span
-                          class="text-xs font-normal text-[var(--apple-text-tertiary)] ml-1"
-                          x-text="'(' + t('users.modelsHint') + ')'"
-                        ></span>
-                      </label>
-                      <div class="flex gap-2 mb-2">
-                        <button
-                          @click="editingUser.allowedModels = []"
-                          class="btn btn-secondary btn-xs"
-                          x-text="t('users.models.unrestricted')"
-                        ></button>
-                        <button
-                          @click="editingUser.allowedModels = models.map((m) => m.id)"
-                          class="btn btn-secondary btn-xs"
-                          x-text="t('users.models.selectAll')"
-                        ></button>
-                      </div>
-                      <div
-                        class="max-h-48 overflow-y-auto rounded-xl border border-[var(--apple-gray-5)] p-3 space-y-2"
-                      >
-                        <input
-                          type="text"
-                          x-model="modelSearchEdit"
-                          class="form-input mb-2"
-                          :placeholder="t('search') + '...'"
-                          style="padding: 4px 8px; font-size: 12px"
-                        />
-                        <template
-                          x-for="model in filteredModelsEdit"
-                          :key="model.id"
-                        >
-                          <label
-                            class="flex items-center gap-2 text-sm cursor-pointer"
-                          >
-                            <input
-                              type="checkbox"
-                              class="form-checkbox"
-                              :checked="editingUser.allowedModels.includes(model.id)"
-                              @change="toggleEditModel(model.id)"
-                            />
-                            <span
-                              class="font-mono"
-                              x-text="model.displayId || model.id"
-                            ></span>
-                            <span
-                              x-show="model.provider"
-                              class="text-xs text-[var(--apple-text-tertiary)]"
-                              x-text="'via ' + model.provider"
-                            ></span>
-                            <span
-                              class="text-xs text-[var(--apple-text-tertiary)]"
-                              x-text="model.vendor || ''"
-                            ></span>
-                          </label>
-                        </template>
-                        <p
-                          x-show="!models.length"
-                          class="text-sm text-[var(--apple-text-tertiary)]"
-                          x-text="t('users.noModels')"
-                        ></p>
-                      </div>
                     </div>
                   </div>
                   <div class="modal-footer">

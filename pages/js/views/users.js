@@ -3,9 +3,7 @@ function usersView() {
     ...ViewHelpers,
     loading: false,
     users: [],
-    models: [],
     showCreateModal: false,
-    showModelsModal: false,
     showKeyModal: false,
     showEditModal: false,
     showResetPasswordModal: false,
@@ -13,8 +11,6 @@ function usersView() {
     resetPasswordValue: "",
     resetPasswordMustChange: true,
     newApiKey: "",
-    selectedUser: null,
-    selectedModels: [],
     editingUser: null,
     newUser: {
       username: "",
@@ -22,40 +18,13 @@ function usersView() {
       mustChangePassword: true,
       role: "user",
       quotaLimit: "0",
-      allowedModels: [],
-    },
-    modelSearch: "",
-    modelSearchEdit: "",
-
-    get filteredModels() {
-      const q = (this.modelSearch || "").toLowerCase()
-      if (!q) return this.models
-      return this.models.filter(
-        (m) =>
-          m.id.toLowerCase().includes(q)
-          || (m.name || "").toLowerCase().includes(q),
-      )
-    },
-
-    get filteredModelsEdit() {
-      const q = (this.modelSearchEdit || "").toLowerCase()
-      if (!q) return this.models
-      return this.models.filter(
-        (m) =>
-          m.id.toLowerCase().includes(q)
-          || (m.name || "").toLowerCase().includes(q),
-      )
     },
 
     async load() {
       this.loading = true
       try {
-        const [usersData, modelsData] = await Promise.all([
-          API.users.list(),
-          API.users.models(),
-        ])
+        const usersData = await API.users.list()
         this.users = usersData.users || []
-        this.models = modelsData.models || []
       } catch {
         this.showToast(I18n.t("error.load"), "error")
       } finally {
@@ -71,7 +40,6 @@ function usersView() {
         mustChangePassword: true,
         role: "user",
         quotaLimit: "0",
-        allowedModels: [],
       }
       this.showCreateModal = true
     },
@@ -93,7 +61,6 @@ function usersView() {
           mustChangePassword: Boolean(this.newUser.mustChangePassword),
           role: this.newUser.role,
           quotaLimit: this.parseQuotaToNumber(this.newUser.quotaLimit),
-          allowedModels: this.newUser.allowedModels,
         })
         this.showCreateModal = false
         if (res.apiKey) {
@@ -144,44 +111,6 @@ function usersView() {
       }
     },
 
-    openModelsModal(user) {
-      this.selectedUser = user
-      this.selectedModels = [...(user.allowedModels || [])]
-      this.showModelsModal = true
-      this.$nextTick(() => refreshAdminIcons(this.$el))
-    },
-
-    isModelSelected(modelId) {
-      return this.selectedModels.includes(modelId)
-    },
-
-    toggleModel(modelId) {
-      if (this.isModelSelected(modelId)) {
-        this.selectedModels = this.selectedModels.filter((id) => id !== modelId)
-        return
-      }
-      this.selectedModels = [...this.selectedModels, modelId]
-    },
-
-    async saveModels() {
-      if (!this.selectedUser) return
-      try {
-        await API.users.update(this.selectedUser.id, {
-          allowedModels: this.selectedModels,
-        })
-        this.showModelsModal = false
-        this.showToast(I18n.t("users.updateSuccess"), "success")
-        await this.load()
-      } catch {
-        this.showToast(I18n.t("error.update"), "error")
-      }
-    },
-
-    modelAccessText(user) {
-      const count = user.allowedModels?.length || 0
-      return count === 0 ? I18n.t("users.models.unrestricted") : String(count)
-    },
-
     async resetKey(user) {
       if (!confirm(I18n.t("users.confirmReset"))) return
       try {
@@ -223,19 +152,9 @@ function usersView() {
         username: user.username,
         role: user.role,
         quotaLimit: this.formatQuotaToString(user.quotaLimit),
-        allowedModels: [...(user.allowedModels || [])],
       }
       this.showEditModal = true
       this.$nextTick(() => refreshAdminIcons(this.$el))
-    },
-
-    toggleEditModel(modelId) {
-      if (!this.editingUser) return
-      const idx = this.editingUser.allowedModels.indexOf(modelId)
-      this.editingUser.allowedModels =
-        idx !== -1 ?
-          this.editingUser.allowedModels.filter((id) => id !== modelId)
-        : [...this.editingUser.allowedModels, modelId]
     },
 
     async saveEditUser() {
@@ -245,7 +164,6 @@ function usersView() {
           username: this.editingUser.username.trim(),
           role: this.editingUser.role,
           quotaLimit: this.parseQuotaToNumber(this.editingUser.quotaLimit),
-          allowedModels: this.editingUser.allowedModels,
         })
         this.showEditModal = false
         this.showToast(I18n.t("users.updateSuccess"), "success")
