@@ -15,7 +15,7 @@ import {
   kiroSecretless,
   type KiroHostedSearch,
 } from "./search-spec"
-import { kiroSdkHeaders } from "./transport"
+import { kiroSdkHeaders, kiroWaitTurn } from "./transport"
 import type { KiroAuthContext } from "./types"
 
 export interface KiroSearchResult {
@@ -178,6 +178,7 @@ export async function kiroWebSearch(
   }
   let response: Response
   try {
+    await kiroWaitTurn(connection.id, signal)
     response = await kiroFetch(
       `${kiroRuntimeUrl(auth.region)}/`,
       {

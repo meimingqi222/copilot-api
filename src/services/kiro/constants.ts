@@ -82,22 +82,36 @@ export const kiroRefreshUrl = (region: string): string =>
 
 export const KIRO_UA_DESKTOP = "Kiro-Desktop/0.2.13 (darwin; arm64)"
 
-const machineId = createHash("sha256")
+const hostMachineId = createHash("sha256")
   .update(`copilot-api:${hostname()}`)
   .digest("hex")
-export const KIRO_MACHINE_ID = machineId
+export const KIRO_MACHINE_ID = hostMachineId
+
+/**
+ * The IDE identifies an install by a stable machine id. Accounts on the same
+ * host each get their own so two Kiro logins don't share a device fingerprint.
+ */
+export const kiroMachineId = (key: string): string =>
+  createHash("sha256").update(`copilot-api:${hostname()}:${key}`).digest("hex")
+
 /** The IDE's sign-in client user agent. */
-export const KIRO_IDE_UA = `KiroIDE-1.1.70-${machineId}`
+export const KIRO_IDE_UA = `KiroIDE-1.1.70-${hostMachineId}`
 export const KIRO_IDE_VERSION = "1.4.121"
 export const KIRO_IDE_KAS = "0.66.89"
 export const KIRO_IDE_NODE = "24.22.1"
-export const KIRO_IDE_APP = `KiroIDE-${KIRO_IDE_VERSION}-${machineId}-KAS/${KIRO_IDE_KAS} acp-client/kiro-ide`
+export const kiroIdeApp = (machineId: string): string =>
+  `KiroIDE-${KIRO_IDE_VERSION}-${machineId}-KAS/${KIRO_IDE_KAS} acp-client/kiro-ide`
+export const KIRO_IDE_APP = kiroIdeApp(hostMachineId)
 const sdkPart = (value: string): string =>
   value.replaceAll(/[^!$%&'*+\-.^_`|~\w#]/g, "-")
-export const KIRO_IDE_SDK_UA = `aws-sdk-js/1.0.0 ua/2.1 os/${sdkPart(platform())}#${sdkPart(release())} lang/js md/nodejs#${KIRO_IDE_NODE} api/kiroruntime#1.0.0 m/N ${KIRO_IDE_APP}`
+export const kiroIdeSdkUa = (machineId: string): string =>
+  `aws-sdk-js/1.0.0 ua/2.1 os/${sdkPart(platform())}#${sdkPart(release())} lang/js md/nodejs#${KIRO_IDE_NODE} api/kiroruntime#1.0.0 m/N ${kiroIdeApp(machineId)}`
+export const KIRO_IDE_SDK_UA = kiroIdeSdkUa(hostMachineId)
 
 export const KIRO_TRIES = 3
 export const KIRO_PACE = { base: 1000, jitter: 0.2, max: 20_000 } as const
+/** Minimum gap between two requests sent with the same account. */
+export const KIRO_GAP_MS = 1000
 
 export const kiroIsBuilderId = (provider: unknown): boolean =>
   String(provider ?? "").toLowerCase() === "builderid"

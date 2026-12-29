@@ -7,11 +7,13 @@ import {
 } from "~/lib/provider-connections"
 
 import {
-  KIRO_IDE_APP,
-  KIRO_IDE_SDK_UA,
+  KIRO_GAP_MS,
   KIRO_IDE_VERSION,
+  KIRO_MACHINE_ID,
   KIRO_PACE,
   KIRO_TRIES,
+  kiroIdeApp,
+  kiroIdeSdkUa,
   kiroRuntimeUrl,
 } from "./constants"
 import { kiroSaidWait, kiroUsedUpSaid } from "./errors"
@@ -49,13 +51,14 @@ export function kiroSdkHeaders(
   attempt = 1,
   invocation: string = randomUUID(),
 ): Record<string, string> {
+  const machineId = auth.machineId ?? KIRO_MACHINE_ID
   const headers: Record<string, string> = {
     Authorization: `Bearer ${auth.token}`,
     ...(auth.tokenType ? { tokentype: auth.tokenType } : {}),
     "amz-sdk-invocation-id": invocation,
     "amz-sdk-request": `attempt=${attempt}; max=${KIRO_TRIES}`,
-    "x-amz-user-agent": `aws-sdk-js/1.0.0 ${KIRO_IDE_APP}`,
-    "User-Agent": KIRO_IDE_SDK_UA,
+    "x-amz-user-agent": `aws-sdk-js/1.0.0 ${kiroIdeApp(machineId)}`,
+    "User-Agent": kiroIdeSdkUa(machineId),
     "x-amzn-kiro-client-attribution": "kiro-ide",
   }
   if (!auth.tokenType && auth.idc) headers.tokentype = "SSO_OIDC"
@@ -226,7 +229,7 @@ async function sendResponses(
     Authorization: `Bearer ${auth.token}`,
     "x-amzn-kiro-origin": "AI_EDITOR",
     "x-amzn-codewhisperer-optout": "true",
-    "User-Agent": KIRO_IDE_APP,
+    "User-Agent": kiroIdeApp(auth.machineId ?? KIRO_MACHINE_ID),
     "x-amzn-kiro-attempt": `${attempt};max=${KIRO_TRIES}`,
   }
   if (auth.profile) headers["x-amzn-kiro-profile"] = auth.profile
@@ -298,6 +301,42 @@ const paceOf = (n: number): number =>
   Math.min(KIRO_PACE.max, KIRO_PACE.base * 2 ** (n - 1))
   * (1 - KIRO_PACE.jitter + Math.random() * 2 * KIRO_PACE.jitter)
 
+const lastSent = new Map<string, number>()
+
+export function resetKiroPacingForTest(): void {
+  lastSent.clear()
+}
+
+function kiroGapMs(): number {
+  const raw = process.env.KIRO_MIN_INTERVAL_MS
+  if (raw === undefined || raw === "") return KIRO_GAP_MS
+  const value = Number(raw)
+  return Number.isFinite(value) && value >= 0 ? value : KIRO_GAP_MS
+}
+
+/**
+ * Keep one account's request starts at least KIRO_GAP_MS apart. Concurrent
+ * callers reserve slots in order; the first request never waits.
+ */
+export async function kiroWaitTurn(
+  key: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const gap = kiroGapMs()
+  if (gap <= 0) return
+  const now = Date.now()
+  const prev = lastSent.get(key)
+  if (prev === undefined || prev + gap <= now) {
+    lastSent.set(key, now)
+    return
+  }
+  const jittered =
+    gap * (1 - KIRO_PACE.jitter + Math.random() * 2 * KIRO_PACE.jitter)
+  const slot = Math.max(prev + jittered, now)
+  lastSent.set(key, slot)
+  if (slot > now) await kiroSleep(slot - now, signal)
+}
+
 export interface KiroPacedResult {
   res: Response
   sse: boolean
@@ -314,6 +353,7 @@ export async function kiroPaced(
   const sse = await kiroCreateResponseFor(connection, auth, signal)
   const sent = sse ? JSON.stringify(kiroResponsesBody(JSON.parse(body))) : body
   for (let n = 1; ; n++) {
+    await kiroWaitTurn(connection.id, signal)
     const res =
       sse ?
         await sendResponses(connection, auth, sent, signal, n)

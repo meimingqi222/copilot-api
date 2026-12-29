@@ -34,6 +34,8 @@ export interface KiroAuthContext {
   key?: string
   profiles?: Record<string, string>
   open?: Array<string>
+  /** Per-connection IDE machine id; falls back to the host id when absent. */
+  machineId?: string
 }
 
 export interface KiroNativeSettings {

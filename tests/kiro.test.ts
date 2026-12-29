@@ -82,6 +82,7 @@ import {
   KIRO_CALLBACK_PORT,
   KIRO_CREDIT_REGIONS,
   KIRO_EARLY_MS,
+  KIRO_GAP_MS,
   KIRO_IDE_APP,
   KIRO_IDE_KAS,
   KIRO_IDE_NODE,
@@ -109,6 +110,9 @@ import {
   kiroHostRegion,
   kiroIsBuilderId,
   kiroIsThinksModel,
+  kiroIdeApp,
+  kiroIdeSdkUa,
+  kiroMachineId,
   kiroManagementUrl,
   kiroNameOf,
   kiroOidcUrl,
@@ -221,7 +225,9 @@ import {
   kiroSdkHeaders,
   kiroSendKiro,
   kiroSleep,
+  kiroWaitTurn,
   resetKiroFeatureCacheForTest,
+  resetKiroPacingForTest,
   type KiroPacedResult,
   type KiroSendParams,
 } from "~/services/kiro/transport"
@@ -241,6 +247,8 @@ import type {
 
 const originalFetch = globalThis.fetch
 const originalHome = process.env.HOME
+// Tests send back-to-back requests; per-account pacing is covered separately.
+process.env.KIRO_MIN_INTERVAL_MS = "0"
 
 afterEach(() => {
   globalThis.fetch = originalFetch
@@ -250,6 +258,7 @@ afterEach(() => {
   resetKiroModelCachesForTest()
   resetKiroFeatureCacheForTest()
   resetKiroSearchCacheForTest()
+  resetKiroPacingForTest()
 })
 
 const MODEL = "claude-sonnet-4.5"
@@ -517,6 +526,14 @@ describe("Kiro provider wiring", () => {
     expect(KIRO_IDE_NODE).toBe("24.22.1")
     expect(KIRO_IDE_APP).toContain(KIRO_IDE_VERSION)
     expect(KIRO_IDE_SDK_UA).toContain("api/kiroruntime#1.0.0")
+    const accountMachine = kiroMachineId("conn-a")
+    expect(accountMachine).toMatch(/^[0-9a-f]{64}$/)
+    expect(accountMachine).not.toBe(KIRO_MACHINE_ID)
+    expect(kiroMachineId("conn-a")).toBe(accountMachine)
+    expect(kiroMachineId("conn-b")).not.toBe(accountMachine)
+    expect(kiroIdeApp(accountMachine)).toContain(accountMachine)
+    expect(kiroIdeSdkUa(accountMachine)).toContain(kiroIdeApp(accountMachine))
+    expect(KIRO_GAP_MS).toBe(1000)
     expect(KIRO_UA_DESKTOP).toBe("Kiro-Desktop/0.2.13 (darwin; arm64)")
     expect(KIRO_AWS_REGION.test("us-east-1")).toBe(true)
     expect(KIRO_AWS_REGION.test("eu-central-1")).toBe(true)
@@ -2454,6 +2471,15 @@ describe("Kiro transport", () => {
     expect(headers["x-amz-user-agent"]).toBe(`aws-sdk-js/1.0.0 ${KIRO_IDE_APP}`)
     expect(headers["User-Agent"]).toBe(KIRO_IDE_SDK_UA)
     expect(headers["x-amzn-kiro-client-attribution"]).toBe("kiro-ide")
+    const accountMachine = kiroMachineId("conn-x")
+    const own = kiroSdkHeaders(
+      authContext({ machineId: accountMachine }),
+      1,
+      "inv-2",
+    )
+    expect(own["User-Agent"]).toContain(accountMachine)
+    expect(own["x-amz-user-agent"]).toContain(accountMachine)
+    expect(own["User-Agent"]).not.toContain(KIRO_MACHINE_ID)
     const idc = kiroSdkHeaders(authContext({ idc: true }))
     expect(idc.tokentype).toBe("SSO_OIDC")
     expect(kiroAuthHeaders(authContext({ tokenType: "API_KEY" }))).toEqual({
@@ -2769,6 +2795,22 @@ describe("Kiro transport", () => {
     await expect(kiroSleep(1000, controller.signal)).rejects.toMatchObject({
       name: "AbortError",
     })
+  })
+
+  test("per-account pacing spaces one account and leaves others alone", async () => {
+    process.env.KIRO_MIN_INTERVAL_MS = "80"
+    try {
+      resetKiroPacingForTest()
+      await kiroWaitTurn("pace-a")
+      const start = Date.now()
+      await kiroWaitTurn("pace-a")
+      expect(Date.now() - start).toBeGreaterThanOrEqual(50)
+      const other = Date.now()
+      await kiroWaitTurn("pace-b")
+      expect(Date.now() - other).toBeLessThan(40)
+    } finally {
+      process.env.KIRO_MIN_INTERVAL_MS = "0"
+    }
   })
 })
 
@@ -4976,6 +5018,7 @@ describe("Kiro account regions and adapter", () => {
       idc: false,
       profile: PROFILE,
       region: "us-east-1",
+      machineId: kiroMachineId("kiro-test"),
     })
     const builder = kiroConnection({
       method: "idc",
@@ -5020,6 +5063,7 @@ describe("Kiro account regions and adapter", () => {
       idc: false,
       profile: "",
       region: "eu-central-1",
+      machineId: kiroMachineId(key.id),
     })
     expect(key.credentials[0]?.context?.profileArn).toBe(EU_PROFILE)
     expect(profileCalls).toEqual([
@@ -5113,6 +5157,54 @@ describe("Kiro account regions and adapter", () => {
     expect((await resolveKiroAuth(connection, credential)).region).toBe(
       "us-east-1",
     )
+  })
+
+  test("region rotation state persists on the connection and reloads after restart", async () => {
+    const connection = kiroConnection({
+      method: "idc",
+      loginProvider: "Enterprise",
+      profile: PROFILE,
+      profiles: { "us-east-1": PROFILE, "eu-central-1": EU_PROFILE },
+      refresh: "",
+    })
+    upsertProviderConnection(connection)
+    const credential = connection.credentials[0]!
+    expect((await resolveKiroAuth(connection, credential)).region).toBe(
+      "us-east-1",
+    )
+    const savedState = (): Record<string, Record<string, unknown>> =>
+      JSON.parse(
+        String(connection.credentials[0]?.context?.kiroRegionState ?? "{}"),
+      ) as Record<string, Record<string, unknown>>
+
+    markKiroRegionSpent(connection.id, "us-east-1")
+    expect(Number(savedState().spent?.["us-east-1"])).toBeGreaterThan(
+      Date.now(),
+    )
+    resetKiroRegionStatesForTest()
+    expect((await resolveKiroAuth(connection, credential)).region).toBe(
+      "eu-central-1",
+    )
+
+    markKiroRegionSpent(connection.id, "us-east-1", -1)
+    markKiroRegionOverage(connection.id, "us-east-1", true)
+    expect(savedState().overage?.["us-east-1"]).toBe(true)
+    resetKiroRegionStatesForTest()
+    expect((await resolveKiroAuth(connection, credential)).region).toBe(
+      "eu-central-1",
+    )
+
+    markKiroRegionOverage(connection.id, "us-east-1", false)
+    markKiroRegionRefused(connection.id, "eu-central-1")
+    expect(Number(savedState().refused?.["eu-central-1"])).toBeGreaterThan(
+      Date.now(),
+    )
+    resetKiroRegionStatesForTest()
+    expect(kiroRegionRefused(connection.id, "eu-central-1")).toBe(false)
+    expect((await resolveKiroAuth(connection, credential)).region).toBe(
+      "us-east-1",
+    )
+    expect(kiroRegionRefused(connection.id, "eu-central-1")).toBe(true)
   })
 
   test("Identity Center profile probing updates the live connection and region state", async () => {

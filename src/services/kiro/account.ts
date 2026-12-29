@@ -1,4 +1,5 @@
 import { HTTPError } from "~/lib/error"
+import { asRecord } from "~/lib/json-shape"
 import {
   getConnectionProxyUrl,
   getMutableProviderConnection,
@@ -17,6 +18,7 @@ import {
   KIRO_REFUSED_MS,
   KIRO_SPENT_MS,
   kiroFirstProfile,
+  kiroMachineId,
   kiroRegionOf,
   kiroTokenType,
 } from "./constants"
@@ -34,6 +36,8 @@ interface KiroRegionState {
 
 const regionStates = new Map<string, KiroRegionState>()
 const keyProfileAsked = new Set<string>()
+const hydrated = new Set<string>()
+const REGION_STATE_FIELD = "kiroRegionState"
 
 function stateOf(key: string): KiroRegionState {
   let state = regionStates.get(key)
@@ -44,6 +48,55 @@ function stateOf(key: string): KiroRegionState {
   return state
 }
 
+/** Restore region rotation state persisted on the connection after a restart. */
+function hydrateRegionState(connection: ProviderConnection): void {
+  if (hydrated.has(connection.id)) return
+  hydrated.add(connection.id)
+  const raw = connection.credentials[0]?.context?.[REGION_STATE_FIELD]
+  if (typeof raw !== "string" || !raw) return
+  let parsed: Record<string, unknown>
+  try {
+    parsed = asRecord(JSON.parse(raw)) ?? {}
+  } catch {
+    return
+  }
+  const state = stateOf(connection.id)
+  const now = Date.now()
+  for (const bucket of ["spent", "refused"] as const) {
+    const entries = asRecord(parsed[bucket]) ?? {}
+    for (const [region, until] of Object.entries(entries)) {
+      if (typeof until !== "number" || until <= now) continue
+      if (until > (state[bucket][region] ?? 0)) state[bucket][region] = until
+    }
+  }
+  const overage = asRecord(parsed.overage) ?? {}
+  for (const [region, on] of Object.entries(overage)) {
+    if (on === true) state.overage[region] = true
+  }
+}
+
+function persistRegionState(key: string): void {
+  const live = getMutableProviderConnection(key)
+  if (!live) return
+  const state = stateOf(key)
+  const now = Date.now()
+  for (const bucket of [state.spent, state.refused]) {
+    for (const [region, until] of Object.entries(bucket)) {
+      if (until <= now) delete bucket[region]
+    }
+  }
+  setCredentialContextField(
+    live,
+    REGION_STATE_FIELD,
+    JSON.stringify({
+      spent: state.spent,
+      refused: state.refused,
+      overage: state.overage,
+    }),
+  )
+  void persistProviderConnections().catch(() => undefined)
+}
+
 export function markKiroRegionSpent(
   key: string,
   region: string,
@@ -52,10 +105,11 @@ export function markKiroRegionSpent(
   const state = stateOf(key)
   if (untilMs < 0) {
     delete state.spent[region]
-    return
+  } else {
+    const now = Date.now()
+    state.spent[region] = untilMs > now ? untilMs : now + KIRO_SPENT_MS
   }
-  const now = Date.now()
-  state.spent[region] = untilMs > now ? untilMs : now + KIRO_SPENT_MS
+  persistRegionState(key)
 }
 
 export function markKiroRegionOverage(
@@ -66,12 +120,14 @@ export function markKiroRegionOverage(
   const state = stateOf(key)
   if (on) state.overage[region] = true
   else delete state.overage[region]
+  persistRegionState(key)
 }
 
 export function markKiroRegionRefused(key: string, region: string): void {
   const state = stateOf(key)
   state.refused[region] = Date.now() + KIRO_REFUSED_MS
   state.probed = 0
+  persistRegionState(key)
 }
 
 export function kiroRegionRefused(key: string, region: string): boolean {
@@ -90,6 +146,7 @@ export function kiroRegionProfiles(
 export function resetKiroRegionStatesForTest(): void {
   regionStates.clear()
   keyProfileAsked.clear()
+  hydrated.clear()
 }
 
 export interface ResolveKiroAuthOptions {
@@ -174,6 +231,7 @@ export async function resolveKiroAuth(
   let live = liveConnection(connection)
   let cred = liveCredential(live, credential)
   let stored = kiroStoredFromConnection(live)
+  hydrateRegionState(live)
 
   if (stored.method === "apikey") {
     const token = cred.value || stored.access
@@ -201,6 +259,7 @@ export async function resolveKiroAuth(
       idc: false,
       profile: "",
       region: kiroRegionOf(stored.profile, "us-east-1"),
+      machineId: kiroMachineId(connection.id),
     }
   }
 
@@ -265,6 +324,7 @@ export async function resolveKiroAuth(
         key: connection.id,
         profiles,
         open,
+        machineId: kiroMachineId(connection.id),
       }
     }
   }
@@ -289,6 +349,7 @@ export async function resolveKiroAuth(
     idc: stored.method === "idc",
     profile,
     region: kiroRegionOf(profile, stored.region),
+    machineId: kiroMachineId(connection.id),
   }
 }
 

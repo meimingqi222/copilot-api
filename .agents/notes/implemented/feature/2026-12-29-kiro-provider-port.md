@@ -36,6 +36,13 @@ backed by `src/services/kiro/*` and the `kiro-native` Messages adapter:
   `profileArnUsEast1`/`profileArnEuCentral1`. A 403 refreshes/retries once, then
   marks the region refused and retries the other region; a usage-limit response
   marks the region spent; exhausting both regions returns a 429 naming them.
+  Spent/refused/overage state is also saved to the credential context
+  (`kiroRegionState`) and hydrated on the next resolve, so restarts keep
+  avoiding an exhausted region.
+- **Device identity and pacing**: runtime requests use a per-connection IDE
+  machine id (`kiroMachineId(connection.id)`) in the IDE and SDK user agents,
+  and request starts for one account are spaced by `KIRO_GAP_MS` (override with
+  `KIRO_MIN_INTERVAL_MS`) so successful traffic is throttled per account too.
 - **Request shaping**: strips Claude Code's billing header, puts instructions
   in their own acknowledged turn, maps caller cache marks to at most four
   `cachePoint`s, shortens tool names to 64 chars with a stable hash suffix and
@@ -77,16 +84,21 @@ the prompt sent.
 accounts have two independent credit regions; refusing or spending one must
 rotate to the other instead of failing the request.
 
+**Mimic a browser/Kiro TLS fingerprint.** Bun's fetch exposes no ClientHello or
+HTTP/2 settings, and Magpie's plugin uses plain fetch as well; TLS impersonation
+would need an external impersonation binary. The port keeps header-level IDE
+identity, per-account machine ids and per-account pacing instead.
+
 ## Consequences
 
 Kiro accounts work through `/v1/messages`, admin account creation/import and
 quota polling without touching shared protocol code. Reasoning signatures are
 bound to the exact account/profile/region/model scope, so switching any of
 those invalidates replay instead of sending another account's signature.
-Region refusals and spent state are in-memory (reset on restart) and profile
-probes persist discovered ARNs back to the connection. Hosted search consumes
-Kiro-side searches through InvokeMCP and never exposes `web_search` as a client
-`tool_use`.
+Region refusals, spent and overage state persist on the connection and reload
+after a restart; profile probes persist discovered ARNs back to the connection.
+Hosted search consumes Kiro-side searches through InvokeMCP and never exposes
+`web_search` as a client `tool_use`.
 
 ## Verification
 
@@ -94,7 +106,8 @@ Kiro-side searches through InvokeMCP and never exposes `web_search` as a client
   (system turn, cache points, tool names, split tool results, schemas, images,
   structured output, reasoning sealing, prompt tokens); event-stream and
   CreateResponse parsing/error mapping; transport/feature configuration/pacing;
-  model catalog; usage/quota windows; hosted search parsing/execution; OAuth
+  per-connection machine ids; persisted region rotation state; model catalog;
+  usage/quota windows; hosted search parsing/execution; OAuth
   start/advance/exchange, import/refresh refusal mapping, local kiro-cli/IDE
   read+write-back, dual-region selection/failover and adapter stream/buffered
   paths.
