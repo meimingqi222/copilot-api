@@ -27,13 +27,18 @@ first one named wins), and the write from
 names no cache is unknown, so the usage goes on without cache details.
 `reasoning_tokens` keeps its existing mapping.
 
-The usage recorder marks a Trae call uncounted when its answer names no cache
-or counts 0/0, and stores that in `usage_stats.cache_unknown` (a migration
-adds the column). An idempotent startup backfill also marks older Trae rows
-with 0/0, which were written before the distinction existed; other providers'
-rows keep the counted default. The dashboard and the usage API leave an
-uncounted call's prompt tokens out of the hit-rate denominator, while its
-tokens still count in the request, prompt and cost totals.
+Kiro's stream names no cache counters at all (it sends only context usage and
+credits), so its turns reached the recorder as 0/0 and were counted as misses.
+The same uncounted rule covers `provider = 'kiro'`, and the idempotent startup
+backfill marks older Kiro 0/0 rows with `cache_unknown = 1`.
+
+The usage recorder marks a Trae or Kiro call uncounted when its answer names
+no cache or counts 0/0, and stores that in `usage_stats.cache_unknown` (a
+migration adds the column). An idempotent startup backfill also marks older
+Trae and Kiro rows with 0/0, which were written before the distinction existed;
+other providers' rows keep the counted default. The dashboard and the usage
+API leave an uncounted call's prompt tokens out of the hit-rate denominator,
+while its tokens still count in the request, prompt and cost totals.
 
 ## Alternatives considered
 
@@ -47,8 +52,12 @@ counters to 0.
 
 ## Consequences
 
-Clients now show unknown rather than a false 0% hit rate for Trae turns.
-The shared Trae Global stream uses the same unknown-cache accounting rule in `src/lib/stats/cache-counting.ts`; `tests/usage-recorder.test.ts` checks both realms. Historical backfill remains CN-only because Global did not exist before this addition.
+Clients now show unknown rather than a false 0% hit rate for Trae and Kiro
+turns. The shared Trae Global stream uses the same unknown-cache accounting
+rule in `src/lib/stats/cache-counting.ts`; `tests/usage-recorder.test.ts`
+checks Trae CN, Trae Global and Kiro. Historical backfill covers Trae CN and
+Kiro; Trae Global keeps the counted default because it did not exist before
+this addition.
 Uncounted calls keep their tokens in the request, prompt and cost totals but
 no longer read as a miss; a period with only uncounted calls reports no hit
 rate instead of 0%. Legacy rows keep the counted default, so old data keeps
@@ -62,6 +71,7 @@ is counted twice.
 - `tests/trae-cn-usage.test.ts::absent Trae cache metrics remain absent rather than being reported as measured zero`
 - `tests/trae-cn-conversion-regression.test.ts::Trae reads cache counts under every spelling and treats 0/0 as unknown`
 - `tests/usage-recorder.test.ts::Trae's 0/0 cache answer is recorded as uncounted; another provider's is not`
+- `tests/usage-recorder.test.ts::Kiro's omitted cache counters are recorded as uncounted`
 - `tests/admin-usage-summary.test.ts::uncounted cache stays in the token totals but out of the hit rate`
 - `tests/stats-wal.test.ts::a stats DB from before cache-unknown gains the column and backfills Trae 0/0 rows`
 

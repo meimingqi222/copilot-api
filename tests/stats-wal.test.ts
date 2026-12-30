@@ -63,7 +63,8 @@ test("a stats DB from before cache-unknown gains the column and backfills Trae 0
        VALUES
         ('2026-03-10', 'old-account', 'glm-5.2', 1000, 0, 1, 'trae-cn'),
         ('2026-03-10', 'old-account', 'gpt-5', 500, 0, 2, 'copilot'),
-        ('2026-03-10', 'old-account', 'kimi-k3', 1000, 400, 3, 'trae-cn')`,
+        ('2026-03-10', 'old-account', 'kimi-k3', 1000, 400, 3, 'trae-cn'),
+        ('2026-03-10', 'old-account', 'claude-sonnet-4.5', 1200, 0, 4, 'kiro')`,
     )
     createTables(db)
     expect(db.query("PRAGMA table_info(usage_stats)").all()).toContainEqual(
@@ -75,6 +76,7 @@ test("a stats DB from before cache-unknown gains the column and backfills Trae 0
       { id: 1, cache_unknown: 1 },
       { id: 2, cache_unknown: 0 },
       { id: 3, cache_unknown: 0 },
+      { id: 4, cache_unknown: 1 },
     ])
   } finally {
     db.close()

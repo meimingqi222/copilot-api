@@ -519,6 +519,28 @@ test("Trae's 0/0 cache answer is recorded as uncounted; another provider's is no
   ).toBe(700)
 })
 
+test("Kiro's omitted cache counters are recorded as uncounted", () => {
+  statsStore.clearUsageStatsForTest()
+  const now = Date.now()
+  const c = fakeContext("claude-sonnet-4.5")
+  recordUsage({
+    c,
+    accountId: "kiro-acc",
+    provider: "kiro",
+    model: "claude-sonnet-4.5",
+    promptTokens: 1200,
+    completionTokens: 120,
+    totalTokens: 1320,
+    timestamp: now,
+  })
+  const byProvider = statsStore.getUsageStatsByProviderInRange({
+    startMs: now - 60_000,
+    endMs: now + 60_000,
+  })
+  expect(byProvider["kiro"]?.cacheUnknownPromptTokens).toBe(1200)
+  expect(byProvider["kiro"]?.promptTokens).toBe(1200)
+})
+
 describe("recordDirectStreamingUsage (Anthropic shape)", () => {
   beforeEach(() => {
     statsStore.clearUsageStatsForTest()
