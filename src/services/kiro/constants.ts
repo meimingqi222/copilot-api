@@ -112,6 +112,8 @@ export const KIRO_TRIES = 3
 export const KIRO_PACE = { base: 1000, jitter: 0.2, max: 20_000 } as const
 /** Minimum gap between two requests sent with the same account. */
 export const KIRO_GAP_MS = 1000
+/** How long to wait for Kiro's response headers before giving up. */
+export const KIRO_CHAT_TIMEOUT = 120_000
 
 export const kiroIsBuilderId = (provider: unknown): boolean =>
   String(provider ?? "").toLowerCase() === "builderid"

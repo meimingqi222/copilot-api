@@ -55,7 +55,9 @@ backed by `src/services/kiro/*` and the `kiro-native` Messages adapter:
   emit semantic events; pre-answer failures map to 429/502/400 (too-long),
   unreported cache counts are omitted rather than reported as 0, credits are
   summed into `usage.credit`, and Kiro's featureConfiguration selects the
-  CreateResponse arm with a 15-minute cache.
+  CreateResponse arm with a 15-minute cache. Kiro's fetch timeout covers only
+  the wait for response headers (`KIRO_CHAT_TIMEOUT`, 120s); a long stream
+  such as a compaction summary must not be cut off at a fixed total duration.
 - **Hosted web search**: a declared `web_search_20250305` becomes Kiro's own
   `web_search` tool; each call runs through InvokeMCP, strips
   `__tool_use_purpose`, loops at most `uses + 2` turns and returns
@@ -110,7 +112,8 @@ the serial suite, and the Claude startup diagnostic cannot find its probe.
   (system turn, cache points, tool names, split tool results, schemas, images,
   structured output, reasoning sealing, prompt tokens); event-stream and
   CreateResponse parsing/error mapping; transport/feature configuration/pacing;
-  per-connection machine ids; persisted region rotation state; model catalog;
+  kiroFetch headers-only timeout; per-connection machine ids; persisted region
+  rotation state; model catalog;
   usage/quota windows; hosted search parsing/execution; OAuth
   start/advance/exchange, import/refresh refusal mapping, local kiro-cli/IDE
   read+write-back, dual-region selection/failover and adapter stream/buffered

@@ -7,6 +7,7 @@ import {
 } from "~/lib/provider-connections"
 
 import {
+  KIRO_CHAT_TIMEOUT,
   KIRO_GAP_MS,
   KIRO_IDE_VERSION,
   KIRO_MACHINE_ID,
@@ -91,7 +92,7 @@ export function kiroSendKiro(params: KiroSendParams): Promise<Response> {
       body,
     },
     { signal, proxyUrl: getConnectionProxyUrl(connection) },
-    60_000,
+    KIRO_CHAT_TIMEOUT,
   )
 }
 
@@ -239,7 +240,7 @@ async function sendResponses(
     `${kiroRuntimeUrl(auth.region)}/v1/responses`,
     { method: "POST", headers, body },
     { signal, proxyUrl: getConnectionProxyUrl(connection) },
-    60_000,
+    KIRO_CHAT_TIMEOUT,
   )
   if (!response.ok) {
     const text = (await response.text()).slice(0, 1 << 20)

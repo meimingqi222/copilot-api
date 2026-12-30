@@ -80,6 +80,7 @@ import {
   KIRO_BUILDER_ID_START,
   KIRO_CALLBACK_PORTS,
   KIRO_CALLBACK_PORT,
+  KIRO_CHAT_TIMEOUT,
   KIRO_CREDIT_REGIONS,
   KIRO_EARLY_MS,
   KIRO_GAP_MS,
@@ -142,6 +143,7 @@ import {
   KiroError,
   kiroAuthHeaders,
   kiroControlCall,
+  kiroFetch,
   kiroKeyProfile,
   kiroManagementCall,
   kiroProfileOf,
@@ -534,6 +536,7 @@ describe("Kiro provider wiring", () => {
     expect(kiroIdeApp(accountMachine)).toContain(accountMachine)
     expect(kiroIdeSdkUa(accountMachine)).toContain(kiroIdeApp(accountMachine))
     expect(KIRO_GAP_MS).toBe(1000)
+    expect(KIRO_CHAT_TIMEOUT).toBe(120_000)
     expect(KIRO_UA_DESKTOP).toBe("Kiro-Desktop/0.2.13 (darwin; arm64)")
     expect(KIRO_AWS_REGION.test("us-east-1")).toBe(true)
     expect(KIRO_AWS_REGION.test("eu-central-1")).toBe(true)
@@ -2795,6 +2798,40 @@ describe("Kiro transport", () => {
     await expect(kiroSleep(1000, controller.signal)).rejects.toMatchObject({
       name: "AbortError",
     })
+  })
+
+  test("kiroFetch timeout covers response headers, not a slow streamed body", async () => {
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream({
+          async start(controller) {
+            await new Promise((resolve) => setTimeout(resolve, 80))
+            controller.enqueue(new TextEncoder().encode("ok"))
+            controller.close()
+          },
+        }),
+      )) as unknown as typeof fetch
+    const response = await kiroFetch(
+      "https://runtime.us-east-1.kiro.dev/x",
+      { method: "POST" },
+      undefined,
+      20,
+    )
+    expect(await response.text()).toBe("ok")
+  })
+
+  test("kiroFetch still times out when response headers never arrive", async () => {
+    globalThis.fetch = ((_input: unknown, init: RequestInit = {}) =>
+      new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener(
+          "abort",
+          () => reject(init.signal?.reason),
+          { once: true },
+        )
+      })) as unknown as typeof fetch
+    await expect(
+      kiroFetch("https://runtime.us-east-1.kiro.dev/x", {}, undefined, 20),
+    ).rejects.toMatchObject({ name: "TimeoutError" })
   })
 
   test("per-account pacing spaces one account and leaves others alone", async () => {

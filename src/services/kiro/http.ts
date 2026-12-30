@@ -35,16 +35,36 @@ export class KiroError extends Error {
   }
 }
 
-export function kiroFetch(
+/**
+ * The timeout covers only the wait for response headers. Once Kiro opens a
+ * stream it may keep producing for minutes (compaction summaries, high
+ * reasoning); the caller's own signal still cancels the body.
+ */
+export async function kiroFetch(
   url: string,
   init: RequestInit,
   options?: KiroFetchOptions,
   timeoutMs = 30_000,
 ): Promise<Response> {
-  const timeout = AbortSignal.timeout(timeoutMs)
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    controller.abort(
+      new DOMException("The operation timed out.", "TimeoutError"),
+    )
+  }, timeoutMs)
   const signal =
-    options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout
-  return oauthFetch(url, { ...init, signal }, { proxyUrl: options?.proxyUrl })
+    options?.signal ?
+      AbortSignal.any([options.signal, controller.signal])
+    : controller.signal
+  try {
+    return await oauthFetch(
+      url,
+      { ...init, signal },
+      { proxyUrl: options?.proxyUrl },
+    )
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export function kiroAuthHeaders(auth: KiroAuthContext): Record<string, string> {
