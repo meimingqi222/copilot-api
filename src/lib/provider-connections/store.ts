@@ -1,3 +1,4 @@
+import { configurationMutex } from "~/lib/configuration-transaction"
 import { logger } from "~/lib/logger"
 import { resolveDefaultOwnerUserId } from "~/lib/owner-scope"
 import { PATHS } from "~/lib/paths"
@@ -34,6 +35,7 @@ const SUPPORTED_VERSIONS = new Set([1, 2, 3])
  * 核心配置损坏时抛出错误且不改写主文件；由管理员决定是否使用 .bak。
  */
 const repo = new Repository<PersistedFile>({
+  mutex: configurationMutex,
   filePath: () => PATHS.PROVIDER_CONNECTIONS_PATH,
   serialize: (data) => JSON.stringify(data, null, 2),
   deserialize: (raw) => {

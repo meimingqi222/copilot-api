@@ -104,7 +104,11 @@ Hosted search consumes Kiro-side searches through InvokeMCP and never exposes
 
 ## Verification
 
-The local sign-in test restores PATH after probing executable lookup.
+The local sign-in test restores PATH and APPDATA after probing executable
+lookup. APPDATA is redirected because Windows prioritizes it over HOME for the
+CLI database; the test must not read or write the real user credentials. The
+fixture finalizes its prepared INSERT statement before closing SQLite on Bun,
+which otherwise retains the file lock on Windows.
 Otherwise subsequent ACP launchers using `/usr/bin/env bun` exit 127 in
 the serial suite, and the Claude startup diagnostic cannot find its probe.
 

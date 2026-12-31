@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 
+import { configurationMutex } from "~/lib/configuration-transaction"
 import { logger } from "~/lib/logger"
 import { PATHS } from "~/lib/paths"
 import { Repository } from "~/lib/repository"
@@ -127,6 +128,7 @@ export function isValidExpiry(value: unknown): value is number {
 }
 
 const usersRepository = new Repository<Array<User>>({
+  mutex: configurationMutex,
   filePath: () => PATHS.USERS_PATH,
   serialize: (data) => JSON.stringify(data, null, 2),
   deserialize: (raw) => JSON.parse(raw) as Array<User>,

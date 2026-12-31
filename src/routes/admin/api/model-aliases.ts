@@ -24,7 +24,10 @@ modelAliasApiRoutes.get("/", (c) =>
 modelAliasApiRoutes.post("/", async (c) => {
   try {
     const body = await readJsonBody<Partial<ModelAliasRule>>(c.req.raw)
-    return c.json({ alias: upsertModelAlias(body, actorOwnerUserId(c)) }, 201)
+    return c.json(
+      { alias: await upsertModelAlias(body, actorOwnerUserId(c)) },
+      201,
+    )
   } catch (error) {
     return c.json({ error: bodyError(error) }, 400)
   }
@@ -45,7 +48,7 @@ modelAliasApiRoutes.put("/", async (c) => {
     }
     if (!aliases) return c.json({ error: "aliases must be an array" }, 400)
     return c.json({
-      aliases: replaceModelAliases(aliases, actorOwnerUserId(c)),
+      aliases: await replaceModelAliases(aliases, actorOwnerUserId(c)),
     })
   } catch (error) {
     return c.json({ error: bodyError(error) }, 400)
@@ -56,7 +59,7 @@ modelAliasApiRoutes.put("/:id", async (c) => {
   try {
     const body = await readJsonBody<Partial<ModelAliasRule>>(c.req.raw)
     return c.json({
-      alias: upsertModelAlias(
+      alias: await upsertModelAlias(
         { ...body, id: c.req.param("id") },
         actorOwnerUserId(c),
       ),
@@ -66,8 +69,8 @@ modelAliasApiRoutes.put("/:id", async (c) => {
   }
 })
 
-modelAliasApiRoutes.delete("/:id", (c) => {
-  if (!deleteModelAlias(c.req.param("id"), actorOwnerUserId(c))) {
+modelAliasApiRoutes.delete("/:id", async (c) => {
+  if (!(await deleteModelAlias(c.req.param("id"), actorOwnerUserId(c)))) {
     return c.json({ error: "Alias not found" }, 404)
   }
   return c.body(null, 204)

@@ -15,6 +15,7 @@
 
 import path from "node:path"
 
+import { configurationMutex } from "~/lib/configuration-transaction"
 import { matchesOwnerScope, resolveDefaultOwnerUserId } from "~/lib/owner-scope"
 import { PATHS } from "~/lib/paths"
 import { listProviderConnectionsForOwner } from "~/lib/provider-connections"
@@ -66,6 +67,7 @@ export function routingGroupsPath(): string {
 }
 
 const repo = new Repository<PersistedRoutingGroupsFile>({
+  mutex: configurationMutex,
   filePath: () => routingGroupsPath(),
   serialize: (data) => JSON.stringify(data, null, 2),
   deserialize: (raw) => {

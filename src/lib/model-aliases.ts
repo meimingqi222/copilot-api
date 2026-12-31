@@ -3,6 +3,7 @@ import type {
   ProviderConnection,
 } from "~/lib/provider-connections"
 
+import { withConfigurationTransaction } from "~/lib/configuration-transaction"
 import { matchesOwnerScope, resolveDefaultOwnerUserId } from "~/lib/owner-scope"
 import { isOAuthProviderId } from "~/lib/provider-config"
 import {
@@ -185,6 +186,10 @@ function commitRules(nextRules: Array<ModelAliasRule>): void {
   emitStateChangeSync("models-stale")
 }
 
+async function withAliasMutation<T>(operation: () => T): Promise<T> {
+  return withConfigurationTransaction(async () => operation())
+}
+
 export function listModelAliases(ownerUserId?: string): Array<ModelAliasRule> {
   if (!ownerUserId) return cloneRules(rules)
   return cloneRules(
@@ -192,69 +197,82 @@ export function listModelAliases(ownerUserId?: string): Array<ModelAliasRule> {
   )
 }
 
-export function replaceModelAliases(
+export async function replaceModelAliases(
   nextRules: Array<Partial<ModelAliasRule>>,
   ownerUserId?: string,
-): Array<ModelAliasRule> {
-  let next: Array<ModelAliasRule>
-  if (!ownerUserId) {
-    next = nextRules.map((rule) => validateModelAliasRule(rule))
-  } else {
-    const others = rules.filter(
-      (rule) => !matchesOwnerScope(rule.ownerUserId, ownerUserId),
-    )
-    const owned = nextRules.map((rule) =>
-      validateModelAliasRule({ ...rule, ownerUserId }),
-    )
-    next = [...others, ...owned]
-  }
-  commitRules(next)
-  return listModelAliases(ownerUserId)
+): Promise<Array<ModelAliasRule>> {
+  return withAliasMutation(() => {
+    let next: Array<ModelAliasRule>
+    if (!ownerUserId) {
+      next = nextRules.map((rule) => validateModelAliasRule(rule))
+    } else {
+      const others = rules.filter(
+        (rule) => !matchesOwnerScope(rule.ownerUserId, ownerUserId),
+      )
+      const owned = nextRules.map((rule) =>
+        validateModelAliasRule({ ...rule, ownerUserId }),
+      )
+      next = [...others, ...owned]
+    }
+    commitRules(next)
+    return listModelAliases(ownerUserId)
+  })
 }
 
-export function upsertModelAlias(
+export async function upsertModelAlias(
   input: Partial<ModelAliasRule>,
   ownerUserId?: string,
-): ModelAliasRule {
-  const effectiveOwner = ownerUserId ?? input.ownerUserId
-  const normalized = validateModelAliasRule({
-    ...input,
-    ...(effectiveOwner ? { ownerUserId: effectiveOwner } : {}),
-  })
-  const next = structuredClone(rules)
-  const index = next.findIndex((rule) => rule.id === normalized.id)
-  if (index === -1) {
-    next.push(normalized)
-  } else {
-    if (
-      ownerUserId
-      && !matchesOwnerScope(next[index].ownerUserId, ownerUserId)
-    ) {
-      throw new Error("Alias rule not found")
+): Promise<ModelAliasRule> {
+  return withAliasMutation(() => {
+    const effectiveOwner = ownerUserId ?? input.ownerUserId
+    const normalized = validateModelAliasRule({
+      ...input,
+      ...(effectiveOwner ? { ownerUserId: effectiveOwner } : {}),
+    })
+    const next = structuredClone(rules)
+    const index = next.findIndex((rule) => rule.id === normalized.id)
+    if (index === -1) {
+      next.push(normalized)
+    } else {
+      if (
+        ownerUserId
+        && !matchesOwnerScope(next[index].ownerUserId, ownerUserId)
+      ) {
+        throw new Error("Alias rule not found")
+      }
+      next[index] = normalized
     }
-    next[index] = normalized
-  }
-  commitRules(next)
-  return structuredClone(normalized)
+    commitRules(next)
+    return structuredClone(normalized)
+  })
 }
 
-export function deleteModelAlias(id: string, ownerUserId?: string): boolean {
-  const target = rules.find((rule) => rule.id === id)
-  if (!target) return false
-  if (ownerUserId && !matchesOwnerScope(target.ownerUserId, ownerUserId)) {
-    return false
-  }
-  const next = rules.filter((rule) => rule.id !== id)
-  if (next.length === rules.length) return false
-  commitRules(next)
-  return true
+export async function deleteModelAlias(
+  id: string,
+  ownerUserId?: string,
+): Promise<boolean> {
+  return withAliasMutation(() => {
+    const target = rules.find((rule) => rule.id === id)
+    if (!target) return false
+    if (ownerUserId && !matchesOwnerScope(target.ownerUserId, ownerUserId)) {
+      return false
+    }
+    const next = rules.filter((rule) => rule.id !== id)
+    if (next.length === rules.length) return false
+    commitRules(next)
+    return true
+  })
 }
 
-export function removeModelAliasesForOwner(ownerUserId: string): number {
-  const next = rules.filter((rule) => rule.ownerUserId !== ownerUserId)
-  const removed = rules.length - next.length
-  if (removed > 0) commitRules(next)
-  return removed
+export async function removeModelAliasesForOwner(
+  ownerUserId: string,
+): Promise<number> {
+  return withAliasMutation(() => {
+    const next = rules.filter((rule) => rule.ownerUserId !== ownerUserId)
+    const removed = rules.length - next.length
+    if (removed > 0) commitRules(next)
+    return removed
+  })
 }
 
 export function __resetModelAliasesForTest(): void {

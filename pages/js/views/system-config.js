@@ -21,9 +21,65 @@ function systemConfigView() {
     warmupTimeZoneSearch: "",
     warmupTimeZoneActive: 0,
     warmupTimeZones: [],
+    debugTick: 0,
+    debugTimer: null,
     zcodeBrowser: null,
     zcodeBrowserLoading: false,
     zcodeBrowserTimer: null,
+
+    init() {
+      this.load()
+    },
+
+    debugActive() {
+      return (
+        this.settings?.requestDump
+        && typeof this.expiresAt === "number"
+        && this.expiresAt > Date.now()
+      )
+    },
+
+    debugCountdown() {
+      void this.debugTick
+      if (!this.debugActive()) return "00:00:00"
+      const seconds = Math.ceil((this.expiresAt - Date.now()) / 1000)
+      const hours = Math.floor(seconds / 3600)
+      const minutes = Math.floor((seconds % 3600) / 60)
+      const remainder = seconds % 60
+      return [hours, minutes, remainder]
+        .map((part) => String(part).padStart(2, "0"))
+        .join(":")
+    },
+
+    syncDebugTimer() {
+      if (this.debugTimer) clearInterval(this.debugTimer)
+      this.debugTimer = null
+      if (!this.debugActive()) {
+        if (this.settings && this.expiresAt !== null) {
+          this.settings.requestDump = false
+          this.settings.memoryVerbose = false
+          if (this.settings.logLevel === "debug")
+            this.settings.logLevel = "info"
+          this.expiresAt = null
+        }
+        return
+      }
+      this.debugTimer = setInterval(() => {
+        this.debugTick++
+        if (!this.debugActive()) this.syncDebugTimer()
+      }, 1000)
+    },
+
+    async stopDebugSession() {
+      this.settings = {
+        ...this.settings,
+        logLevel: "info",
+        requestDump: false,
+        memoryVerbose: false,
+      }
+      this.acknowledgeSensitiveData = false
+      await this.save()
+    },
 
     prepareWarmupTimeZones(full = false) {
       const common = [
@@ -273,6 +329,10 @@ function systemConfigView() {
     },
 
     destroy() {
+      if (this.debugTimer) {
+        clearInterval(this.debugTimer)
+        this.debugTimer = null
+      }
       if (this.zcodeBrowserTimer) {
         clearInterval(this.zcodeBrowserTimer)
         this.zcodeBrowserTimer = null
@@ -311,6 +371,7 @@ function systemConfigView() {
       this.source = data.source
       this.expiresAt = data.expiresAt
       this.acknowledgeSensitiveData = false
+      this.syncDebugTimer()
     },
 
     async load() {
@@ -363,6 +424,7 @@ function systemConfigView() {
       this.maxLogMiB = 1024
       this.acknowledgeSensitiveData = false
       this.saved = false
+      this.syncDebugTimer()
     },
 
     async save() {
@@ -390,7 +452,9 @@ function systemConfigView() {
               },
               logMaxTotalBytes: Number(this.maxLogMiB) * 1024 * 1024,
               debugMinutes: Number(this.debugMinutes),
-              acknowledgeSensitiveData: this.acknowledgeSensitiveData,
+              // An existing persisted session already required sensitive-data consent.
+              acknowledgeSensitiveData:
+                this.acknowledgeSensitiveData || this.debugActive(),
             },
           }),
         )

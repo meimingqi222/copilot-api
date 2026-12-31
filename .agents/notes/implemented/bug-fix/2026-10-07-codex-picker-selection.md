@@ -61,3 +61,5 @@ After implementation the same tests pass, including the 100-entry page case.
 2026-11-03 capacity discovery assertions extend the same test file without
 changing picker behavior. Its selected-order, empty/null selection, hidden
 reviewer and 100-entry page cases still pass.
+
+Refreshed verification: `tests/system-config-view.test.ts::dump diagnostics restore the persisted countdown and clear it on expiry` and `tests/system-config-view.test.ts::stopping diagnostics saves other current settings without wiping redaction or storage limits`. The active diagnostic session is reconstructed from the persisted server expiry, not a browser-local deadline. Stopping it affects only diagnostic switches and preserves the earlier contracts, storage budgets, model selection and queue settings covered by the existing tests.

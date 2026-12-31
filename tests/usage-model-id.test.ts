@@ -54,8 +54,8 @@ beforeEach(() => {
   setTestAccounts([])
 })
 
-describe("resolveUsageModelId", () => {
-  test("maps provider-prefixed request to catalog model id", () => {
+describe("resolveUsageModelId", async () => {
+  test("maps provider-prefixed request to catalog model id", async () => {
     setTestAccounts([windsurfAccount()])
 
     expect(resolveUsageModelId("ws-1", "windsurf/swe-1-6-fast")).toBe(
@@ -64,14 +64,14 @@ describe("resolveUsageModelId", () => {
     expect(resolveUsageModelId("ws-1", "windsurf/swe-1-6")).toBe("swe-1-6")
   })
 
-  test("keeps swe-1-6 and swe-1-6-fast as separate models", () => {
+  test("keeps swe-1-6 and swe-1-6-fast as separate models", async () => {
     setTestAccounts([windsurfAccount()])
 
     expect(resolveUsageModelId("ws-1", "swe-1-6")).toBe("swe-1-6")
     expect(resolveUsageModelId("ws-1", "swe-1-6-fast")).toBe("swe-1-6-fast")
   })
 
-  test("resolves model alias to catalog model id for usage recording", () => {
+  test("resolves model alias to catalog model id for usage recording", async () => {
     // 模拟别名场景：用户请求 gpt-5（别名），实际路由到 claude 账户的 claude-sonnet-4
     setTestAccounts([
       {
@@ -93,7 +93,7 @@ describe("resolveUsageModelId", () => {
         ],
       },
     ])
-    replaceModelAliases([
+    await replaceModelAliases([
       {
         id: "alias-gpt5",
         kind: "exact",
@@ -107,7 +107,7 @@ describe("resolveUsageModelId", () => {
     expect(resolveUsageModelId("claude-1", "gpt-5")).toBe("claude-sonnet-4")
   })
 
-  test("strips connectionId prefix for account-managed and plain connections", () => {
+  test("strips connectionId prefix for account-managed and plain connections", async () => {
     setTestAccounts([
       windsurfAccount({
         id: "00000000-0000-4000-8000-000000000001",

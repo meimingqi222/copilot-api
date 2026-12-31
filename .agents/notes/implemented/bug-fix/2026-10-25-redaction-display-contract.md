@@ -230,3 +230,5 @@ supersedes. After the fixes all focused tests and the complete suite pass.
 Browser verification uses isolated synthetic fixtures and checks actual Alpine
 badges, late tool excerpts, explicit reveal and warning-only request facts with
 no console errors.
+
+Refreshed verification: `tests/system-config-view.test.ts::dump diagnostics restore the persisted countdown and clear it on expiry` and `tests/system-config-view.test.ts::stopping diagnostics saves other current settings without wiping redaction or storage limits`. The active diagnostic session is reconstructed from the persisted server expiry, not a browser-local deadline. Stopping it affects only diagnostic switches and preserves the earlier contracts, storage budgets, model selection and queue settings covered by the existing tests.

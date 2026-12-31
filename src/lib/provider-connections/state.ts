@@ -8,6 +8,7 @@
 
 import { randomUUID } from "node:crypto"
 
+import { withConfigurationTransaction } from "~/lib/configuration-transaction"
 import { logger } from "~/lib/logger"
 import { matchesOwnerScope, resolveDefaultOwnerUserId } from "~/lib/owner-scope"
 import { emitStateChange } from "~/lib/state-events"
@@ -119,6 +120,20 @@ export function removeProviderConnectionsForOwner(
   return removedIds
 }
 
+export async function deleteProviderConnectionsForOwner(
+  userId: string,
+): Promise<Array<string>> {
+  return withMutation(() => removeProviderConnectionsForOwner(userId))
+}
+
+export async function restoreProviderConnectionsSnapshot(
+  connections: Array<ProviderConnection>,
+): Promise<void> {
+  await withMutation(() => {
+    stateRoot.connections = structuredClone(connections)
+  })
+}
+
 export function findCredential(
   connectionId: string,
   credentialId: string,
@@ -140,44 +155,46 @@ function cloneConnections(): Array<ProviderConnection> {
 }
 
 async function withMutation<T>(operation: () => T | Promise<T>): Promise<T> {
-  const run = mutationQueue
-    .catch((error: unknown) => {
-      logger.warn(
-        `[provider-connections] mutation queue error: ${(error as Error).message}`,
-      )
-    })
-    .then(async () => {
-      // Capture the rollback point inside the serial queue, right before this
-      // operation runs. A snapshot taken before enqueueing would also undo
-      // mutations that ran (and persisted) ahead of this one when this
-      // operation fails.
-      const previous = cloneConnections()
-      try {
-        const result = await operation()
-        await persist()
-        // connection / credential / model 的任何变更都可能影响 /v1/models
-        // (enabled 开关、增删模型/凭据)。CRUD 的 PUT/POST/DELETE 走本路径,
-        // 此前只有 persistProviderConnections() 会 emit,导致 PUT 切换
-        // conn.enabled 后缓存不刷新。这里统一 emit(debounce 合并)。
-        // 测试环境 persistenceEnabled=false 时跳过:__reset 后 persist 是
-        // no-op,此时 emit 会让 cacheModels 在 microtask 里读到下一个用例的
-        // fixtures,造成跨用例串扰(测试里显式调 cacheModels 即可)。
-        if (persistenceEnabled) emitStateChange("models-stale")
-        return result
-      } catch (error) {
-        stateRoot.connections = previous
-        throw error
-      }
-    })
-  mutationQueue = run.then(
-    () => undefined,
-    (error: unknown) => {
-      logger.warn(
-        `[provider-connections] mutation cleanup error: ${(error as Error).message}`,
-      )
-    },
-  )
-  return run
+  return withConfigurationTransaction(async () => {
+    const run = mutationQueue
+      .catch((error: unknown) => {
+        logger.warn(
+          `[provider-connections] mutation queue error: ${(error as Error).message}`,
+        )
+      })
+      .then(async () => {
+        // Capture the rollback point inside the serial queue, right before this
+        // operation runs. A snapshot taken before enqueueing would also undo
+        // mutations that ran (and persisted) ahead of this one when this
+        // operation fails.
+        const previous = cloneConnections()
+        try {
+          const result = await operation()
+          await persist()
+          // connection / credential / model 的任何变更都可能影响 /v1/models
+          // (enabled 开关、增删模型/凭据)。CRUD 的 PUT/POST/DELETE 走本路径,
+          // 此前只有 persistProviderConnections() 会 emit,导致 PUT 切换
+          // conn.enabled 后缓存不刷新。这里统一 emit(debounce 合并)。
+          // 测试环境 persistenceEnabled=false 时跳过:__reset 后 persist 是
+          // no-op,此时 emit 会让 cacheModels 在 microtask 里读到下一个用例的
+          // fixtures,造成跨用例串扰(测试里显式调 cacheModels 即可)。
+          if (persistenceEnabled) emitStateChange("models-stale")
+          return result
+        } catch (error) {
+          stateRoot.connections = previous
+          throw error
+        }
+      })
+    mutationQueue = run.then(
+      () => undefined,
+      (error: unknown) => {
+        logger.warn(
+          `[provider-connections] mutation cleanup error: ${(error as Error).message}`,
+        )
+      },
+    )
+    return run
+  })
 }
 
 interface CreateConnectionInput {

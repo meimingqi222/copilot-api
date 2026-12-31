@@ -249,12 +249,15 @@ import type {
 
 const originalFetch = globalThis.fetch
 const originalHome = process.env.HOME
+const originalAppData = process.env.APPDATA
 // Tests send back-to-back requests; per-account pacing is covered separately.
 process.env.KIRO_MIN_INTERVAL_MS = "0"
 
 afterEach(() => {
   globalThis.fetch = originalFetch
   process.env.HOME = originalHome
+  if (originalAppData === undefined) delete process.env.APPDATA
+  else process.env.APPDATA = originalAppData
   __resetProviderConnectionsForTest()
   resetKiroRegionStatesForTest()
   resetKiroModelCachesForTest()
@@ -262,6 +265,25 @@ afterEach(() => {
   resetKiroSearchCacheForTest()
   resetKiroPacingForTest()
 })
+
+function readLocalKiroRow(db: Database, key: string): unknown {
+  const statement = db.prepare("SELECT value FROM auth_kv WHERE key = ?")
+  try {
+    return statement.get(key)
+  } finally {
+    statement.finalize()
+  }
+}
+
+function executeLocalKiroSql(db: Database, sql: string, key?: string): void {
+  const statement = db.prepare(sql)
+  try {
+    if (key === undefined) statement.run()
+    else statement.run(key)
+  } finally {
+    statement.finalize()
+  }
+}
 
 const MODEL = "claude-sonnet-4.5"
 const PROFILE = "arn:aws:codewhisperer:us-east-1:111111111111:profile/TEST"
@@ -4790,6 +4812,7 @@ describe("Kiro auth, import and local sign-ins", () => {
     const home = mkdtempSync(join(tmpdir(), "kiro-home-"))
     const originalPath = process.env.PATH
     process.env.HOME = home
+    process.env.APPDATA = join(home, "AppData", "Roaming")
     try {
       expect(cliDbPath()).toContain("kiro-cli")
       expect(cliDbPath().startsWith(home)).toBe(true)
@@ -4853,11 +4876,8 @@ describe("Kiro auth, import and local sign-ins", () => {
       })
       db = new Database(dbPath, { readonly: true })
       const saved = JSON.parse(
-        (
-          db
-            .prepare("SELECT value FROM auth_kv WHERE key = ?")
-            .get("kirocli:social:token") as { value: string }
-        ).value,
+        (readLocalKiroRow(db, "kirocli:social:token") as { value: string })
+          .value,
       )
       db.close()
       expect(saved).toMatchObject({
@@ -4889,7 +4909,9 @@ describe("Kiro auth, import and local sign-ins", () => {
       db.close()
       // social wins over odic because it is read first; remove it to read odic
       db = new Database(dbPath)
-      db.prepare("DELETE FROM auth_kv WHERE key = ?").run(
+      executeLocalKiroSql(
+        db,
+        "DELETE FROM auth_kv WHERE key = ?",
         "kirocli:social:token",
       )
       db.close()
@@ -4902,7 +4924,11 @@ describe("Kiro auth, import and local sign-ins", () => {
         region: "us-east-1",
       })
       db = new Database(dbPath)
-      db.prepare("DELETE FROM auth_kv WHERE key = ?").run("kirocli:odic:token")
+      executeLocalKiroSql(
+        db,
+        "DELETE FROM auth_kv WHERE key = ?",
+        "kirocli:odic:token",
+      )
       insert.run(
         "kirocli:external-idp:token",
         JSON.stringify({
@@ -4914,6 +4940,8 @@ describe("Kiro auth, import and local sign-ins", () => {
           scopes: ["openid", "profile"],
         }),
       )
+      // Bun keeps the database file locked while this statement is live.
+      insert.finalize()
       db.close()
       expect(await readKiroCliAuth()).toMatchObject({
         method: "external-idp",
@@ -4922,7 +4950,7 @@ describe("Kiro auth, import and local sign-ins", () => {
         scope: "openid profile",
       })
       db = new Database(dbPath)
-      db.prepare("DELETE FROM auth_kv").run()
+      executeLocalKiroSql(db, "DELETE FROM auth_kv")
       db.close()
 
       // Kiro IDE sign-in with its client registration file

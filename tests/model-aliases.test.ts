@@ -44,9 +44,9 @@ async function addConnection(id: string, model = "grok-4.5") {
   })
 }
 
-describe("global model aliases", () => {
-  test("matches exact, prefix and pattern with specificity priority", () => {
-    replaceModelAliases([
+describe("global model aliases", async () => {
+  test("matches exact, prefix and pattern with specificity priority", async () => {
+    await replaceModelAliases([
       {
         id: "pattern",
         kind: "pattern",
@@ -73,8 +73,8 @@ describe("global model aliases", () => {
     expect(resolveModelAlias("gk-4.3").resolvedModelId).toBe("prefix-4.3")
   })
 
-  test("chains aliases and stops cycles", () => {
-    replaceModelAliases([
+  test("chains aliases and stops cycles", async () => {
+    await replaceModelAliases([
       { id: "a", kind: "exact", from: "a", to: "b", enabled: true },
       { id: "b", kind: "exact", from: "b", to: "c", enabled: true },
       { id: "c", kind: "exact", from: "c", to: "a", enabled: true },
@@ -86,7 +86,7 @@ describe("global model aliases", () => {
 
   test("real model and per-connection aliases take priority", async () => {
     await addConnection("xai-1")
-    replaceModelAliases([
+    await replaceModelAliases([
       {
         id: "global",
         kind: "exact",
@@ -109,7 +109,7 @@ describe("global model aliases", () => {
   test("scope narrows route candidates without changing replacement", async () => {
     await addConnection("xai-1")
     await addConnection("other")
-    replaceModelAliases([
+    await replaceModelAliases([
       {
         id: "xai-only",
         kind: "exact",
@@ -131,7 +131,7 @@ describe("global model aliases", () => {
 
   test("connectionId/model preserves the connection pin", async () => {
     await addConnection("xai-1")
-    replaceModelAliases([
+    await replaceModelAliases([
       {
         id: "gk",
         kind: "pattern",
@@ -151,8 +151,8 @@ describe("global model aliases", () => {
     expect(targets[0]?.upstreamModelId).toBe("grok-4.5-build")
   })
 
-  test("round-trips persisted aliases through a cold reload", () => {
-    replaceModelAliases([
+  test("round-trips persisted aliases through a cold reload", async () => {
+    await replaceModelAliases([
       {
         id: "keep",
         kind: "exact",
@@ -170,16 +170,16 @@ describe("global model aliases", () => {
     expect(state.modelAliases).toEqual(listModelAliases())
   })
 
-  test("a failed save leaves both the rule list and readiness snapshot unchanged", () => {
+  test("a failed save leaves both the rule list and readiness snapshot unchanged", async () => {
     const original = [
       { id: "old", kind: "exact", from: "old", to: "old-model", enabled: true },
     ] as const
-    replaceModelAliases([...original])
+    await replaceModelAliases([...original])
     const write = spyOn(statsStore, "setConfig").mockImplementation(() => {
       throw new Error("sqlite write failed")
     })
     try {
-      expect(() =>
+      await expect(
         replaceModelAliases([
           {
             id: "new",
@@ -189,7 +189,7 @@ describe("global model aliases", () => {
             enabled: true,
           },
         ]),
-      ).toThrow("sqlite write failed")
+      ).rejects.toThrow("sqlite write failed")
       expect(listModelAliases().map((rule) => rule.id)).toEqual(["old"])
       expect(state.modelAliases.map((rule) => rule.id)).toEqual(["old"])
     } finally {
@@ -197,7 +197,7 @@ describe("global model aliases", () => {
     }
   })
 
-  test("corrupt config throws without replacing its stored value", () => {
+  test("corrupt config throws without replacing its stored value", async () => {
     statsStore.setConfig("model_aliases", "{ broken")
     const original = statsStore.getConfig("model_aliases")
     try {
@@ -208,7 +208,7 @@ describe("global model aliases", () => {
     }
   })
 
-  test("routes aliases through an xai-native account connection", () => {
+  test("routes aliases through an xai-native account connection", async () => {
     const account: Account = {
       id: "xai-account",
       label: "xAI",
@@ -228,7 +228,7 @@ describe("global model aliases", () => {
       ],
     }
     setTestAccounts([account])
-    replaceModelAliases([
+    await replaceModelAliases([
       {
         id: "gk",
         kind: "pattern",

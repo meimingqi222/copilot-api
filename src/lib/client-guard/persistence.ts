@@ -6,6 +6,7 @@ import {
   setGuardConfig,
   type GuardConfig,
 } from "~/lib/guard-config"
+import { configurationMutex } from "~/lib/configuration-transaction"
 import { logger } from "~/lib/logger"
 import { PATHS } from "~/lib/paths"
 import { Repository } from "~/lib/repository"
@@ -52,6 +53,7 @@ export function ensureCleanup() {
 // ── Persistence ────────────────────────────────────────────────
 
 const guardRepository = new Repository<GuardSnapshot>({
+  mutex: configurationMutex,
   filePath: () => PATHS.GUARD_PATH,
   serialize: (data) => JSON.stringify(data, null, 2),
   deserialize: (raw) => {

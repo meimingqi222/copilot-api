@@ -1,31 +1,22 @@
 import { Hono } from "hono"
 
-import { removeModelAliasesForOwner } from "~/lib/model-aliases"
-import {
-  listProviderConnectionsForOwner,
-  persistProviderConnections,
-  removeProviderConnectionsForOwner,
-} from "~/lib/provider-connections"
-import { clearAccountRateLimitState } from "~/lib/rate-limit"
+import { listProviderConnectionsForOwner } from "~/lib/provider-connections"
 import { revokeAllSessionsForUser } from "~/lib/request-auth"
 import { readJsonBody } from "~/lib/request-body"
-import { removeRoutingGroupsForOwner } from "~/lib/routing-groups/store"
 import { state } from "~/lib/state"
-import { cancelConnectionTokenRefresh } from "~/services/copilot/token-refresh"
-import { cancelOAuthRefreshTimer } from "~/services/oauth/refresh-scheduler"
 import {
-  countEnabledAdmins,
   createLoginUser,
   createUser,
-  deleteUser,
   findUserById,
   isValidExpiry,
   resetApiKey,
   resetUserTokens,
   setUserPassword,
+  countEnabledAdmins,
   toPublicUser,
   updateUser,
 } from "~/lib/users"
+import { deleteUserCascade } from "~/lib/user-deletion"
 import { refreshModelsForAllAccounts } from "~/lib/utils"
 
 export const userApiRoutes = new Hono()
@@ -231,32 +222,14 @@ userApiRoutes.post("/:id/reset-password", async (c) => {
 
 userApiRoutes.delete("/:id", async (c) => {
   const id = c.req.param("id")
-  const existing = findUserById(id)
-  if (!existing) return c.json({ error: "User not found." }, 404)
-
-  if (
-    existing.role === "admin"
-    && existing.enabled
-    && countEnabledAdmins() <= 1
-  ) {
+  const result = await deleteUserCascade(id)
+  if (!result.ok) {
+    if (result.reason === "not_found") {
+      return c.json({ error: "User not found." }, 404)
+    }
     return c.json({ error: "Cannot delete the last enabled admin." }, 400)
   }
-
-  revokeAllSessionsForUser(id)
-  const removedConnIds = removeProviderConnectionsForOwner(id)
-  for (const connId of removedConnIds) {
-    cancelConnectionTokenRefresh(connId)
-    cancelOAuthRefreshTimer(connId)
-    clearAccountRateLimitState(connId)
-  }
-  if (removedConnIds.length > 0) {
-    await persistProviderConnections()
-  }
-  removeModelAliasesForOwner(id)
-  await removeRoutingGroupsForOwner(id)
-  const ok = await deleteUser(id)
-  if (!ok) return c.json({ error: "User not found." }, 404)
-  return c.json({ ok: true, removedConnections: removedConnIds.length })
+  return c.json({ ok: true, removedConnections: result.removedConnections })
 })
 
 userApiRoutes.post("/:id/reset-key", async (c) => {

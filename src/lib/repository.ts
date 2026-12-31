@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import fs from "node:fs/promises"
 import path from "node:path"
 
@@ -11,8 +12,12 @@ import { assertWritableDataPath } from "~/lib/paths"
  */
 export class Mutex {
   private queue: Promise<void> = Promise.resolve()
+  private context = new AsyncLocalStorage<boolean>()
 
   async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    // A composite operation may use several repositories sharing this lock,
+    // including another public mutation. Only unrelated callers wait.
+    if (this.context.getStore()) return fn()
     let release!: () => void
     const next = new Promise<void>((resolve) => {
       release = resolve
@@ -21,7 +26,7 @@ export class Mutex {
     this.queue = next
     try {
       await prev
-      return await fn()
+      return await this.context.run(true, fn)
     } finally {
       release()
     }
@@ -76,6 +81,8 @@ interface RepositoryConfig<T> {
   corruptMessage?: string
   /** Core config fails closed; caches retain recover-from-backup behavior. */
   failOnCorruption?: boolean
+  /** Core transactions share a reentrant lock across files. */
+  mutex?: Mutex
   /** When false, skip .bak update before writing (accounts shrink guard). */
   shouldCreateBackup?: (filePath: string) => Promise<boolean>
 }
@@ -95,11 +102,12 @@ interface RepositoryConfig<T> {
  * - corrupt 检测
  */
 export class Repository<T> {
-  private mutex = new Mutex()
+  private mutex: Mutex
   private config: RepositoryConfig<T>
 
   constructor(config: RepositoryConfig<T>) {
     this.config = config
+    this.mutex = config.mutex ?? new Mutex()
   }
 
   private getFilePath(): string {

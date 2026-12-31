@@ -919,7 +919,7 @@ describe("admin RBAC, IDOR prevention, OAuth isolation, and cascade delete", () 
       baseUrl: "https://alice.test/v1",
       credentials: [{ value: "sk-alice" }],
     })
-    upsertModelAlias(
+    await upsertModelAlias(
       { kind: "exact", from: "fast", to: "gpt-4o-mini", exposeInModels: false },
       bobUser.id,
     )

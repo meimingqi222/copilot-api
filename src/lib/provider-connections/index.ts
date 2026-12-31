@@ -116,6 +116,8 @@ export {
   persistProviderConnections,
   removeProviderConnection,
   removeProviderConnectionsForOwner,
+  restoreProviderConnectionsSnapshot,
+  deleteProviderConnectionsForOwner,
   setConnectionModels,
   setDiscoveryError,
   updateConnection,

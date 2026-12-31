@@ -387,6 +387,8 @@ test("system settings render translated labels and titles in English", () => {
             zcodeBrowser: { state: "ready" },
             zcodeBrowserDownloadText: () => "",
             warmupModelMissing: () => "",
+            debugActive: () => false,
+            debugCountdown: () => "",
           })
         : ""
       return `>${String(value)}`
@@ -1620,4 +1622,124 @@ test("truncated JSON detail shows match context instead of the long prompt prefi
       .map((segment) => segment.text)
       .join(""),
   ).toContain("Read /home/fixture-user/project")
+})
+
+test("dump diagnostics restore the persisted countdown and clear it on expiry", () => {
+  let now = 1_800_000_000_000
+  let timerCallback: (() => void) | undefined
+  let nextTimerId = 0
+  const cleared: Array<number> = []
+  const view = runInNewContext(
+    readFileSync("pages/js/views/system-config.js", "utf8")
+      + "\nsystemConfigView()",
+    {
+      CustomEvent: class {},
+      dispatchEvent: () => {},
+      I18n: { currentLang: () => "zh", t: () => "" },
+      Date: class extends Date {
+        static now() {
+          return now
+        }
+      },
+      setInterval: (callback: () => void) => {
+        timerCallback = callback
+        return ++nextTimerId
+      },
+      clearInterval: (id: number) => {
+        cleared.push(id)
+      },
+    },
+  ) as {
+    settings: { requestDump: boolean }
+    expiresAt: number | null
+    accept: (payload: unknown) => void
+    debugActive: () => boolean
+    debugCountdown: () => string
+    destroy: () => void
+  }
+
+  view.accept({
+    settings: { requestDump: true, accountWarmup: null },
+    expiresAt: now + 90_000,
+  })
+  expect(view.debugActive()).toBe(true)
+  expect(view.debugCountdown()).toBe("00:01:30")
+  expect(nextTimerId).toBe(1)
+  now += 31_000
+  timerCallback?.()
+  expect(view.debugCountdown()).toBe("00:00:59")
+  now += 59_000
+  timerCallback?.()
+  expect(view.debugActive()).toBe(false)
+  expect(view.settings.requestDump).toBe(false)
+  expect(view.expiresAt).toBeNull()
+  expect(cleared).toContain(1)
+  view.destroy()
+})
+
+test("stopping diagnostics saves other current settings without wiping redaction or storage limits", async () => {
+  const view = runInNewContext(
+    readFileSync("pages/js/views/system-config.js", "utf8")
+      + "\nsystemConfigView()",
+    {
+      CustomEvent: class {},
+      dispatchEvent: () => {},
+      I18n: { currentLang: () => "zh", t: () => "" },
+      setInterval,
+      clearInterval,
+      API: {
+        request: (_path: string, options: { body: Record<string, unknown> }) =>
+          Promise.resolve({
+            settings: { ...options.body, redaction },
+            source: "webui",
+            expiresAt: null,
+          }),
+      },
+    },
+  ) as {
+    settings: Record<string, unknown> & {
+      requestDump: boolean
+      memoryVerbose: boolean
+      logLevel: string
+    }
+    accept: (payload: unknown) => void
+    stopDebugSession: () => Promise<void>
+    destroy: () => void
+  }
+  const accountWarmup = {
+    enabled: true,
+    models: {
+      claude: "claude-x",
+      codex: "",
+      antigravityGemini: "",
+      antigravityClaude: "",
+    },
+    times: ["05:00"],
+    timeZone: "Asia/Shanghai",
+  }
+  const redaction = { enabled: true, secrets: true, words: ["private.example"] }
+  view.accept({
+    settings: {
+      requestDump: true,
+      memoryVerbose: true,
+      logLevel: "debug",
+      accountWarmup,
+      redaction,
+      logRetentionDays: 30,
+      logMaxTotalBytes: 4096 * 1024 * 1024,
+      concurrencyQueueLimit: 77,
+      concurrencyQueueWaitSeconds: 18,
+      codexModelIds: ["gpt-5.5"],
+    },
+    expiresAt: Date.now() + 60_000,
+  })
+  await view.stopDebugSession()
+  expect(view.settings.requestDump).toBe(false)
+  expect(view.settings.memoryVerbose).toBe(false)
+  expect(view.settings.logLevel).toBe("info")
+  expect(view.settings.redaction).toEqual(redaction)
+  expect(view.settings.logRetentionDays).toBe(30)
+  expect(view.settings.codexModelIds).toEqual(["gpt-5.5"])
+  expect(view.settings.accountWarmup).toEqual(accountWarmup)
+  view.destroy()
 })

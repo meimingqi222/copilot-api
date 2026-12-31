@@ -58,3 +58,5 @@ lifetime/cancellation and WS resume are covered in
 `tests/responses-ws-concurrency.test.ts`. The kept binding is
 `tests/dispatch-credential-lease.test.ts::a local concurrency refusal serves elsewhere but keeps the session on its cached account`. Settings submission/default reset are
 covered in `tests/system-config-view.test.ts`.
+
+Refreshed verification: `tests/system-config-view.test.ts::dump diagnostics restore the persisted countdown and clear it on expiry` and `tests/system-config-view.test.ts::stopping diagnostics saves other current settings without wiping redaction or storage limits`. The active diagnostic session is reconstructed from the persisted server expiry, not a browser-local deadline. Stopping it affects only diagnostic switches and preserves the earlier contracts, storage budgets, model selection and queue settings covered by the existing tests.

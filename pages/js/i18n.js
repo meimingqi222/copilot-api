@@ -217,7 +217,14 @@ const i18n = {
       "system.section.loggingHint": "控制台与文件持久化预算",
       "system.section.diagnostics": "探针指标与临时排障",
       "system.section.diagnosticsHint": "即时控制诊断开销，高开销项限时生效",
-      "system.debugSessionActive": "临时诊断会话已就绪",
+      "system.debugSessionActive": "限时诊断已开启",
+      "system.debugSessionLive": "脱敏落盘诊断中",
+      "system.debugRemaining":
+        "剩余 {time} · 到期后将自动关闭脱敏落盘和详细内存日志",
+      "system.debugSessionStop": "关闭诊断",
+      "system.debugSessionEditHint":
+        "当前开关为已保存状态；调整后仍需通过下方保存按钮提交。",
+      "system.debugSaveSettings": "保存其他设置",
       "system.debugSessionHint":
         "高开销排障项采用限时生效机制，到期后自动降级恢复，防止资源与磁盘持续消耗。",
       "system.source.environment":
@@ -2642,7 +2649,14 @@ const i18n = {
       "system.section.diagnostics": "Diagnostics & Probes",
       "system.section.diagnosticsHint":
         "Manage diagnostic overhead; intensive features expire automatically",
-      "system.debugSessionActive": "Temporary Diagnostic Session",
+      "system.debugSessionActive": "Diagnostic session active",
+      "system.debugSessionLive": "Redacted dump diagnostics active",
+      "system.debugRemaining":
+        "{time} remaining · dump and verbose memory logging then turn off automatically",
+      "system.debugSessionStop": "Stop diagnostics",
+      "system.debugSessionEditHint":
+        "These switches show the saved state. Other changes require saving below.",
+      "system.debugSaveSettings": "Save other settings",
       "system.debugSessionHint":
         "Intensive diagnostics expire automatically to prevent persistent disk and performance overhead.",
       "system.source.environment":

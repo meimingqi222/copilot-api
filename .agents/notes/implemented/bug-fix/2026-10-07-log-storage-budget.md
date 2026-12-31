@@ -51,3 +51,5 @@ Export named enforceLogStorageLimits not found. The shared-budget regression
 passes after implementation and deletes both the expired dump and oldest segment.
 The storage settings test also failed before integration because the schema
 rejected logRetentionDays and logMaxTotalBytes; it passes with the new fields.
+
+Refreshed verification: `tests/system-config-view.test.ts::dump diagnostics restore the persisted countdown and clear it on expiry` and `tests/system-config-view.test.ts::stopping diagnostics saves other current settings without wiping redaction or storage limits`. The active diagnostic session is reconstructed from the persisted server expiry, not a browser-local deadline. Stopping it affects only diagnostic switches and preserves the earlier contracts, storage budgets, model selection and queue settings covered by the existing tests.

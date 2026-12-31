@@ -38,6 +38,17 @@ data, not configuration backups.
   database value before updating memory or emitting invalidation events.
 - Periodic token counts and expired-block cleanup use the same repository write
   lock but do not pretend those derived counters are an admin edit transaction.
+- User deletion holds a shared reentrant configuration lock across connection,
+  alias, routing-group and user mutations. The last-enabled-admin check happens
+  under that same lock. Each store commits independently before deletion proceeds;
+  a later failure runs compensations in reverse using the complete ordered
+  snapshots, including credentials, model grants and API keys. Sessions and
+  connection refresh/rate-limit state are cleared only after all commits succeed.
+  Compensations are still attempted after one compensation fails, and any such
+  failures are exposed in an `AggregateError` rather than reporting success.
+  Repairs restricted to a single process cannot compensate for a disk that
+  continues rejecting writes; this is not a cross-process or cross-file atomic
+  storage transaction.
 
 For the four core JSON stores, an unreadable, malformed or semantically invalid
 file rejects loading and states the original path and `.bak` recovery path. The
