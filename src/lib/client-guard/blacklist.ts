@@ -1,6 +1,6 @@
 import type { BlacklistEntry } from "./types"
 
-import { saveGuard } from "./persistence"
+import { mutateGuard, saveGuard } from "./persistence"
 import { ipBlacklist, uaBlacklist } from "./state"
 
 // ── Blacklist operations ───────────────────────────────────────
@@ -30,28 +30,29 @@ export function isBlocked(opts: {
 export async function addBlacklistEntry(
   entry: Omit<BlacklistEntry, "createdAt">,
 ): Promise<BlacklistEntry> {
-  const full: BlacklistEntry = {
-    ...entry,
-    source: entry.source ?? "manual",
-    createdAt: Date.now(),
-  }
-  if (entry.type === "ip") {
-    ipBlacklist.set(entry.value, full)
-  } else {
-    uaBlacklist.set(entry.value, full)
-  }
-  await saveGuard()
-  return full
+  return mutateGuard(() => {
+    const full: BlacklistEntry = {
+      ...entry,
+      source: entry.source ?? "manual",
+      createdAt: Date.now(),
+    }
+    if (entry.type === "ip") {
+      ipBlacklist.set(entry.value, full)
+    } else {
+      uaBlacklist.set(entry.value, full)
+    }
+    return full
+  })
 }
 
 export async function removeBlacklistEntry(opts: {
   value: string
   type: "ip" | "ua"
 }): Promise<boolean> {
-  const map = opts.type === "ip" ? ipBlacklist : uaBlacklist
-  const existed = map.delete(opts.value)
-  if (existed) await saveGuard()
-  return existed
+  return mutateGuard(() => {
+    const map = opts.type === "ip" ? ipBlacklist : uaBlacklist
+    return map.delete(opts.value)
+  })
 }
 
 export function getBlacklist(): Array<BlacklistEntry> {

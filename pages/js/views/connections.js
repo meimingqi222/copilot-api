@@ -960,8 +960,12 @@ function connectionsView() {
     async saveRenameModel(model) {
       const conn = this.modelManagerConn
       if (!conn) return
-      const next = (this.modelManagerEditValue || "").trim()
-      if (!next || next === model.publicId) {
+      const next =
+        (this.modelManagerEditValue || "").trim()
+        || model.metadata?.providerPublicId
+        || model.upstreamId
+        || model.publicId
+      if (next === model.publicId) {
         this.cancelRenameModel()
         return
       }
@@ -1065,7 +1069,8 @@ function connectionsView() {
       return conn.models.filter(
         (m) =>
           m.publicId.toLowerCase().includes(q)
-          || (m.upstreamId || "").toLowerCase().includes(q),
+          || (m.upstreamId || "").toLowerCase().includes(q)
+          || (m.aliases || []).some((alias) => alias.toLowerCase().includes(q)),
       )
     },
 

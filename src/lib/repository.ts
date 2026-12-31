@@ -74,6 +74,8 @@ interface RepositoryConfig<T> {
   serialize: (data: T) => string
   deserialize: (raw: string) => T
   corruptMessage?: string
+  /** Core config fails closed; caches retain recover-from-backup behavior. */
+  failOnCorruption?: boolean
   /** When false, skip .bak update before writing (accounts shrink guard). */
   shouldCreateBackup?: (filePath: string) => Promise<boolean>
 }
@@ -144,6 +146,7 @@ export class Repository<T> {
     } catch (error: unknown) {
       const code = (error as { code?: string } | undefined)?.code
       if (code === "ENOENT") return null
+      if (this.config.failOnCorruption) this.throwCorrupt(filePath, error)
       // 非 ENOENT:尝试 .bak
       logger.warn(
         `[repository] Failed to read ${path.basename(filePath)}: ${(error as Error).message}, trying .bak`,
@@ -163,11 +166,15 @@ export class Repository<T> {
       }
     }
 
-    if (raw.trim() === "") return null
+    if (raw.trim() === "") {
+      if (this.config.failOnCorruption) this.throwCorrupt(filePath)
+      return null
+    }
 
     try {
       return this.config.deserialize(raw)
-    } catch {
+    } catch (error) {
+      if (this.config.failOnCorruption) this.throwCorrupt(filePath, error)
       // corrupt:尝试 .bak
       const backupPath = getBackupPath(filePath)
       try {
@@ -190,6 +197,15 @@ export class Repository<T> {
         return null
       }
     }
+  }
+
+  private throwCorrupt(filePath: string, cause?: unknown): never {
+    const context = this.config.corruptMessage ?? `${filePath} is corrupt`
+    throw new Error(
+      `${context}. Original file left unchanged at ${filePath}. `
+        + `Repair it or manually restore a trusted copy from ${filePath}.bak before retrying.`,
+      { cause },
+    )
   }
 
   /** tmp file + copyFile(.bak) + retryRename。来自 account-file-store 基线。 */

@@ -130,6 +130,8 @@ const usersRepository = new Repository<Array<User>>({
   filePath: () => PATHS.USERS_PATH,
   serialize: (data) => JSON.stringify(data, null, 2),
   deserialize: (raw) => JSON.parse(raw) as Array<User>,
+  corruptMessage: "users.json is corrupt",
+  failOnCorruption: true,
 })
 
 /**
@@ -197,6 +199,16 @@ export function countEnabledAdmins(): number {
   return state.users.filter((u) => u.role === "admin" && u.enabled).length
 }
 
+async function mutateUsers<R>(operation: () => R | Promise<R>): Promise<R> {
+  return usersRepository.mutate(
+    () => structuredClone(state.users),
+    operation,
+    (previousUsers) => {
+      state.users = previousUsers
+    },
+  )
+}
+
 /**
  * Ensure a default admin user exists in `state.users`.
  * Used during initial setup, boot password sync, and legacy data migration.
@@ -212,36 +224,38 @@ export async function ensureDefaultAdminUser(
   const normalizedHash =
     opts.passwordHash
     ?? (opts.password ? normalizePasswordHash(opts.password) : undefined)
-  let admin = getDefaultAdminUser()
-  let mutated = false
-
-  if (!admin) {
-    const desiredName = opts.username?.trim() || DEFAULT_ADMIN_USERNAME
-    admin = {
-      id: randomUUID(),
-      username: desiredName,
-      hashedApiKey: "",
-      passwordHash: normalizedHash,
-      quotaLimit: 0,
-      usedTokens: 0,
-      allowedModels: [],
-      apiKeys: [],
-      enabled: true,
-      role: "admin",
-      createdAt: Date.now(),
+  const existingAdmin = getDefaultAdminUser()
+  if (
+    existingAdmin
+    && (!normalizedHash || existingAdmin.passwordHash === normalizedHash)
+  ) {
+    return existingAdmin
+  }
+  const operation = () => {
+    let admin = getDefaultAdminUser()
+    if (!admin) {
+      const desiredName = opts.username?.trim() || DEFAULT_ADMIN_USERNAME
+      admin = {
+        id: randomUUID(),
+        username: desiredName,
+        hashedApiKey: "",
+        passwordHash: normalizedHash,
+        quotaLimit: 0,
+        usedTokens: 0,
+        allowedModels: [],
+        apiKeys: [],
+        enabled: true,
+        role: "admin",
+        createdAt: Date.now(),
+      }
+      state.users.push(admin)
+    } else if (normalizedHash && admin.passwordHash !== normalizedHash) {
+      admin.passwordHash = normalizedHash
+      admin.updatedAt = Date.now()
     }
-    state.users.push(admin)
-    mutated = true
-  } else if (normalizedHash && admin.passwordHash !== normalizedHash) {
-    admin.passwordHash = normalizedHash
-    admin.updatedAt = Date.now()
-    mutated = true
+    return admin
   }
-
-  if (mutated && opts.save !== false) {
-    await saveUsers()
-  }
-  return admin
+  return opts.save === false ? operation() : mutateUsers(operation)
 }
 
 function normalizePasswordHash(passwordOrHash: string): string {
@@ -472,15 +486,9 @@ export async function createUser(
     mustChangePassword?: boolean
   } = {},
 ): Promise<UserWithKey> {
-  const userWithKey = createUserSync(
-    username,
-    quotaLimit,
-    role,
-    allowedModels,
-    opts,
+  return mutateUsers(() =>
+    createUserSync(username, quotaLimit, role, allowedModels, opts),
   )
-  await saveUsers()
-  return userWithKey
 }
 
 /**
@@ -498,24 +506,25 @@ export async function createLoginUser(input: {
   allowedModels?: Array<string>
   expiresAt?: number
 }): Promise<User> {
-  const user: User = {
-    id: randomUUID(),
-    username: input.username.trim(),
-    hashedApiKey: "",
-    passwordHash: hashSecret(input.password),
-    mustChangePassword: input.mustChangePassword ?? false,
-    expiresAt: input.expiresAt,
-    quotaLimit: Math.max(0, Math.floor(input.quotaLimit ?? 0)),
-    usedTokens: 0,
-    allowedModels: normalizeAllowedModels(input.allowedModels ?? []),
-    apiKeys: [],
-    enabled: input.enabled ?? true,
-    role: input.role === "admin" ? "admin" : "user",
-    createdAt: Date.now(),
-  }
-  state.users.push(user)
-  await saveUsers()
-  return user
+  return mutateUsers(() => {
+    const user: User = {
+      id: randomUUID(),
+      username: input.username.trim(),
+      hashedApiKey: "",
+      passwordHash: hashSecret(input.password),
+      mustChangePassword: input.mustChangePassword ?? false,
+      expiresAt: input.expiresAt,
+      quotaLimit: Math.max(0, Math.floor(input.quotaLimit ?? 0)),
+      usedTokens: 0,
+      allowedModels: normalizeAllowedModels(input.allowedModels ?? []),
+      apiKeys: [],
+      enabled: input.enabled ?? true,
+      role: input.role === "admin" ? "admin" : "user",
+      createdAt: Date.now(),
+    }
+    state.users.push(user)
+    return user
+  })
 }
 
 export function verifyUserPassword(user: User, plaintext: string): boolean {
@@ -528,17 +537,18 @@ export async function setUserPassword(
   newPassword: string,
   opts: { mustChangePassword?: boolean } = {},
 ): Promise<boolean> {
-  const user = findUserById(id)
-  if (!user) return false
-  user.passwordHash = hashSecret(newPassword)
-  if (opts.mustChangePassword !== undefined) {
-    user.mustChangePassword = opts.mustChangePassword
-  } else {
-    user.mustChangePassword = false
-  }
-  user.updatedAt = Date.now()
-  await saveUsers()
-  return true
+  return mutateUsers(() => {
+    const user = findUserById(id)
+    if (!user) return false
+    user.passwordHash = hashSecret(newPassword)
+    if (opts.mustChangePassword !== undefined) {
+      user.mustChangePassword = opts.mustChangePassword
+    } else {
+      user.mustChangePassword = false
+    }
+    user.updatedAt = Date.now()
+    return true
+  })
 }
 
 export function recordUserLogin(id: string): void {
@@ -663,63 +673,67 @@ export async function updateUser(
     >
   >,
 ): Promise<User | null> {
-  const user = state.users.find((u) => u.id === id)
-  if (!user) return null
-  if (patch.expiresAt !== undefined && !isValidExpiry(patch.expiresAt)) {
-    return null
-  }
-  Object.assign(user, {
-    ...patch,
-    allowedModels:
-      patch.allowedModels === undefined ?
-        user.allowedModels
-      : normalizeAllowedModels(patch.allowedModels),
-    updatedAt: Date.now(),
+  return mutateUsers(() => {
+    const user = state.users.find((u) => u.id === id)
+    if (!user) return null
+    if (patch.expiresAt !== undefined && !isValidExpiry(patch.expiresAt)) {
+      return null
+    }
+    Object.assign(user, {
+      ...patch,
+      allowedModels:
+        patch.allowedModels === undefined ?
+          user.allowedModels
+        : normalizeAllowedModels(patch.allowedModels),
+      updatedAt: Date.now(),
+    })
+    dropVerifyCacheForUser(id)
+    return user
   })
-  dropVerifyCacheForUser(id)
-  await saveUsers()
-  return user
 }
 
 export async function deleteUser(id: string): Promise<boolean> {
-  const idx = state.users.findIndex((u) => u.id === id)
-  if (idx === -1) return false
-  state.users.splice(idx, 1)
-  dropVerifyCacheForUser(id)
-  await saveUsers()
-  return true
+  return mutateUsers(() => {
+    const idx = state.users.findIndex((u) => u.id === id)
+    if (idx === -1) return false
+    state.users.splice(idx, 1)
+    dropVerifyCacheForUser(id)
+    return true
+  })
 }
 
 export async function resetApiKey(id: string): Promise<string | null> {
-  const user = state.users.find((u) => u.id === id)
-  if (!user) return null
-  const rawKey = `sk-${randomBytes(32).toString("hex")}`
-  const hashed = hashSecret(rawKey)
-  const fp = fingerprintKey(rawKey)
-  user.hashedApiKey = hashed
-  user.keyFingerprint = fp
-  user.apiKeys ??= []
-  if (user.apiKeys.length > 0) {
-    const primary = user.apiKeys[0]
-    primary.hashedKey = hashed
-    primary.keyFingerprint = fp
-    primary.keyPrefix = makeKeyPrefix(rawKey)
-  } else {
-    user.apiKeys.push(
-      buildApiKeyRecord({
-        userId: user.id,
-        name: "default",
-        rawKey,
-        quotaLimit: user.quotaLimit,
-        allowedModels: user.allowedModels,
-        expiresAt: user.expiresAt,
-        scopes: user.role === "admin" ? ["inference", "admin"] : ["inference"],
-      }),
-    )
-  }
-  dropVerifyCacheForUser(id)
-  await saveUsers()
-  return rawKey
+  return mutateUsers(() => {
+    const user = state.users.find((u) => u.id === id)
+    if (!user) return null
+    const rawKey = `sk-${randomBytes(32).toString("hex")}`
+    const hashed = hashSecret(rawKey)
+    const fp = fingerprintKey(rawKey)
+    user.hashedApiKey = hashed
+    user.keyFingerprint = fp
+    user.apiKeys ??= []
+    if (user.apiKeys.length > 0) {
+      const primary = user.apiKeys[0]
+      primary.hashedKey = hashed
+      primary.keyFingerprint = fp
+      primary.keyPrefix = makeKeyPrefix(rawKey)
+    } else {
+      user.apiKeys.push(
+        buildApiKeyRecord({
+          userId: user.id,
+          name: "default",
+          rawKey,
+          quotaLimit: user.quotaLimit,
+          allowedModels: user.allowedModels,
+          expiresAt: user.expiresAt,
+          scopes:
+            user.role === "admin" ? ["inference", "admin"] : ["inference"],
+        }),
+      )
+    }
+    dropVerifyCacheForUser(id)
+    return rawKey
+  })
 }
 
 // ── Per-user multi-API-key management ────────────────────────────────
@@ -752,27 +766,28 @@ export async function createUserApiKey(
     scopes?: Array<ApiKeyScope>
   },
 ): Promise<{ apiKey: UserApiKey; rawKey: string } | null> {
-  const user = findUserById(userId)
-  if (!user) return null
-  if (input.expiresAt !== undefined && !isValidExpiry(input.expiresAt)) {
-    return null
-  }
-  const rawKey = `sk-${randomBytes(32).toString("hex")}`
-  // User-minted keys always default to inference-only scope.
-  const record = buildApiKeyRecord({
-    userId,
-    name: input.name,
-    rawKey,
-    quotaLimit: input.quotaLimit,
-    allowedModels: input.allowedModels,
-    expiresAt: input.expiresAt,
-    scopes: input.scopes ?? ["inference"],
+  return mutateUsers(() => {
+    const user = findUserById(userId)
+    if (!user) return null
+    if (input.expiresAt !== undefined && !isValidExpiry(input.expiresAt)) {
+      return null
+    }
+    const rawKey = `sk-${randomBytes(32).toString("hex")}`
+    // User-minted keys always default to inference-only scope.
+    const record = buildApiKeyRecord({
+      userId,
+      name: input.name,
+      rawKey,
+      quotaLimit: input.quotaLimit,
+      allowedModels: input.allowedModels,
+      expiresAt: input.expiresAt,
+      scopes: input.scopes ?? ["inference"],
+    })
+    user.apiKeys = [...effectiveUserApiKeys(user), record]
+    user.updatedAt = Date.now()
+    dropVerifyCacheForUser(userId)
+    return { apiKey: record, rawKey }
   })
-  user.apiKeys = [...effectiveUserApiKeys(user), record]
-  user.updatedAt = Date.now()
-  dropVerifyCacheForUser(userId)
-  await saveUsers()
-  return { apiKey: record, rawKey }
 }
 
 export async function updateUserApiKey(
@@ -786,94 +801,98 @@ export async function updateUserApiKey(
     expiresAt?: number | null
   },
 ): Promise<UserApiKey | null> {
-  const user = findUserById(userId)
-  if (!user) return null
-  user.apiKeys = effectiveUserApiKeys(user)
-  const key = user.apiKeys.find((k) => k.id === keyId)
-  if (!key) return null
+  return mutateUsers(() => {
+    const user = findUserById(userId)
+    if (!user) return null
+    user.apiKeys = effectiveUserApiKeys(user)
+    const key = user.apiKeys.find((k) => k.id === keyId)
+    if (!key) return null
 
-  if (patch.name !== undefined) {
-    const trimmed = patch.name.trim()
-    if (trimmed) key.name = trimmed
-  }
-  if (patch.enabled !== undefined) key.enabled = patch.enabled
-  if (patch.allowedModels !== undefined) {
-    key.allowedModels = normalizeAllowedModels(patch.allowedModels)
-  }
-  if (patch.quotaLimit !== undefined) {
-    key.quotaLimit = Math.max(0, Math.floor(patch.quotaLimit))
-  }
-  if (patch.expiresAt !== undefined) {
-    if (patch.expiresAt !== null && !isValidExpiry(patch.expiresAt)) {
-      return null
+    if (patch.name !== undefined) {
+      const trimmed = patch.name.trim()
+      if (trimmed) key.name = trimmed
     }
-    key.expiresAt = patch.expiresAt ?? undefined
-  }
+    if (patch.enabled !== undefined) key.enabled = patch.enabled
+    if (patch.allowedModels !== undefined) {
+      key.allowedModels = normalizeAllowedModels(patch.allowedModels)
+    }
+    if (patch.quotaLimit !== undefined) {
+      key.quotaLimit = Math.max(0, Math.floor(patch.quotaLimit))
+    }
+    if (patch.expiresAt !== undefined) {
+      if (patch.expiresAt !== null && !isValidExpiry(patch.expiresAt)) {
+        return null
+      }
+      key.expiresAt = patch.expiresAt ?? undefined
+    }
 
-  user.updatedAt = Date.now()
-  dropVerifyCacheForUser(userId)
-  await saveUsers()
-  return key
+    user.updatedAt = Date.now()
+    dropVerifyCacheForUser(userId)
+    return key
+  })
 }
 
 export async function deleteUserApiKey(
   userId: string,
   keyId: string,
 ): Promise<boolean> {
-  const user = findUserById(userId)
-  if (!user) return false
-  user.apiKeys = effectiveUserApiKeys(user)
-  const idx = user.apiKeys.findIndex((k) => k.id === keyId)
-  if (idx === -1) return false
-  const [removed] = user.apiKeys.splice(idx, 1)
-  if (removed && user.hashedApiKey === removed.hashedKey) {
-    const nextPrimary = user.apiKeys[0]
-    user.hashedApiKey = nextPrimary?.hashedKey ?? ""
-    user.keyFingerprint = nextPrimary?.keyFingerprint
-  }
-  user.updatedAt = Date.now()
-  dropVerifyCacheForUser(userId)
-  await saveUsers()
-  return true
+  return mutateUsers(() => {
+    const user = findUserById(userId)
+    if (!user) return false
+    user.apiKeys = effectiveUserApiKeys(user)
+    const idx = user.apiKeys.findIndex((k) => k.id === keyId)
+    if (idx === -1) return false
+    const [removed] = user.apiKeys.splice(idx, 1)
+    if (removed && user.hashedApiKey === removed.hashedKey) {
+      const nextPrimary = user.apiKeys[0]
+      user.hashedApiKey = nextPrimary?.hashedKey ?? ""
+      user.keyFingerprint = nextPrimary?.keyFingerprint
+    }
+    user.updatedAt = Date.now()
+    dropVerifyCacheForUser(userId)
+    return true
+  })
 }
 
 export async function rotateUserApiKey(
   userId: string,
   keyId: string,
 ): Promise<{ apiKey: UserApiKey; rawKey: string } | null> {
-  const user = findUserById(userId)
-  if (!user) return null
-  user.apiKeys = effectiveUserApiKeys(user)
-  const key = user.apiKeys.find((k) => k.id === keyId)
-  if (!key) return null
-  const previousHash = key.hashedKey
-  const rawKey = `sk-${randomBytes(32).toString("hex")}`
-  key.hashedKey = hashSecret(rawKey)
-  key.keyFingerprint = fingerprintKey(rawKey)
-  key.keyPrefix = makeKeyPrefix(rawKey)
-  if (user.hashedApiKey === previousHash) {
-    user.hashedApiKey = key.hashedKey
-    user.keyFingerprint = key.keyFingerprint
-  }
-  user.updatedAt = Date.now()
-  dropVerifyCacheForUser(userId)
-  await saveUsers()
-  return { apiKey: key, rawKey }
+  return mutateUsers(() => {
+    const user = findUserById(userId)
+    if (!user) return null
+    user.apiKeys = effectiveUserApiKeys(user)
+    const key = user.apiKeys.find((k) => k.id === keyId)
+    if (!key) return null
+    const previousHash = key.hashedKey
+    const rawKey = `sk-${randomBytes(32).toString("hex")}`
+    key.hashedKey = hashSecret(rawKey)
+    key.keyFingerprint = fingerprintKey(rawKey)
+    key.keyPrefix = makeKeyPrefix(rawKey)
+    if (user.hashedApiKey === previousHash) {
+      user.hashedApiKey = key.hashedKey
+      user.keyFingerprint = key.keyFingerprint
+    }
+    user.updatedAt = Date.now()
+    dropVerifyCacheForUser(userId)
+    return { apiKey: key, rawKey }
+  })
 }
 
 export async function resetUserApiKeyTokens(
   userId: string,
   keyId: string,
 ): Promise<boolean> {
-  const user = findUserById(userId)
-  if (!user) return false
-  user.apiKeys = effectiveUserApiKeys(user)
-  const key = user.apiKeys.find((k) => k.id === keyId)
-  if (!key) return false
-  key.usedTokens = 0
-  user.updatedAt = Date.now()
-  await saveUsers()
-  return true
+  return mutateUsers(() => {
+    const user = findUserById(userId)
+    if (!user) return false
+    user.apiKeys = effectiveUserApiKeys(user)
+    const key = user.apiKeys.find((k) => k.id === keyId)
+    if (!key) return false
+    key.usedTokens = 0
+    user.updatedAt = Date.now()
+    return true
+  })
 }
 
 export function toPublicUser(user: User): PublicUser {
@@ -924,16 +943,17 @@ export async function incrementUserTokens(
 }
 
 export async function resetUserTokens(id: string): Promise<boolean> {
-  const user = state.users.find((u) => u.id === id)
-  if (!user) return false
-  user.usedTokens = 0
-  if (Array.isArray(user.apiKeys)) {
-    for (const key of user.apiKeys) {
-      key.usedTokens = 0
+  return mutateUsers(() => {
+    const user = state.users.find((u) => u.id === id)
+    if (!user) return false
+    user.usedTokens = 0
+    if (Array.isArray(user.apiKeys)) {
+      for (const key of user.apiKeys) {
+        key.usedTokens = 0
+      }
     }
-  }
-  await saveUsers()
-  return true
+    return true
+  })
 }
 
 /**

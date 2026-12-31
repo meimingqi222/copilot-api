@@ -1748,7 +1748,8 @@ function accountsView() {
       return models.filter(
         (m) =>
           (m.publicId || "").toLowerCase().includes(q)
-          || (m.upstreamId || "").toLowerCase().includes(q),
+          || (m.upstreamId || "").toLowerCase().includes(q)
+          || (m.aliases || []).some((alias) => alias.toLowerCase().includes(q)),
       )
     },
 
@@ -1790,8 +1791,12 @@ function accountsView() {
 
     async saveAccountRename(m) {
       if (!this.accountModelsConn) return
-      const next = (this.accountModelsEditValue || "").trim()
-      if (!next || next === m.publicId) {
+      const next =
+        (this.accountModelsEditValue || "").trim()
+        || m.metadata?.providerPublicId
+        || m.upstreamId
+        || m.publicId
+      if (next === m.publicId) {
         this.cancelAccountRename()
         return
       }

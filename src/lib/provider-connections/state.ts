@@ -552,7 +552,21 @@ export function mergeProviderRefreshedModels(
 
     return {
       ...f,
-      ...(userRenamed ? { publicId: prev.publicId } : {}),
+      ...(userRenamed ?
+        {
+          publicId: prev.publicId,
+          // Provider metadata is authoritative, but these two user-owned flags
+          // must survive into the next refresh instead of being refreshed away.
+          metadata: {
+            ...f.metadata,
+            renamedByUser: true,
+            providerPublicId:
+              typeof prev.metadata?.providerPublicId === "string" ?
+                prev.metadata.providerPublicId
+              : f.publicId,
+          },
+        }
+      : {}),
       ...(prev.enabled === false ? { enabled: false } : {}),
       ...(prev.aliases?.length ? { aliases: prev.aliases } : {}),
       ...(prev.hiddenAliases?.length ?
@@ -692,12 +706,17 @@ export async function updateModel(
       )
       if (dup)
         throw new Error(`Model "${newId}" already exists in this connection`)
-      model.publicId = newId
-      // 显式改名标记:供刷新合并时权威判定(比字符串启发式可靠);
-      // 改回与 upstreamId 一致时清除标记。
+      // 记录供应商默认 publicId，不能用 upstreamId 代替：Fireworks 等供应商
+      // 的默认短名与完整上游 ID 不同，用户选择完整 ID 仍然是显式改名。
       const meta: Record<string, unknown> = { ...model.metadata }
-      if (newId === model.upstreamId) delete meta.renamedByUser
-      else meta.renamedByUser = true
+      if (meta.renamedByUser !== true) meta.providerPublicId = publicId
+      if (newId === meta.providerPublicId) {
+        delete meta.renamedByUser
+        delete meta.providerPublicId
+      } else {
+        meta.renamedByUser = true
+      }
+      model.publicId = newId
       model.metadata = meta
     }
     if (patch.upstreamId !== undefined) model.upstreamId = patch.upstreamId

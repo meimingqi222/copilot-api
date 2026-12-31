@@ -22,6 +22,8 @@ import {
   __resetProviderConnectionsForTest,
   addModel,
   createConnection,
+  getProviderConnection,
+  initializeProviderConnections,
 } from "~/lib/provider-connections"
 import { server } from "~/server"
 
@@ -187,6 +189,41 @@ describe("account-managed model guards", () => {
     }
     expect(body.model.enabled).toBe(false)
     expect(body.model.aliases).toEqual(["eg"])
+  })
+
+  test("改名和别名落盘，并可由启动加载重新读回", async () => {
+    __resetProviderConnectionsForTest({ persistenceEnabled: true })
+    await createConnection({
+      id: "acc-fireworks",
+      name: "Fireworks Nexus 账号",
+      protocol: "fireworks-nexus-native",
+      baseUrl: "https://api.fireworks.ai/inference/v1",
+      models: [
+        {
+          publicId: "deepseek-v4p1-flash",
+          upstreamId: "accounts/fireworks/models/deepseek-v4p1-flash",
+          endpoints: ["chat"],
+          enabled: true,
+        },
+      ],
+    })
+
+    const res = await adminJson(
+      "http://localhost/admin/api/accounts/acc-fireworks/models/deepseek-v4p1-flash",
+      {
+        method: "PUT",
+        body: JSON.stringify({ publicId: "my-flash", aliases: ["flash"] }),
+      },
+    )
+    expect(res.status).toBe(200)
+
+    // 清空内存后走真实启动加载路径，模拟服务重启。
+    __resetProviderConnectionsForTest()
+    await initializeProviderConnections()
+    const stored = getProviderConnection("acc-fireworks")?.models?.[0]
+    expect(stored?.publicId).toBe("my-flash")
+    expect(stored?.aliases).toEqual(["flash"])
+    expect(stored?.metadata?.renamedByUser).toBe(true)
   })
 
   test("改 upstreamId/endpoints 直接 409", async () => {

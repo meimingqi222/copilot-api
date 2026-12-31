@@ -1,6 +1,5 @@
 import { Hono } from "hono"
 
-import { saveGuard } from "~/lib/client-guard/persistence"
 import {
   addBlacklistEntry,
   addUaWhitelistPattern,
@@ -10,11 +9,11 @@ import {
   getUaWhitelist,
   removeBlacklistEntry,
   removeUaWhitelistPattern,
+  updateGuardConfig,
 } from "~/lib/guard"
 import {
   DEFAULT_GUARD_CONFIG,
   getGuardConfig,
-  setGuardConfig,
   validateGuardConfigPatch,
 } from "~/lib/guard-config"
 import {
@@ -448,7 +447,6 @@ guardApiRoutes.put("/config", async (c) => {
   }
   const validated = validateGuardConfigPatch(body)
   if (!validated.ok) return c.json({ error: validated.error }, 400)
-  const config = setGuardConfig(validated.patch)
-  await saveGuard()
+  const config = await updateGuardConfig(validated.patch)
   return c.json({ config })
 })

@@ -156,15 +156,18 @@ describe("loadProviderConnections", () => {
     )
   })
 
-  test("throws when recoverable file exists but is corrupt", async () => {
-    await fs.writeFile(tempPath, "{ not valid json", "utf8")
+  test("a corrupt core file fails closed and preserves both disk copies", async () => {
+    const corrupt = "{ not valid json"
+    const backup = JSON.stringify([{ id: "backup" }], null, 2)
+    await fs.writeFile(tempPath, corrupt, "utf8")
+    await fs.writeFile(`${tempPath}.bak`, backup, "utf8")
 
-    try {
-      await loadProviderConnections()
-      expect.unreachable("expected corrupt provider-connections load to throw")
-    } catch (error) {
-      expect((error as Error).message).toMatch(/corrupt or unreadable/i)
-    }
+    await expect(loadProviderConnections()).rejects.toThrow(
+      /corrupt.*left unchanged/i,
+    )
+
+    expect(await fs.readFile(tempPath, "utf8")).toBe(corrupt)
+    expect(await fs.readFile(`${tempPath}.bak`, "utf8")).toBe(backup)
   })
 
   test.each(["review", "additional"] as const)(

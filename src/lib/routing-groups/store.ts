@@ -15,7 +15,6 @@
 
 import path from "node:path"
 
-import { logger } from "~/lib/logger"
 import { matchesOwnerScope, resolveDefaultOwnerUserId } from "~/lib/owner-scope"
 import { PATHS } from "~/lib/paths"
 import { listProviderConnectionsForOwner } from "~/lib/provider-connections"
@@ -90,6 +89,7 @@ const repo = new Repository<PersistedRoutingGroupsFile>({
     }
   },
   corruptMessage: `${FILE_NAME} is corrupt.`,
+  failOnCorruption: true,
 })
 
 export class RoutingGroupValidationError extends Error {
@@ -455,16 +455,16 @@ async function readFromDisk(): Promise<LoadedGroups> {
       }
       const dedupeKey = `${validated.ownerUserId ?? ""}::${validated.id}`
       if (seen.has(dedupeKey)) {
-        logger.warn(
-          `[routing-groups] dropping duplicate group id: ${validated.id}`,
-        )
-        continue
+        throw new Error(`duplicate routing group id: ${validated.id}`)
       }
       seen.add(dedupeKey)
       groups.push(validated)
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      logger.warn(`[routing-groups] dropping invalid group: ${message}`)
+      throw new Error(
+        `${FILE_NAME} contains a duplicate or invalid core routing group. `
+          + `Original file left unchanged at ${routingGroupsPath()}; repair it before starting.`,
+        { cause: error },
+      )
     }
   }
   return { groups, hidden: file.hiddenAutoGroups ?? [] }

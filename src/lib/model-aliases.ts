@@ -149,26 +149,40 @@ export function loadModelAliases(): void {
   }
   try {
     const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) {
+      throw new Error("expected an array of alias rules")
+    }
     const defaultOwnerId = resolveDefaultOwnerUserId()
-    rules =
-      Array.isArray(parsed) ?
-        parsed.map((item) => {
-          const normalized = validateModelAliasRule(
-            item as Partial<ModelAliasRule>,
-          )
-          if (!normalized.ownerUserId && defaultOwnerId) {
-            normalized.ownerUserId = defaultOwnerId
-          }
-          return normalized
-        })
-      : []
+    const loaded = parsed.map((item) => {
+      const normalized = validateModelAliasRule(item as Partial<ModelAliasRule>)
+      if (!normalized.ownerUserId && defaultOwnerId) {
+        normalized.ownerUserId = defaultOwnerId
+      }
+      return normalized
+    })
+    rules = loaded
     state.modelAliases = cloneRules(rules)
     invalidateRuleCache()
-  } catch {
-    rules = []
-    state.modelAliases = []
-    invalidateRuleCache()
+  } catch (error) {
+    // Core config must fail closed. Clearing it here would let a later save
+    // replace the only surviving copy in app_config with an empty rule list.
+    throw new Error(
+      "Global model alias configuration in stats.db is corrupt. "
+        + "The stored value was left unchanged; repair app_config.model_aliases before starting.",
+      { cause: error },
+    )
   }
+}
+
+function commitRules(nextRules: Array<ModelAliasRule>): void {
+  // The synchronous SQLite write commits before observers see the new state.
+  // A failed write therefore leaves both the snapshot and the in-memory
+  // lookup cache on the same previous value, without a compensating rollback.
+  statsStore.setConfig(MODEL_ALIASES_CONFIG_KEY, JSON.stringify(nextRules))
+  rules = nextRules
+  state.modelAliases = cloneRules(rules)
+  invalidateRuleCache()
+  emitStateChangeSync("models-stale")
 }
 
 export function listModelAliases(ownerUserId?: string): Array<ModelAliasRule> {
@@ -182,8 +196,9 @@ export function replaceModelAliases(
   nextRules: Array<Partial<ModelAliasRule>>,
   ownerUserId?: string,
 ): Array<ModelAliasRule> {
+  let next: Array<ModelAliasRule>
   if (!ownerUserId) {
-    rules = nextRules.map((rule) => validateModelAliasRule(rule))
+    next = nextRules.map((rule) => validateModelAliasRule(rule))
   } else {
     const others = rules.filter(
       (rule) => !matchesOwnerScope(rule.ownerUserId, ownerUserId),
@@ -191,12 +206,9 @@ export function replaceModelAliases(
     const owned = nextRules.map((rule) =>
       validateModelAliasRule({ ...rule, ownerUserId }),
     )
-    rules = [...others, ...owned]
+    next = [...others, ...owned]
   }
-  state.modelAliases = cloneRules(rules)
-  invalidateRuleCache()
-  statsStore.setConfig(MODEL_ALIASES_CONFIG_KEY, JSON.stringify(rules))
-  emitStateChangeSync("models-stale")
+  commitRules(next)
   return listModelAliases(ownerUserId)
 }
 
@@ -209,22 +221,20 @@ export function upsertModelAlias(
     ...input,
     ...(effectiveOwner ? { ownerUserId: effectiveOwner } : {}),
   })
-  const index = rules.findIndex((rule) => rule.id === normalized.id)
+  const next = structuredClone(rules)
+  const index = next.findIndex((rule) => rule.id === normalized.id)
   if (index === -1) {
-    rules.push(normalized)
+    next.push(normalized)
   } else {
     if (
       ownerUserId
-      && !matchesOwnerScope(rules[index].ownerUserId, ownerUserId)
+      && !matchesOwnerScope(next[index].ownerUserId, ownerUserId)
     ) {
       throw new Error("Alias rule not found")
     }
-    rules[index] = normalized
+    next[index] = normalized
   }
-  state.modelAliases = cloneRules(rules)
-  invalidateRuleCache()
-  statsStore.setConfig(MODEL_ALIASES_CONFIG_KEY, JSON.stringify(rules))
-  emitStateChangeSync("models-stale")
+  commitRules(next)
   return structuredClone(normalized)
 }
 
@@ -236,24 +246,14 @@ export function deleteModelAlias(id: string, ownerUserId?: string): boolean {
   }
   const next = rules.filter((rule) => rule.id !== id)
   if (next.length === rules.length) return false
-  rules = next
-  state.modelAliases = cloneRules(rules)
-  invalidateRuleCache()
-  statsStore.setConfig(MODEL_ALIASES_CONFIG_KEY, JSON.stringify(rules))
-  emitStateChangeSync("models-stale")
+  commitRules(next)
   return true
 }
 
 export function removeModelAliasesForOwner(ownerUserId: string): number {
-  const before = rules.length
-  rules = rules.filter((rule) => rule.ownerUserId !== ownerUserId)
-  const removed = before - rules.length
-  if (removed > 0) {
-    state.modelAliases = cloneRules(rules)
-    invalidateRuleCache()
-    statsStore.setConfig(MODEL_ALIASES_CONFIG_KEY, JSON.stringify(rules))
-    emitStateChangeSync("models-stale")
-  }
+  const next = rules.filter((rule) => rule.ownerUserId !== ownerUserId)
+  const removed = rules.length - next.length
+  if (removed > 0) commitRules(next)
   return removed
 }
 

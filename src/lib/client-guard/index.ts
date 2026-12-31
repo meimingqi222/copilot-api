@@ -8,7 +8,7 @@ export {
   removeBlacklistEntry,
 } from "./blacklist"
 
-export { loadGuard, resetGuardForTest } from "./persistence"
+export { loadGuard, resetGuardForTest, updateGuardConfig } from "./persistence"
 
 export { getSnapshots, recordRequest, recordRequestPreview } from "./snapshot"
 

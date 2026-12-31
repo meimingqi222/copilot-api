@@ -1335,6 +1335,7 @@
                   x-model="modelManagerEditValue"
                   @keyup.enter="saveRenameModel(m)"
                   @keyup.escape="cancelRenameModel()"
+                  :placeholder="t('connections.modelPublicIdRestoreHint')"
                   class="form-input text-xs py-1 flex-1 min-w-0"
                 />
                 <button
@@ -1385,10 +1386,10 @@
                 <button
                   @click="startRenameModel(m)"
                   class="btn btn-sm btn-secondary flex-shrink-0"
-                  :title="t('edit')"
+                  :title="t('connections.renameModel')"
                 >
                   <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
-                  <span x-text="t('edit')"></span>
+                  <span x-text="t('connections.renameModel')"></span>
                 </button>
                 <button
                   @click="deleteModel(modelManagerConn, m)"
@@ -1398,15 +1399,20 @@
                   <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                 </button>
               </div>
-              <!-- 别名编辑区:统一别名入口之二 -->
+              <!-- 已保存的别名始终可见；输入框和删除按钮仅在编辑时展开。 -->
               <div
-                x-show="modelManagerAliasFor === m.publicId && modelManagerEditingId !== m.publicId"
+                x-show="modelManagerEditingId !== m.publicId && ((m.aliases || []).length > 0 || modelManagerAliasFor === m.publicId)"
                 class="flex flex-wrap items-center gap-1.5 mt-2 pl-1"
               >
+                <span
+                  class="text-xs text-[var(--apple-text-tertiary)]"
+                  x-text="t('connections.modelAliases') + ':'"
+                ></span>
                 <template x-for="a in (m.aliases || [])" :key="a">
-                  <span class="tag tag-sm tag-info flex items-center gap-1">
+                  <span class="tag tag-sm tag-muted flex items-center gap-1">
                     <span class="font-mono" x-text="a"></span>
                     <button
+                      x-show="modelManagerAliasFor === m.publicId"
                       @click="removeModelAlias(m, a)"
                       class="hover:opacity-70 font-bold"
                       title="×"
@@ -1416,6 +1422,7 @@
                   </span>
                 </template>
                 <input
+                  x-show="modelManagerAliasFor === m.publicId"
                   type="text"
                   x-model="modelManagerAliasInput"
                   @keyup.enter="addModelAlias(m)"
@@ -1423,6 +1430,7 @@
                   :placeholder="t('connections.addAliasPlaceholder')"
                 />
                 <button
+                  x-show="modelManagerAliasFor === m.publicId"
                   @click="addModelAlias(m)"
                   class="btn btn-sm btn-secondary flex-shrink-0"
                   x-text="t('connections.addAlias')"

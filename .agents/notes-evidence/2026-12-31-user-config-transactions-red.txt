@@ -1,0 +1,16 @@
+Command: bun test tests/users-persistence.test.ts tests/provider-connections-store.test.ts tests/model-aliases.test.ts
+Observed before the user mutation transaction was introduced: 35 pass, 3 fail.
+
+Relevant failures:
+1. Fault-injected users.json write failure left username = renamed in memory
+   while the expected committed value was alice.
+2. Three concurrent failed creates left committed, failed-a, failed-b, failed-c
+   in memory instead of only committed.
+3. The initial cold-reload test expected the legacy primary-key hash to be
+   empty; this was a test expectation error, not the storage defect. The test
+   was corrected to the existing contract that primary and legacy hashes match.
+
+The reproduction used real Repository atomic-write failures, with no secrets or
+production data. Subsequent fixes restored the transactional behavior; the
+focused 129-test pack passed and the final affected run reported 396 pass,
+1 skip, 0 fail.

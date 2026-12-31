@@ -1,5 +1,3 @@
-import fs from "node:fs/promises"
-
 import { logger } from "~/lib/logger"
 import { resolveDefaultOwnerUserId } from "~/lib/owner-scope"
 import { PATHS } from "~/lib/paths"
@@ -33,7 +31,7 @@ const SUPPORTED_VERSIONS = new Set([1, 2, 3])
 
 /**
  * 从磁盘加载 Provider Connection 配置。文件不存在时返回空数组。
- * 主文件或 .bak 存在但无法解析时抛出错误(与 accounts.json 恢复契约对齐)。
+ * 核心配置损坏时抛出错误且不改写主文件；由管理员决定是否使用 .bak。
  */
 const repo = new Repository<PersistedFile>({
   filePath: () => PATHS.PROVIDER_CONNECTIONS_PATH,
@@ -58,37 +56,15 @@ const repo = new Repository<PersistedFile>({
     ;(file as unknown as PersistedFileV3).version = 3
     return file as PersistedFileV3
   },
+  corruptMessage: "provider-connections.json is corrupt",
+  failOnCorruption: true,
 })
-
-async function providerConnectionsRecoverableOnDisk(): Promise<boolean> {
-  for (const filePath of [
-    PATHS.PROVIDER_CONNECTIONS_PATH,
-    `${PATHS.PROVIDER_CONNECTIONS_PATH}.bak`,
-  ]) {
-    try {
-      const raw = await fs.readFile(filePath, "utf8")
-      if (raw.trim().length > 0) {
-        return true
-      }
-    } catch {
-      // missing or unreadable — try next path
-    }
-  }
-  return false
-}
 
 export async function loadProviderConnections(): Promise<
   Array<ProviderConnection>
 > {
   const file = await repo.load()
-  if (!file) {
-    if (await providerConnectionsRecoverableOnDisk()) {
-      throw new Error(
-        "Could not load provider-connections.json: recoverable data exists on disk but is corrupt or unreadable. Restore from backup or remove the file to start fresh.",
-      )
-    }
-    return []
-  }
+  if (!file) return []
   const connections = file.connections
     .map((c) => normalizeConnection(c))
     .filter((c): c is ProviderConnection => c !== null)

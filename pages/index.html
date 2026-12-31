@@ -41,7 +41,7 @@
         }, FAILSAFE_MS)
       })()
     </script>
-    <script src="/admin/static/js/i18n.js?v=0.7.37"></script>
+    <script src="/admin/static/js/i18n.js?v=0.7.39"></script>
     <script src="/admin/static/js/api.js?v=0.7.6"></script>
     <script src="/admin/static/js/admin-icons.js?v=0.7.0"></script>
     <script src="/admin/static/js/view-helpers.js?v=0.7.6"></script>
@@ -2978,6 +2978,7 @@
                             x-model="accountModelsEditValue"
                             @keyup.enter="saveAccountRename(m)"
                             @keyup.escape="cancelAccountRename()"
+                            :placeholder="t('connections.modelPublicIdRestoreHint')"
                             class="form-input text-xs py-1 flex-1 min-w-0"
                           />
                           <button
@@ -3021,22 +3022,27 @@
                           <button
                             @click="startAccountRename(m)"
                             class="btn btn-sm btn-secondary flex-shrink-0"
-                            :title="t('edit')"
+                            :title="t('connections.renameModel')"
                           >
                             <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
-                            <span x-text="t('edit')"></span>
+                            <span x-text="t('connections.renameModel')"></span>
                           </button>
                         </div>
                         <div
-                          x-show="accountModelsAliasFor === m.publicId && accountModelsEditingId !== m.publicId"
+                          x-show="accountModelsEditingId !== m.publicId && ((m.aliases || []).length > 0 || accountModelsAliasFor === m.publicId)"
                           class="flex flex-wrap items-center gap-1.5 mt-2 pl-1"
                         >
+                          <span
+                            class="text-xs text-[var(--apple-text-tertiary)]"
+                            x-text="t('connections.modelAliases') + ':'"
+                          ></span>
                           <template x-for="a in (m.aliases || [])" :key="a">
                             <span
-                              class="tag tag-sm tag-info flex items-center gap-1"
+                              class="tag tag-sm tag-muted flex items-center gap-1"
                             >
                               <span class="font-mono" x-text="a"></span>
                               <button
+                                x-show="accountModelsAliasFor === m.publicId"
                                 @click="removeAccountModelAlias(m, a)"
                                 class="hover:opacity-70 font-bold"
                                 title="×"
@@ -3046,6 +3052,7 @@
                             </span>
                           </template>
                           <input
+                            x-show="accountModelsAliasFor === m.publicId"
                             type="text"
                             x-model="accountModelsAliasInput"
                             @keyup.enter="addAccountModelAlias(m)"
@@ -3053,6 +3060,7 @@
                             :placeholder="t('connections.addAliasPlaceholder')"
                           />
                           <button
+                            x-show="accountModelsAliasFor === m.publicId"
                             @click="addAccountModelAlias(m)"
                             class="btn btn-sm btn-secondary flex-shrink-0"
                             x-text="t('connections.addAlias')"
@@ -3098,7 +3106,7 @@
           <div
             x-show="currentView === 'connections'"
             x-init="loadPartial($el)"
-            data-partial="partials/connections.html?v=0.7.2"
+            data-partial="partials/connections.html?v=0.7.4"
           >
             <div class="flex justify-center py-20">
               <div
@@ -8903,8 +8911,8 @@
     <script src="/admin/static/js/views/dashboard.js?v=0.7.4"></script>
     <script src="/admin/static/js/views/api-keys.js?v=0.1.0"></script>
     <script src="/admin/static/js/views/users.js?v=0.8.1"></script>
-    <script src="/admin/static/js/views/accounts.js?v=0.7.9"></script>
-    <script src="/admin/static/js/views/connections.js?v=0.7.9"></script>
+    <script src="/admin/static/js/views/accounts.js?v=0.7.11"></script>
+    <script src="/admin/static/js/views/connections.js?v=0.7.11"></script>
     <script src="/admin/static/js/views/model-aliases.js?v=0.7.3"></script>
     <script src="/admin/static/js/views/routing-groups.js?v=0.7.8"></script>
     <script src="/admin/static/js/views/usage.js?v=0.7.5"></script>

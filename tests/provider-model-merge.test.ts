@@ -269,4 +269,46 @@ describe("renamedByUser 标记", () => {
     expect(stored?.publicId).toBe("gpt-4o")
     expect(stored?.metadata?.renamedByUser).toBeUndefined()
   })
+
+  test("长短 ID 不同的模型改名为上游 ID 后仍能跨重复刷新恢复", async () => {
+    const upstreamId = "accounts/fireworks/models/deepseek-v4p1-flash"
+    const providerPublicId = "deepseek-v4p1-flash"
+    await createConnection({
+      id: "opaque-conn",
+      name: "opaque",
+      protocol: "openai-compatible",
+      baseUrl: "https://example.com/v1",
+      models: [model(providerPublicId, { upstreamId })],
+    })
+
+    // 用户主动选择完整上游 ID，不等于撤销改名：供应商默认的短名并不相同。
+    await updateModel("opaque-conn", providerPublicId, { publicId: upstreamId })
+    let stored = getProviderConnection("opaque-conn")?.models?.[0]
+    expect(stored?.metadata?.renamedByUser).toBe(true)
+    expect(stored?.metadata?.providerPublicId).toBe(providerPublicId)
+
+    const fresh = [
+      model(providerPublicId, {
+        upstreamId,
+        metadata: { contextWindow: 128_000 },
+      }),
+    ]
+    // 改名标记必须随合并结果进入下一轮；否则第二次刷新会恢复供应商短名。
+    const once = mergeProviderRefreshedModels([stored!], fresh)
+    const twice = mergeProviderRefreshedModels(once, fresh)
+    expect(once[0].publicId).toBe(upstreamId)
+    expect(once[0].metadata).toEqual({
+      contextWindow: 128_000,
+      providerPublicId,
+      renamedByUser: true,
+    })
+    expect(twice[0].publicId).toBe(upstreamId)
+    expect(twice[0].metadata?.renamedByUser).toBe(true)
+
+    // 改回供应商默认短名才撤销显式改名。
+    await updateModel("opaque-conn", upstreamId, { publicId: providerPublicId })
+    stored = getProviderConnection("opaque-conn")?.models?.[0]
+    expect(stored?.metadata?.renamedByUser).toBeUndefined()
+    expect(stored?.metadata?.providerPublicId).toBeUndefined()
+  })
 })

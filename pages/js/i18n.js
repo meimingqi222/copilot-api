@@ -1762,6 +1762,8 @@ const i18n = {
       "connections.modelPublicIdRenameHint":
         "修改对外模型 ID 将重命名,客户端需用新 ID 调用。",
       "connections.modelAliases": "别名",
+      "connections.renameModel": "改名",
+      "connections.modelPublicIdRestoreHint": "留空恢复供应商原始名称",
       "connections.addAlias": "添加",
       "connections.addAliasPlaceholder": "添加别名,回车确认",
       "connections.namingDivisionHint":
@@ -4243,6 +4245,9 @@ const i18n = {
       "connections.modelPublicIdRenameHint":
         "Changing the public model ID renames it; clients must use the new ID.",
       "connections.modelAliases": "Aliases",
+      "connections.renameModel": "Rename",
+      "connections.modelPublicIdRestoreHint":
+        "Leave blank to restore the provider name",
       "connections.addAlias": "Add",
       "connections.addAliasPlaceholder": "Add alias, Enter to confirm",
       "connections.namingDivisionHint":

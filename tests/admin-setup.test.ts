@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 
-import { saveAdminPasswordToDb, verifyAdminPassword } from "~/lib/request-auth"
+import {
+  loadAdminPasswordFromDb,
+  saveAdminPasswordToDb,
+  verifyAdminPassword,
+} from "~/lib/request-auth"
 import { state } from "~/lib/state"
 import { statsStore } from "~/lib/stats-store"
 import { server } from "~/server"
@@ -155,6 +159,13 @@ describe("admin password setup flow", () => {
 
     expect(verifyAdminPassword("new-env-password")).toBe(true)
     expect(verifyAdminPassword("old-db-password")).toBe(false)
+  })
+
+  test("a stored password survives clearing and reloading process memory", () => {
+    saveAdminPasswordToDb("cold-restart-password")
+    state.adminPassword = undefined
+    loadAdminPasswordFromDb()
+    expect(verifyAdminPassword("cold-restart-password")).toBe(true)
   })
 
   test("saveAdminPasswordToDb does not double-hash already hashed passwords", () => {

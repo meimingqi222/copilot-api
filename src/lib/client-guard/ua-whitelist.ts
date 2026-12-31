@@ -1,4 +1,4 @@
-import { saveGuard } from "./persistence"
+import { mutateGuard } from "./persistence"
 import { BUILTIN_UA_PATTERNS, customUaWhitelist } from "./state"
 
 export function isKnownUA(ua: string): boolean {
@@ -23,18 +23,20 @@ export function getCustomUaWhitelist(): Array<string> {
 }
 
 export async function addUaWhitelistPattern(pattern: string): Promise<void> {
-  const lower = pattern.toLowerCase().trim()
-  if (!lower || customUaWhitelist.includes(lower)) return
-  customUaWhitelist.push(lower)
-  await saveGuard()
+  await mutateGuard(() => {
+    const lower = pattern.toLowerCase().trim()
+    if (!lower || customUaWhitelist.includes(lower)) return
+    customUaWhitelist.push(lower)
+  })
 }
 
 export async function removeUaWhitelistPattern(
   pattern: string,
 ): Promise<boolean> {
-  const idx = customUaWhitelist.indexOf(pattern.toLowerCase().trim())
-  if (idx === -1) return false
-  customUaWhitelist.splice(idx, 1)
-  await saveGuard()
-  return true
+  return mutateGuard(() => {
+    const idx = customUaWhitelist.indexOf(pattern.toLowerCase().trim())
+    if (idx === -1) return false
+    customUaWhitelist.splice(idx, 1)
+    return true
+  })
 }

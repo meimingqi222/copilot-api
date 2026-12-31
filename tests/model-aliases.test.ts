@@ -1,9 +1,11 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, spyOn, test } from "bun:test"
 
 import type { TestAccount as Account } from "./helpers/set-accounts"
 
 import {
   __resetModelAliasesForTest,
+  listModelAliases,
+  loadModelAliases,
   replaceModelAliases,
   resolveModelAlias,
 } from "~/lib/model-aliases"
@@ -12,6 +14,8 @@ import {
   createConnection,
 } from "~/lib/provider-connections"
 import { buildRouteTargets, resolveModelRouting } from "~/lib/route-target"
+import { state } from "~/lib/state"
+import { statsStore } from "~/lib/stats-store"
 
 import { setTestAccounts } from "./helpers/set-accounts"
 
@@ -145,6 +149,63 @@ describe("global model aliases", () => {
       endpoint: "chat",
     })
     expect(targets[0]?.upstreamModelId).toBe("grok-4.5-build")
+  })
+
+  test("round-trips persisted aliases through a cold reload", () => {
+    replaceModelAliases([
+      {
+        id: "keep",
+        kind: "exact",
+        from: "short",
+        to: "full-model",
+        enabled: true,
+      },
+    ])
+    __resetModelAliasesForTest()
+    state.modelAliases = []
+    loadModelAliases()
+    expect(listModelAliases()).toEqual([
+      expect.objectContaining({ id: "keep", from: "short", to: "full-model" }),
+    ])
+    expect(state.modelAliases).toEqual(listModelAliases())
+  })
+
+  test("a failed save leaves both the rule list and readiness snapshot unchanged", () => {
+    const original = [
+      { id: "old", kind: "exact", from: "old", to: "old-model", enabled: true },
+    ] as const
+    replaceModelAliases([...original])
+    const write = spyOn(statsStore, "setConfig").mockImplementation(() => {
+      throw new Error("sqlite write failed")
+    })
+    try {
+      expect(() =>
+        replaceModelAliases([
+          {
+            id: "new",
+            kind: "exact",
+            from: "new",
+            to: "new-model",
+            enabled: true,
+          },
+        ]),
+      ).toThrow("sqlite write failed")
+      expect(listModelAliases().map((rule) => rule.id)).toEqual(["old"])
+      expect(state.modelAliases.map((rule) => rule.id)).toEqual(["old"])
+    } finally {
+      write.mockRestore()
+    }
+  })
+
+  test("corrupt config throws without replacing its stored value", () => {
+    statsStore.setConfig("model_aliases", "{ broken")
+    const original = statsStore.getConfig("model_aliases")
+    try {
+      expect(() => loadModelAliases()).toThrow(/corrupt.*left unchanged/i)
+      expect(statsStore.getConfig("model_aliases")).toBe(original)
+    } finally {
+      statsStore.setConfig("model_aliases", "[]")
+    }
   })
 
   test("routes aliases through an xai-native account connection", () => {

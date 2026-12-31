@@ -660,6 +660,59 @@ describe("group store", () => {
     expect(await listRoutingGroups()).toEqual([])
   })
 
+  test("a failed full replacement leaves cache and disk on the previous list", async () => {
+    await upsertRoutingGroup(baseGroup("committed"))
+    const expected = await fs.readFile(routingGroupsPath(), "utf8")
+    const held = `${routingGroupsPath()}.held`
+    await fs.rename(routingGroupsPath(), held)
+    await fs.mkdir(routingGroupsPath())
+    try {
+      await expect(
+        replaceRoutingGroups([baseGroup("replacement")]),
+      ).rejects.toThrow()
+      expect((await listRoutingGroups()).map((group) => group.id)).toEqual([
+        "committed",
+      ])
+    } finally {
+      await fs.rm(routingGroupsPath(), { recursive: true })
+      await fs.rename(held, routingGroupsPath())
+    }
+    expect(await fs.readFile(routingGroupsPath(), "utf8")).toBe(expected)
+  })
+
+  test("concurrent creates all survive a cache-free reload", async () => {
+    await Promise.all(
+      Array.from({ length: 15 }, (_, i) =>
+        upsertRoutingGroup(baseGroup(`g-${i}`)),
+      ),
+    )
+    clearRoutingGroupsCacheForTest()
+    const groups = await listRoutingGroups()
+    expect(groups).toHaveLength(15)
+    expect(new Set(groups.map((group) => group.id)).size).toBe(15)
+  })
+
+  test("corrupt files and invalid entries fail without disk replacement", async () => {
+    const corrupt = "{ not json"
+    const backup = JSON.stringify({ version: 1, groups: [] }, null, 2)
+    await fs.writeFile(routingGroupsPath(), corrupt)
+    await fs.writeFile(`${routingGroupsPath()}.bak`, backup)
+    clearRoutingGroupsCacheForTest()
+    await expect(listRoutingGroups()).rejects.toThrow(
+      /corrupt.*left unchanged/i,
+    )
+    expect(await fs.readFile(routingGroupsPath(), "utf8")).toBe(corrupt)
+    expect(await fs.readFile(`${routingGroupsPath()}.bak`, "utf8")).toBe(backup)
+
+    const invalid = JSON.stringify({ version: 1, groups: [{}] }, null, 2)
+    await fs.writeFile(routingGroupsPath(), invalid)
+    clearRoutingGroupsCacheForTest()
+    await expect(listRoutingGroups()).rejects.toThrow(
+      /invalid core routing group/i,
+    )
+    expect(await fs.readFile(routingGroupsPath(), "utf8")).toBe(invalid)
+  })
+
   test("validates members, nested groups and the fast list", async () => {
     expect(() =>
       validateGroup({

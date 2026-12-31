@@ -13,7 +13,9 @@ const helpers: BrandIconHelpers = runInNewContext(
 
 interface AliasModel {
   publicId: string
+  upstreamId?: string
   aliases?: string[]
+  metadata?: { providerPublicId?: string }
 }
 
 type AliasView = Record<string, unknown> & {
@@ -23,6 +25,7 @@ type AliasView = Record<string, unknown> & {
   remove(model: AliasModel, alias: string): Promise<void>
   toggle(model: AliasModel): void
   rename(model: AliasModel): void
+  save(model: AliasModel): Promise<void>
 }
 
 for (const config of [
@@ -30,19 +33,25 @@ for (const config of [
     name: "accounts",
     api: "accounts",
     prefix: "accountModels",
+    filter: "accountModelsFiltered",
+    html: "pages/index.html",
     add: "addAccountModelAlias",
     remove: "removeAccountModelAlias",
     toggle: "toggleAccountAliasEditor",
     rename: "startAccountRename",
+    save: "saveAccountRename",
   },
   {
     name: "connections",
     api: "providerConnections",
     prefix: "modelManager",
+    filter: "modelManagerFilteredModels",
+    html: "pages/partials/connections.html",
     add: "addModelAlias",
     remove: "removeModelAlias",
     toggle: "toggleAliasEditor",
     rename: "startRenameModel",
+    save: "saveRenameModel",
   },
 ]) {
   describe(`${config.name} model alias entry`, () => {
@@ -81,6 +90,7 @@ for (const config of [
       view.remove = view[config.remove] as AliasView["remove"]
       view.toggle = view[config.toggle] as AliasView["toggle"]
       view.rename = view[config.rename] as AliasView["rename"]
+      view.save = view[config.save] as AliasView["save"]
       return {
         view,
         calls,
@@ -158,6 +168,48 @@ for (const config of [
       await pending
       expect(model.aliases).toEqual(["alias", "Other"])
       expect(view[input]).toBe("untouched")
+    })
+
+    test("blank rename restores the original provider public ID", async () => {
+      const { view, calls, finish } = setup()
+      const model = {
+        publicId: "custom-name",
+        upstreamId: "accounts/vendor/models/provider-name",
+        metadata: { providerPublicId: "provider-name" },
+      }
+      view.load = async () => {}
+      view.reloadAccountModels = async () => {}
+      view.rename(model)
+      view[`${config.prefix}EditValue`] = "  "
+      const pending = view.save(model)
+      expect(calls).toEqual([
+        ["connection", "custom-name", { publicId: "provider-name" }],
+      ])
+      finish()
+      await pending
+    })
+
+    test("search matches saved aliases without expanding the editor", () => {
+      const { view } = setup()
+      view[`${config.prefix}Conn`] = {
+        id: "connection",
+        models: [
+          { publicId: "model-a", aliases: ["FriendlyModel"] },
+          { publicId: "model-b" },
+        ],
+      }
+      view[`${config.prefix}Search`] = "friendlymodel"
+      const filtered = view[config.filter] as AliasModel[]
+      expect(filtered.map((model) => model.publicId)).toEqual(["model-a"])
+    })
+
+    test("saved aliases remain visible when the alias editor is closed", () => {
+      const html = readFileSync(config.html, "utf8").replace(/\s+/g, " ")
+      expect(html).toContain(
+        `x-show="${config.prefix}EditingId !== m.publicId && ((m.aliases || []).length > 0 || ${config.prefix}AliasFor === m.publicId)"`,
+      )
+      expect(html).toContain(`x-show="${config.prefix}AliasFor === m.publicId"`)
+      expect(html).toContain("t('connections.renameModel')")
     })
 
     test("alias editor and rename remain mutually exclusive", () => {
