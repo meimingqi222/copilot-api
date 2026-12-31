@@ -44,6 +44,7 @@ import type {
   ProviderConnection,
 } from "~/lib/provider-connections"
 import {
+  RIVER_API_BASE_URL,
   RIVER_ANTHROPIC_BETA,
   RIVER_ANTHROPIC_VERSION,
   RIVER_MESSAGES_THINKING,
@@ -54,6 +55,7 @@ import {
   riverUserAgent,
 } from "~/services/river/constants"
 import { riverBuildOf } from "~/services/oauth/river"
+import { readSettingString } from "~/services/oauth/token-response"
 import { collectResponsesFromEventStream } from "~/services/responses/sse-collector"
 import type { AnthropicMessagesPayload } from "./anthropic/types"
 import { discoverJsonModels, discoveredModelMappings } from "./discover-models"
@@ -91,6 +93,17 @@ function buildRiverHeaders(
     setHeader(headers, "User-Agent", riverUserAgent(riverBuildOf(connection)))
   }
   return headers
+}
+
+/**
+ * 上游基址：OAuth 连接把 baseUrl 写在 metadata.settings 里（顶层
+ * connection.baseUrl 为空串，见 applyOAuthConnectionSettings），管理员在
+ * 连接上显式改过顶层 baseUrl 时以顶层为准，最后回落官方常量。
+ */
+function riverBaseUrl(connection: ProviderConnection): string {
+  const top = connection.baseUrl?.trim()
+  if (top) return top
+  return readSettingString(connection, "baseUrl") ?? RIVER_API_BASE_URL
 }
 
 /** 模型清单里记的 `owned_by`（ModelMapping.vendor），缺省 undefined。 */
@@ -308,7 +321,7 @@ async function createRiverResponses(
     : {}),
   }
   const response = await fetch(
-    joinUrl(connection.baseUrl, "/responses"),
+    joinUrl(riverBaseUrl(connection), "/responses"),
     connectionFetchInit(connection, {
       method: "POST",
       headers: buildRiverHeaders(connection, credential),
@@ -362,7 +375,7 @@ async function createRiverMessages(
     riverAnthropicBeta(ctx?.forwardedHeaders?.["anthropic-beta"]),
   )
   const response = await fetch(
-    joinUrl(connection.baseUrl, "/messages"),
+    joinUrl(riverBaseUrl(connection), "/messages"),
     connectionFetchInit(connection, {
       method: "POST",
       headers,
@@ -399,7 +412,9 @@ export const riverNativeAdapter: ProtocolAdapter = {
 
   async discoverModels({ connection, credential, signal }) {
     const body = (await discoverJsonModels({
-      connection,
+      // discoverJsonModels 读顶层 connection.baseUrl；OAuth 连接的基址在
+      // settings 里，这里先解析好再交给它。
+      connection: { ...connection, baseUrl: riverBaseUrl(connection) },
       credential,
       signal,
       headers: buildRiverHeaders(connection, credential),

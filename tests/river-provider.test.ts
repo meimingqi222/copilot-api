@@ -456,6 +456,43 @@ describe("river adapter camouflage", () => {
     expect(models[0]?.vendor).toBe("river")
     expect(models[0]?.efforts).toEqual(["low", "high", "max"])
   })
+
+  test("OAuth connections keep baseUrl in settings; empty top-level baseUrl still resolves", async () => {
+    // ccs 上 OAuth 连接落盘的顶层 baseUrl 是空串，基址在 metadata.settings.baseUrl。
+    const connection = fixtureConnection()
+    connection.baseUrl = ""
+    connection.metadata = {
+      provider: "river",
+      settings: { baseUrl: "https://services.river.ai/river-pilot/v1" },
+    }
+    const urls: Array<string> = []
+    globalThis.fetch = (async (input: unknown) => {
+      const url = String(input)
+      urls.push(url)
+      if (url.endsWith("/models"))
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      return sseResponse(RESPONSES_SSE)
+    }) as typeof fetch
+    const createResponses = riverNativeAdapter.createResponses!
+    await createResponses({
+      target: targetFor(connection, "moonshotai/Kimi-K3.1-Pro"),
+      connection,
+      credential: connection.credentials[0],
+      payload: { model: "ignored", input: "hello", stream: true },
+      ctx: { conversationScopeId: "thread-42" },
+    })
+    expect(urls[0]).toBe("https://services.river.ai/river-pilot/v1/responses")
+
+    const discovered = await riverNativeAdapter.discoverModels!({
+      connection,
+      credential: connection.credentials[0],
+    })
+    expect(urls[1]).toBe("https://services.river.ai/river-pilot/v1/models")
+    expect(discovered).toEqual([])
+  })
 })
 
 describe("river quota allowance", () => {
