@@ -18,6 +18,7 @@ import type {
   QuotaWindow,
 } from "~/lib/quota/types"
 import { oauthFetch } from "~/services/oauth/fetch"
+import { ensureOAuthConnectionAccessToken } from "~/services/oauth/ensure-access-token"
 import { riverBuildOf } from "~/services/oauth/river"
 import { RIVER_LIMITS_URL, riverUserAgent } from "~/services/river/constants"
 
@@ -72,7 +73,10 @@ export async function fetchRiverQuota(
     throw new Error("fetchRiverQuota requires a River OAuth connection")
   }
   const credential = connection.credentials[0]
-  const accessToken = credential?.value
+  const accessToken =
+    credential ?
+      await ensureOAuthConnectionAccessToken(connection, credential)
+    : undefined
   if (!accessToken) {
     return {
       fetchedAt: Date.now(),

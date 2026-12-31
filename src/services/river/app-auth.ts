@@ -153,6 +153,9 @@ export async function riverAppRefreshTokenIfRotated(
   signInId: string | undefined,
   ourRefreshToken: string | undefined,
 ): Promise<string | undefined> {
+  // 只有从本机应用导入的会话（带 sign_in_id）才与应用共享轮换；OAuth 独立
+  // 登录的连接没有会话 id，不能按 issuer 认领本机应用那份登录。
+  if (!signInId) return undefined
   const app = await readRiverAppCredentials(signInId)
   if (!app?.refreshToken || app.refreshToken === ourRefreshToken) {
     return undefined

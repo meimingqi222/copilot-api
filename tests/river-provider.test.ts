@@ -8,6 +8,7 @@ import type {
   ProviderConnection,
   RouteTarget,
 } from "~/lib/provider-connections"
+import { getMutableProviderConnection } from "~/lib/provider-connections"
 import { riverAllowance } from "~/lib/quota/fetchers/river"
 import {
   buildRiverAuthUrl,
@@ -26,6 +27,9 @@ import {
 } from "~/services/river/app-auth"
 import { RIVER_DEFAULT_BUILD, riverUserAgent } from "~/services/river/constants"
 import { generatePkceCodes, generateOAuthState } from "~/services/oauth/pkce"
+import { cancelAllOAuthRefreshTimers } from "~/services/oauth/refresh-scheduler"
+
+import { setTestConnections } from "./helpers/set-connections"
 
 const originalFetch = globalThis.fetch
 
@@ -33,6 +37,8 @@ afterEach(() => {
   globalThis.fetch = originalFetch
   setRiverAppSignInPathForTest(undefined)
   setRiverAppBuildIdForTest(undefined)
+  setTestConnections([])
+  cancelAllOAuthRefreshTimers()
 })
 
 function fixtureConnection(): ProviderConnection {
@@ -494,6 +500,71 @@ describe("river adapter camouflage", () => {
     })
     expect(urls[1]).toBe("https://services.river.ai/river-pilot/v1/models")
     expect(discovered).toEqual([])
+  })
+
+  test("401 forces one token refresh and retries with the new bearer", async () => {
+    const connection = fixtureConnection()
+    connection.baseUrl = ""
+    connection.metadata = {
+      provider: "river",
+      settings: { baseUrl: "https://services.river.ai/river-pilot/v1" },
+    }
+    connection.credentials[0].value = "old-token"
+    connection.credentials[0].context = {
+      refreshToken: "river-refresh",
+      expiresAt: Date.now() + 3_600_000,
+    }
+    setTestConnections([connection])
+    const calls: Array<{ url: string; auth?: string }> = []
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input)
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      calls.push({ url, auth: headers.Authorization })
+      if (url === "https://services.river.ai/river-pilot/oauth/token") {
+        return new Response(
+          JSON.stringify({
+            access_token: "new-token",
+            refresh_token: "rotated-refresh",
+            expires_in: 900,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
+      if (headers.Authorization === "Bearer old-token") {
+        return new Response(
+          JSON.stringify({
+            error: { code: "invalid_token", message: "expired" },
+          }),
+          { status: 401, headers: { "content-type": "application/json" } },
+        )
+      }
+      return sseResponse(RESPONSES_SSE)
+    }) as typeof fetch
+    const live = getMutableProviderConnection(connection.id)
+    if (!live) throw new Error("connection not registered")
+    const createResponses = riverNativeAdapter.createResponses!
+    await createResponses({
+      target: targetFor(live, "moonshotai/Kimi-K3.1-Pro"),
+      connection: live,
+      credential: live.credentials[0],
+      payload: { model: "ignored", input: "hi", stream: true },
+      ctx: { conversationScopeId: "thread-42" },
+    })
+    expect(calls).toEqual([
+      {
+        url: "https://services.river.ai/river-pilot/v1/responses",
+        auth: "Bearer old-token",
+      },
+      {
+        url: "https://services.river.ai/river-pilot/oauth/token",
+        auth: undefined,
+      },
+      {
+        url: "https://services.river.ai/river-pilot/v1/responses",
+        auth: "Bearer new-token",
+      },
+    ])
+    expect(live.credentials[0].value).toBe("new-token")
   })
 })
 

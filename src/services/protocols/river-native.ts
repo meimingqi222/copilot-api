@@ -55,6 +55,7 @@ import {
   riverUserAgent,
 } from "~/services/river/constants"
 import { riverBuildOf } from "~/services/oauth/river"
+import { ensureOAuthConnectionAccessToken } from "~/services/oauth/ensure-access-token"
 import { readSettingString } from "~/services/oauth/token-response"
 import { collectResponsesFromEventStream } from "~/services/responses/sse-collector"
 import type { AnthropicMessagesPayload } from "./anthropic/types"
@@ -87,13 +88,15 @@ import type {
 function buildRiverHeaders(
   connection: ProviderConnection,
   credential: ApiCredential,
+  accessToken?: string,
 ): Record<string, string> {
   const headers = buildBaseHeaders(connection, credential)
   // OAuth 连接的 credential.authMode 是 "header"（createOAuthConnection），
   // buildBaseHeaders 会原样写 `Authorization: <token>`；River 只认
   // `Authorization: Bearer <token>`（守护进程 auth = "bearer"），必须补前缀。
-  if (credential.value) {
-    setHeader(headers, "Authorization", `Bearer ${credential.value}`)
+  const token = accessToken ?? credential.value
+  if (token) {
+    setHeader(headers, "Authorization", `Bearer ${token}`)
   }
   if (!getHeader(headers, "user-agent")) {
     setHeader(headers, "User-Agent", riverUserAgent(riverBuildOf(connection)))
@@ -110,6 +113,54 @@ function riverBaseUrl(connection: ProviderConnection): string {
   const top = connection.baseUrl?.trim()
   if (top) return top
   return readSettingString(connection, "baseUrl") ?? RIVER_API_BASE_URL
+}
+
+/**
+ * 发一条 River POST：access token 由 ensureOAuthConnectionAccessToken 取
+ * （临近过期会先刷新）；上游回 401 时强制刷新一次再重发。和 raccoon /
+ * astudio 等 OAuth 适配器同一套，避免一次 401 就被 dispatch 记成
+ * auth_error 把整条连接锁死。
+ */
+async function postRiver(
+  params: {
+    connection: ProviderConnection
+    credential: ApiCredential
+    signal?: AbortSignal
+  },
+  path: string,
+  body: object,
+  decorate?: (headers: Record<string, string>) => void,
+): Promise<Response> {
+  const { connection, credential, signal } = params
+  const url = joinUrl(riverBaseUrl(connection), path)
+  const send = (accessToken: string | undefined) => {
+    const headers = buildRiverHeaders(connection, credential, accessToken)
+    decorate?.(headers)
+    return fetch(
+      url,
+      connectionFetchInit(connection, {
+        method: "POST",
+        headers,
+        body: serializeUpstreamBody(body),
+        signal,
+      }),
+    )
+  }
+  const token = await ensureOAuthConnectionAccessToken(connection, credential)
+  let response = await send(token)
+  if (response.status === 401 && token) {
+    signal?.throwIfAborted()
+    const renewed = await ensureOAuthConnectionAccessToken(
+      connection,
+      credential,
+      { forceRefresh: true, failedAccessToken: token },
+    )
+    if (renewed && renewed !== token) {
+      await response.body?.cancel().catch(() => {})
+      response = await send(renewed)
+    }
+  }
+  return response
 }
 
 /** 模型清单里记的 `owned_by`（ModelMapping.vendor），缺省 undefined。 */
@@ -293,7 +344,7 @@ function riverEndpointsForModel(
 async function createRiverResponses(
   params: AdapterParams<ResponsesPayload>,
 ): Promise<AdapterResponsesResult> {
-  const { target, connection, credential, payload, signal, ctx } = params
+  const { target, connection, credential, payload, ctx } = params
   const owner = riverOwnerOf(connection, target.upstreamModelId)
   const promptCacheKey =
     owner === "meta" ? RIVER_META_CACHE_KEY : (
@@ -326,15 +377,7 @@ async function createRiverResponses(
       }
     : {}),
   }
-  const response = await fetch(
-    joinUrl(riverBaseUrl(connection), "/responses"),
-    connectionFetchInit(connection, {
-      method: "POST",
-      headers: buildRiverHeaders(connection, credential),
-      body: serializeUpstreamBody(upstreamPayload),
-      signal,
-    }),
-  )
+  const response = await postRiver(params, "/responses", upstreamPayload)
   if (!response.ok) {
     await handleUpstreamFailure(
       response,
@@ -363,7 +406,7 @@ async function createRiverResponses(
 async function createRiverMessages(
   params: AdapterParams<AnthropicMessagesPayload>,
 ): Promise<AdapterMessagesResult> {
-  const { target, connection, credential, payload, signal, ctx } = params
+  const { target, credential, payload, ctx } = params
   const upstreamPayload: AnthropicMessagesPayload = {
     ...payload,
     model: target.upstreamModelId,
@@ -373,21 +416,18 @@ async function createRiverMessages(
     // 守护进程恒流式；客户端要非流式时在下面聚合回整包。
     stream: true,
   }
-  const headers = buildRiverHeaders(connection, credential)
-  setHeader(headers, "anthropic-version", RIVER_ANTHROPIC_VERSION)
-  setHeader(
-    headers,
-    "anthropic-beta",
-    riverAnthropicBeta(ctx?.forwardedHeaders?.["anthropic-beta"]),
-  )
-  const response = await fetch(
-    joinUrl(riverBaseUrl(connection), "/messages"),
-    connectionFetchInit(connection, {
-      method: "POST",
-      headers,
-      body: serializeUpstreamBody(upstreamPayload),
-      signal,
-    }),
+  const response = await postRiver(
+    params,
+    "/messages",
+    upstreamPayload,
+    (headers) => {
+      setHeader(headers, "anthropic-version", RIVER_ANTHROPIC_VERSION)
+      setHeader(
+        headers,
+        "anthropic-beta",
+        riverAnthropicBeta(ctx?.forwardedHeaders?.["anthropic-beta"]),
+      )
+    },
   )
   if (!response.ok) {
     await handleUpstreamFailure(
@@ -417,13 +457,14 @@ export const riverNativeAdapter: ProtocolAdapter = {
   protocol: "river-native",
 
   async discoverModels({ connection, credential, signal }) {
+    const token = await ensureOAuthConnectionAccessToken(connection, credential)
     const body = (await discoverJsonModels({
       // discoverJsonModels 读顶层 connection.baseUrl；OAuth 连接的基址在
       // settings 里，这里先解析好再交给它。
       connection: { ...connection, baseUrl: riverBaseUrl(connection) },
       credential,
       signal,
-      headers: buildRiverHeaders(connection, credential),
+      headers: buildRiverHeaders(connection, credential, token),
       providerLabel: "river-native",
     })) as { data?: Array<RiverModelRow> }
     if (!Array.isArray(body.data)) return []
