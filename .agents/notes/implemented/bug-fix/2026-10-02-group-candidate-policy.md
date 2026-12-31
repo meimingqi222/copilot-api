@@ -36,7 +36,11 @@ Smart/usage groups can now choose a different connection despite its ordinary pr
 - `tests/routing-group-policy.test.ts::affinity keeps an answering account until spent, then releases it`
 - `tests/routing-group-policy.test.ts::repeated failover preserves the whole group and its policy`
 - `tests/routing-group-policy.test.ts::WS group rotation follows group policy across protocols`
-- `tests/responses-ws-route.test.ts::WS /v1/responses fails over a relay 5xx to a %s connection`
+- `tests/responses-ws-route.test.ts::WS /v1/responses fails over a relay %s to a %s connection`
+
+  A relay can also return HTTP 200, then report model unavailability after
+  keepalives. Flushing that prefix committed the failed turn before rotation.
+  Discard it only for retryable failures before any output or socket commit.
 - `tests/routing-groups-admission.test.ts::smart admission uses the selected credential and that member's suffixes and trace`
 - `tests/routing-groups-admission.test.ts::a large request follows the rule's member`
 

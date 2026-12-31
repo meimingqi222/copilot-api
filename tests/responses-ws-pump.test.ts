@@ -239,6 +239,33 @@ describe("Responses WebSocket pump", () => {
     expect(result.firstContentAt).toBeUndefined()
   })
 
+  test("forwards failures after output and non-retryable request errors unchanged", async () => {
+    const delta = { type: "response.output_text.delta", delta: "partial" }
+    const failure = {
+      type: "response.failed",
+      response: { error: { type: "server_error" } },
+    }
+    for (const frames of [
+      [delta, failure],
+      [
+        {
+          ...failure,
+          response: { ...failure.response, output_text: "partial" },
+        },
+      ],
+      [{ type: "error", error: { type: "invalid_request_error" } }],
+    ]) {
+      const sent: string[] = []
+      const data = frames.map((frame) => JSON.stringify(frame))
+      await pumpWithLeadingBuffer(
+        { readyState: 1, send: (value) => sent.push(String(value)) },
+        eventStream(data.map((value) => ({ data: value }))),
+        { onCommit() {} },
+      )
+      expect(sent).toEqual(data)
+    }
+  })
+
   test("uses terminal output as the first-observed-content fallback", async () => {
     const result = await pumpWithLeadingBuffer(
       { readyState: 1, send() {} },

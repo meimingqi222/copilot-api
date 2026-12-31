@@ -1205,14 +1205,15 @@ const messagesFallbackBody = () =>
     .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
     .join("")
 
-// A relay 5xx before any output must rotate to whatever else serves the model,
+// A relay failure before any output must rotate to whatever else serves the model,
 // including Chat-only and Messages-only upstreams.
 test.each([
-  ["openai-compatible", chatFallbackBody],
-  ["anthropic-compatible", messagesFallbackBody],
+  ["520", "openai-compatible", chatFallbackBody],
+  ["520", "anthropic-compatible", messagesFallbackBody],
+  ["response.failed", "openai-compatible", chatFallbackBody],
 ] as const)(
-  "WS /v1/responses fails over a relay 5xx to a %s connection",
-  async (fallbackProtocol, fallbackBody) => {
+  "WS /v1/responses fails over a relay %s to a %s connection",
+  async (failure, fallbackProtocol, fallbackBody) => {
     setTestAccounts([])
     const endpoint = (id: string, protocol: string, priority: number) =>
       upsertProviderConnection({
@@ -1243,11 +1244,31 @@ test.each([
           },
         ],
       })
-    endpoint("relay-ws", "openai-responses-compatible", 1)
+    endpoint(
+      "relay-ws",
+      failure === "520" ? "openai-responses-compatible" : "openkodo-native",
+      1,
+    )
     endpoint("fallback-ws", fallbackProtocol, 2)
+    const failed = JSON.stringify({
+      type: "response.failed",
+      response: {
+        status: "failed",
+        output: [],
+        error: {
+          message:
+            "This model is unavailable right now. Please retry in a moment or switch models.",
+        },
+      },
+    })
     const fetchMock = mock((url: string, _init?: RequestInit) =>
       String(url).includes("relay-ws.invalid") ?
-        new Response("error code: 520", { status: 520 })
+        failure === "520" ?
+          new Response("error code: 520", { status: 520 })
+        : new Response(
+            'data: {"type":"ping"}\n\n'.repeat(18) + `data: ${failed}\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
+          )
       : new Response(fallbackBody(), {
           status: 200,
           headers: { "content-type": "text/event-stream" },
@@ -1276,6 +1297,8 @@ test.each([
           error?: { message?: string }
         }
         types.push(message.type)
+        expect(message.type).not.toBe("ping")
+        expect(message.type).not.toBe("response.failed")
         if (message.type === "error") throw new Error(message.error?.message)
         if (message.type === "response.completed") break
       }

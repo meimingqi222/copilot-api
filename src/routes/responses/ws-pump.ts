@@ -7,6 +7,10 @@ import { ClientAbortError } from "~/lib/request-lifecycle"
 import { HTTPError } from "~/lib/error"
 import { publicUsageData } from "~/lib/public-usage"
 import { detectResponsesStreamError } from "~/services/protocols/shared"
+import {
+  extractWsErrorMessage,
+  extractWsErrorStatus,
+} from "~/services/responses/upstream-ws-error"
 
 import {
   TERMINAL_RESPONSE_TYPES,
@@ -148,6 +152,30 @@ export async function pumpWithLeadingBuffer(
         const terminalResponse = parsed.response as ResponsesResponse
         completedResponse = terminalResponse
         if (hasResponsesOutput(terminalResponse)) markOutputObserved()
+      }
+      // An HTTP 200 relay can still fail after keepalives. Let WS rotation
+      // discard that prefix, but never replay partial output or tool calls.
+      if (
+        !state.committed
+        && !outputObserved
+        && (type === "response.failed" || type === "error")
+      ) {
+        const message = extractWsErrorMessage(parsed)
+        const status =
+          /this model is unavailable right now/i.test(message) ? 503 : (
+            extractWsErrorStatus(parsed)
+          )
+        if (
+          status === 401
+          || status === 429
+          || (status >= 500 && status <= 599)
+        ) {
+          throw new HTTPError(
+            message,
+            new Response(null, { status }),
+            event.data,
+          )
+        }
       }
     }
     if (!TERMINAL_RESPONSE_TYPES.has(type) && meaningfulOutput)
