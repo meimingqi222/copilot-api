@@ -16,6 +16,7 @@ import {
 } from "~/services/oauth/river"
 import { riverAccountCreation } from "~/services/providers/account-creation/river"
 import { riverNativeAdapter } from "~/services/protocols/river-native"
+import { clearStatelessTranscriptsForTest } from "~/services/protocols/openai-responses-transcript"
 import type { ResponsesPayload } from "~/services/protocols/responses/types"
 import {
   readRiverAppBuildId,
@@ -39,6 +40,7 @@ afterEach(() => {
   setRiverAppBuildIdForTest(undefined)
   setTestConnections([])
   cancelAllOAuthRefreshTimers()
+  clearStatelessTranscriptsForTest()
 })
 
 function fixtureConnection(): ProviderConnection {
@@ -196,7 +198,6 @@ describe("river adapter camouflage", () => {
         model: "ignored",
         input: "hello",
         stream: false,
-        previous_response_id: "resp-prev",
         reasoning: { effort: "high" },
         // 客户端自带的其它字段：白名单重建后不应出现在发往 River 的 body 里
         temperature: 0.5,
@@ -576,6 +577,105 @@ describe("river adapter camouflage", () => {
       },
     ])
     expect(live.credentials[0].value).toBe("new-token")
+  })
+
+  test("WS incremental turn replays the local transcript without previous_response_id", async () => {
+    const connection = fixtureConnection()
+    connection.models = [
+      {
+        publicId: "moonshotai/Kimi-K3.1-Pro",
+        upstreamId: "moonshotai/Kimi-K3.1-Pro",
+        vendor: "river",
+        endpoints: ["responses"],
+        enabled: true,
+      },
+    ]
+    const bodies: Array<Record<string, unknown>> = []
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+      return sseResponse(RESPONSES_SSE)
+    }) as typeof fetch
+    const ctx = {
+      transcriptScopeId: "user:river-test",
+      downstreamWebsocket: true,
+      executionSessionId: "ws-sess-1",
+    }
+    const createResponses = riverNativeAdapter.createResponses!
+    const first = await createResponses({
+      target: targetFor(connection, "moonshotai/Kimi-K3.1-Pro"),
+      connection,
+      credential: connection.credentials[0]!,
+      payload: {
+        model: "ignored",
+        input: [
+          {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "first" }],
+          },
+        ],
+        stream: true,
+        store: false,
+      },
+      ctx,
+    })
+    // 消费流让转录本记下这一轮的 response id 与 output
+    for await (const _event of first.response as AsyncIterable<unknown>) {
+      void _event
+    }
+    await createResponses({
+      target: targetFor(connection, "moonshotai/Kimi-K3.1-Pro"),
+      connection,
+      credential: connection.credentials[0]!,
+      payload: {
+        model: "ignored",
+        input: [
+          {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "second" }],
+          },
+        ],
+        stream: false,
+        store: false,
+        previous_response_id: "resp-1",
+      },
+      ctx,
+    })
+    expect(bodies).toHaveLength(2)
+    const sent = bodies[1] as {
+      input: Array<Record<string, unknown>>
+      previous_response_id?: unknown
+    }
+    expect(sent.previous_response_id).toBeUndefined()
+    // 第一轮 input + 第一轮 output（assistant 消息）+ 第二轮增量
+    expect(sent.input).toHaveLength(3)
+    const texts = sent.input.map((item) => JSON.stringify(item))
+    expect(texts[0]).toContain("first")
+    expect(texts[1]).toContain("hi")
+    expect(texts[2]).toContain("second")
+  })
+
+  test("previous_response_id without local history asks the client to replay in full", async () => {
+    const connection = fixtureConnection()
+    globalThis.fetch = (async () => {
+      throw new Error("upstream must not be called")
+    }) as unknown as typeof fetch
+    const createResponses = riverNativeAdapter.createResponses!
+    await expect(
+      createResponses({
+        target: targetFor(connection, "moonshotai/Kimi-K3.1-Pro"),
+        connection,
+        credential: connection.credentials[0]!,
+        payload: {
+          model: "ignored",
+          input: "delta only",
+          stream: true,
+          store: false,
+          previous_response_id: "resp-missing",
+        },
+      }),
+    ).rejects.toThrow("previous_response_not_found")
   })
 })
 

@@ -60,6 +60,11 @@ import { readSettingString } from "~/services/oauth/token-response"
 import { collectResponsesFromEventStream } from "~/services/responses/sse-collector"
 import type { AnthropicMessagesPayload } from "./anthropic/types"
 import { discoverJsonModels, discoveredModelMappings } from "./discover-models"
+import { planResponsesContinuation } from "./openai-responses-continuation"
+import {
+  recordStatelessTranscript,
+  snoopResponsesStreamForTranscript,
+} from "./openai-responses-transcript"
 import type {
   CopilotStreamEventLike,
   ResponsesPayload,
@@ -375,26 +380,37 @@ async function createRiverResponses(
   params: AdapterParams<ResponsesPayload>,
 ): Promise<AdapterResponsesResult> {
   const { target, connection, credential, payload, ctx } = params
+  // River 上游无状态（恒 store:false、不认 previous_response_id），但 WS 客户端
+  // （Maka/Codex）会用 previous_response_id 只发增量。沿用无状态 Responses 的
+  // 续接：从本地 transcript 补全整段历史，再按官方白名单重建 body 发出；
+  // 增量请求缺本地历史时抛 LocalResponsesHistoryError，让客户端整段重发。
+  const plan = planResponsesContinuation({
+    connection,
+    credential,
+    payload: { ...payload, store: false },
+    ctx,
+  })
+  const request = plan.payload
   const owner = riverOwnerOf(connection, target.upstreamModelId)
   const promptCacheKey =
     owner === "meta" ? RIVER_META_CACHE_KEY : (
-      (payload.prompt_cache_key
+      (request.prompt_cache_key
       ?? ctx?.conversationScopeId
       ?? ctx?.transcriptScopeId)
     )
-  const effort = riverEffort(payload.reasoning?.effort, owner)
+  const effort = riverEffort(request.reasoning?.effort, owner)
   // 官方白名单重建（responses.rs body_for 的全部字段，按守护进程的参数处理）。
   // 只属于 River 这条线：其它 provider 的 adapter 不做重建，仍透传客户端 payload。
   const upstreamPayload: ResponsesPayload = {
     model: target.upstreamModelId,
-    input: shapeRiverInput(payload.input, owner),
-    instructions: payload.instructions ?? "",
-    tools: payload.tools ?? [],
+    input: shapeRiverInput(request.input, owner),
+    instructions: request.instructions ?? "",
+    tools: request.tools ?? [],
     store: false,
     // 官方 include 只有这一项（hosted search 时再加 sources，本层不做）。
     include: [...RIVER_RESPONSES_INCLUDE],
-    parallel_tool_calls: payload.parallel_tool_calls ?? true,
-    tool_choice: payload.tool_choice ?? "auto",
+    parallel_tool_calls: request.parallel_tool_calls ?? true,
+    tool_choice: request.tool_choice ?? "auto",
     // 守护进程恒流式；客户端要非流式时在下面聚合回整包。
     stream: true,
     ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
@@ -420,16 +436,26 @@ async function createRiverResponses(
     response,
     detectResponsesStreamError,
   )) as unknown as AsyncIterable<CopilotStreamEventLike>
+  const record = plan.record
   if (payload.stream) {
     return {
       credentialId: credential.id,
-      response: stream,
+      response:
+        record ? snoopResponsesStreamForTranscript(stream, record) : stream,
     } satisfies AdapterResponsesResult
   }
   const body = (await collectResponsesFromEventStream(
     stream,
     target.upstreamModelId,
   )) as ResponsesResponse
+  const responseId = typeof body.id === "string" ? body.id.trim() : ""
+  if (record && responseId && body.status !== "failed") {
+    recordStatelessTranscript({
+      ...record,
+      responseId,
+      output: Array.isArray(body.output) ? body.output : [],
+    })
+  }
   return { credentialId: credential.id, response: body }
 }
 
