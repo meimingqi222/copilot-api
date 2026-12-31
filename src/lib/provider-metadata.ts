@@ -32,6 +32,7 @@ import { providerMetadata as openkodoMetadata } from "~/lib/provider-descriptors
 import { providerMetadata as qoderMetadata } from "~/lib/provider-descriptors/qoder"
 import { providerMetadata as qoderCnMetadata } from "~/lib/provider-descriptors/qoder-cn"
 import { providerMetadata as raccoonMetadata } from "~/lib/provider-descriptors/raccoon"
+import { providerMetadata as riverMetadata } from "~/lib/provider-descriptors/river"
 import { providerMetadata as stepfunMetadata } from "~/lib/provider-descriptors/stepfun"
 import { providerMetadata as traeCnMetadata } from "~/lib/provider-descriptors/trae-cn"
 import { providerMetadata as traeGlobalMetadata } from "~/lib/provider-descriptors/trae-global"
@@ -84,6 +85,7 @@ export const PROVIDER_METADATA_ENTRIES = [
   geminiAppMetadata,
   openkodoMetadata,
   fireworksNexusMetadata,
+  riverMetadata,
 ] as const
 
 export const PROVIDER_METADATA = createProviderMetadataCatalog(

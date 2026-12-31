@@ -33,6 +33,8 @@ export interface AnthropicMessagesPayload {
     | {
         type: "adaptive"
         display?: "summarized" | "omitted"
+        /** 与 beta `thinking-binding-controls-2026-08-01` 配套的块绑定策略。 */
+        block_binding?: { prefix_mismatch_behavior?: string }
       }
     | {
         type: "disabled"

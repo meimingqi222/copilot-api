@@ -760,6 +760,14 @@ const i18n = {
         "导入服务器上的 Kiro CLI 或 Kiro IDE 登录",
       "accounts.provider.kiro.importCliHint":
         "跳过浏览器登录：读取服务器上 kiro-cli 的数据库或 Kiro IDE 的 ~/.aws/sso/cache/kiro-auth-token.json；刷新后的 token 会写回原处。",
+      "accounts.provider.river": "River",
+      "accounts.provider.river.name": "River",
+      "accounts.provider.river.hint":
+        "用 River Pilot（River）托管账号：浏览器登录走 River OAuth（PKCE），也可导入本机 River Pilot 应用的登录。上游请求带 River Pilot 守护进程同款 User-Agent 与参数口径；access token 约 15 分钟，自动轮换刷新。",
+      "accounts.provider.river.importCli":
+        "导入本机 River Pilot 应用的 River 登录",
+      "accounts.provider.river.importCliHint":
+        "跳过浏览器登录：读取本机 River Pilot 的 sign-ins/river.json；双方共享同一个轮换 refresh token，刷新后会写回原处。",
       "accounts.provider.aws-quick": "Amazon Quick",
       "accounts.provider.aws-quick.name": "Amazon Quick",
       "accounts.provider.aws-quick.hint":
@@ -3198,6 +3206,14 @@ const i18n = {
         "Import the Kiro CLI or Kiro IDE sign-in on this server",
       "accounts.provider.kiro.importCliHint":
         "Skips the browser sign-in: reads kiro-cli's database or Kiro IDE's ~/.aws/sso/cache/kiro-auth-token.json on this server, and writes refreshed tokens back.",
+      "accounts.provider.river": "River",
+      "accounts.provider.river.name": "River",
+      "accounts.provider.river.hint":
+        "Use a River Pilot (River) hosted account: browser sign-in uses River OAuth (PKCE), or import the local River Pilot app sign-in. Upstream requests carry the River Pilot daemon's User-Agent and parameter shape; access tokens last ~15 minutes and rotate automatically.",
+      "accounts.provider.river.importCli":
+        "Import the local River Pilot app's River sign-in",
+      "accounts.provider.river.importCliHint":
+        "Skips the browser sign-in: reads this machine's River Pilot sign-ins/river.json; both sides share one rotating refresh token, refreshed tokens are written back.",
       "accounts.provider.aws-quick": "Amazon Quick",
       "accounts.provider.aws-quick.name": "Amazon Quick",
       "accounts.provider.aws-quick.hint":

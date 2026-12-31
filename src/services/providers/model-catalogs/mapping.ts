@@ -18,5 +18,6 @@ export function toModelMappings(
     enabled: true,
     pickerEnabled: entry.pickerEnabled ?? true,
     endpoints: endpointsFromSupported(entry.supportedEndpoints),
+    ...(entry.efforts ? { efforts: entry.efforts } : {}),
   }))
 }

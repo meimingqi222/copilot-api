@@ -43,6 +43,7 @@ import { getMeooModule } from "~/services/providers/modules/meoo"
 import { getRaccoonModule } from "~/services/providers/modules/raccoon"
 import { getWpsLingxiModule } from "~/services/providers/modules/wps-lingxi"
 import { getStepfunModule } from "~/services/providers/modules/stepfun"
+import { getRiverModule } from "~/services/providers/modules/river"
 import { getAwsQuickModule } from "~/services/providers/modules/aws-quick"
 
 // Factories keep registration independent of module import order.
@@ -87,6 +88,7 @@ const modules: Record<ProviderId, () => ProviderModule> = {
   "gemini-app": getGeminiAppModule,
   openkodo: getOpenKodoModule,
   "fireworks-nexus": getFireworksNexusModule,
+  river: getRiverModule,
 }
 
 export function listBuiltinProviderModules(): Array<ProviderModule> {
