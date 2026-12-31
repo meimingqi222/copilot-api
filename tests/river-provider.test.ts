@@ -616,7 +616,7 @@ describe("river adapter camouflage", () => {
         ],
         stream: true,
         store: false,
-      },
+      } as unknown as ResponsesPayload,
       ctx,
     })
     // 消费流让转录本记下这一轮的 response id 与 output
@@ -639,7 +639,7 @@ describe("river adapter camouflage", () => {
         stream: false,
         store: false,
         previous_response_id: "resp-1",
-      },
+      } as unknown as ResponsesPayload,
       ctx,
     })
     expect(bodies).toHaveLength(2)
