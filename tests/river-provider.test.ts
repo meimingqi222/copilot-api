@@ -320,6 +320,16 @@ describe("river adapter camouflage", () => {
         // 模型档位只有 low/high/max：官方把表外档位落到 high
         reasoning: { effort: "minimal", summary: "detailed" },
         input: [
+          // 网关不接受的 hosted/服务端工具记录：整理时整条丢掉
+          {
+            type: "web_search_call",
+            id: "ws_1",
+            status: "completed",
+            action: { type: "search", query: "x" },
+          },
+          { type: "local_shell_call", call_id: "c0", action: {} },
+          { type: "image_generation_call", id: "ig_1", result: "x" },
+          { type: "anthropic_block", block: {} },
           {
             id: "msg_dev",
             type: "message",
@@ -368,6 +378,7 @@ describe("river adapter camouflage", () => {
     expect(body.reasoning).toEqual({ effort: "high", summary: "auto" })
     expect(body.instructions).toBe("")
     expect(body.tools).toEqual([])
+    expect(body.input).toHaveLength(5)
     const [message, call, lateSystem, output, reasoning] = body.input
     // inlineDeveloperAsUser：river owner 的 developer/system 消息改发 user
     expect(message.role).toBe("user")

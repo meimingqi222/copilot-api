@@ -220,6 +220,28 @@ function isRecord(value: unknown): value is InputRecord {
 }
 
 /**
+ * 不能发给 River 的 hosted / 服务端工具记录：官方 input_items 会丢掉 hosted
+ * 记录（web_search_call / anthropic_block / anthropic_pause）；另外 River 网关
+ * 对 local_shell_call、image_generation_call 这类记录直接回 400
+ * invalid_request（实测），一并丢弃。
+ */
+const RIVER_DROPPED_INPUT_TYPES = new Set([
+  "web_search_call",
+  "anthropic_block",
+  "anthropic_pause",
+  "local_shell_call",
+  "image_generation_call",
+  "file_search_call",
+  "computer_call",
+  "computer_call_output",
+  "code_interpreter_call",
+  "mcp_call",
+  "mcp_list_tools",
+  "mcp_approval_request",
+  "mcp_approval_response",
+])
+
+/**
  * 官方 outgoing_annotations：annotations 开启（river Responses dialect 为 true）
  * 时只留带文本偏移（start_index/end_index）的引用，空数组整个去掉。
  */
@@ -252,7 +274,7 @@ function shapeRiverInputItem(
   item: unknown,
   inlineDeveloperAsUser: boolean,
   keepReasoningContent: boolean,
-): unknown {
+): unknown | null {
   if (!isRecord(item)) return item
   // Responses 允许省略 `type` 只写 role 的消息项；官方的 Item::Message 恒带
   // type "message"，这里按消息项处理（否则会漏掉下面这些整理）。
@@ -260,6 +282,7 @@ function shapeRiverInputItem(
     typeof item.type === "string" ? item.type
     : typeof item.role === "string" ? "message"
     : ""
+  if (RIVER_DROPPED_INPUT_TYPES.has(type)) return null
   const next: InputRecord = { ...item }
   delete next.native_step
   if (type === "message" || type === "function_call") delete next.id
@@ -313,9 +336,16 @@ function shapeRiverInput(
   if (!Array.isArray(input)) return input
   const inlineDeveloperAsUser = owner === "river"
   const keepReasoningContent = owner === "river"
-  return input.map((item) =>
-    shapeRiverInputItem(item, inlineDeveloperAsUser, keepReasoningContent),
-  ) as ResponsesPayload["input"]
+  const shaped: Array<unknown> = []
+  for (const item of input) {
+    const next = shapeRiverInputItem(
+      item,
+      inlineDeveloperAsUser,
+      keepReasoningContent,
+    )
+    if (next !== null) shaped.push(next)
+  }
+  return shaped as unknown as ResponsesPayload["input"]
 }
 
 /**
