@@ -38,7 +38,9 @@ afterEach(() => {
 function fixtureConnection(): ProviderConnection {
   const credential: ApiCredential = {
     id: "cred-1",
-    authMode: "bearer",
+    // 真实 OAuth 连接（createOAuthConnection）的 authMode 是 header，
+    // Authorization 前缀要由适配器自己补 Bearer。
+    authMode: "header",
     value: "fixture-access-token",
     enabled: true,
     status: "ready",

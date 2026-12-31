@@ -89,6 +89,12 @@ function buildRiverHeaders(
   credential: ApiCredential,
 ): Record<string, string> {
   const headers = buildBaseHeaders(connection, credential)
+  // OAuth 连接的 credential.authMode 是 "header"（createOAuthConnection），
+  // buildBaseHeaders 会原样写 `Authorization: <token>`；River 只认
+  // `Authorization: Bearer <token>`（守护进程 auth = "bearer"），必须补前缀。
+  if (credential.value) {
+    setHeader(headers, "Authorization", `Bearer ${credential.value}`)
+  }
   if (!getHeader(headers, "user-agent")) {
     setHeader(headers, "User-Agent", riverUserAgent(riverBuildOf(connection)))
   }
