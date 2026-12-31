@@ -1,0 +1,40 @@
+bun test v1.4.4 (38afee6c8)
+
+tests\provider-model-merge.test.ts:
+(pass) mergeDiscoveredModels > 空列表首次发现:保持上游原值(开箱即用) [0.23ms]
+(pass) mergeDiscoveredModels > 非空列表:已存在模型原样保留(含 enabled 与改名) [0.08ms]
+(pass) mergeDiscoveredModels > 非空列表:新发现模型默认禁用并对 picker 隐藏 [0.08ms]
+(pass) mergeDiscoveredModels > discovered 内重复 id 只追加一次 [0.03ms]
+(pass) mergeDiscoveredModels > 用户改名后上游原名不再当新模型加回来 [0.04ms]
+(pass) mergeDiscoveredModels > 用户别名撞上上游 publicId 时不再当新模型加回来 [0.06ms]
+(pass) mergeProviderRefreshedModels > 空列表直接采用上游原值 [0.05ms]
+(pass) mergeProviderRefreshedModels > 用户改名按 upstreamId 保留,上游新字段照单全收 [0.07ms]
+(pass) mergeProviderRefreshedModels > 用户禁用粘性保留,上游新增模型原样加入 [0.04ms]
+(pass) mergeProviderRefreshedModels > 用户别名保留,上游移除的模型被丢弃 [0.02ms]
+(pass) mergeProviderRefreshedModels > 未改名的默认映射跟随上游 publicId [0.04ms]
+(pass) mergeProviderRefreshedModels > 显式改名标记优先于字符串启发式 [0.02ms]
+(pass) mergeProviderRefreshedModels > head 与 hidden pin 共享 opaque upstream 时不互相改写 publicId [0.06ms]
+(pass) normalizeModelAliases > 缺失/非法输入返回 undefined(调用方保持原值) [0.04ms]
+(pass) normalizeModelAliases > 去空去重(大小写不敏感)并截断 [0.04ms]
+(pass) normalizeModelAliases > 空数组表示清空 [0.01ms]
+(pass) renamedByUser 标记 > updateModel 改名打标,改回 upstreamId 清除 [1.47ms]
+(pass) renamedByUser 标记 > 长短 ID 不同的模型改名为上游 ID 后仍能跨重复刷新恢复 [0.46ms]
+366 | 
+367 |       await refreshModelsForConnection(getProviderConnection("river-refresh")!)
+368 | 
+369 |       const stored = getProviderConnection("river-refresh")?.models ?? []
+370 |       expect(stored).toHaveLength(1)
+371 |       expect(stored[0].publicId).toBe("deepseek-v4.1-flash")
+                                       ^
+error: expect(received).toBe(expected)
+
+Expected: "deepseek-v4.1-flash"
+Received: "deepseek-ai/deepseek-v4.1-flash-1214"
+
+      at <anonymous> (D:\code\copilot-refs\copilot-api\tests\provider-model-merge.test.ts:371:34)
+(fail) renamedByUser 标记 > runtime 自己先写回新列表时,改名/开关/别名仍经刷新保留 [3.75ms]
+
+ 18 pass
+ 1 fail
+ 55 expect() calls
+Ran 19 tests across 1 file. [409.00ms]

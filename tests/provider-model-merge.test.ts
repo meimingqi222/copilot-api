@@ -7,9 +7,16 @@ import {
   mergeDiscoveredModels,
   mergeProviderRefreshedModels,
   normalizeModelAliases,
+  setConnectionModels,
   updateModel,
   type ModelMapping,
 } from "~/lib/provider-connections"
+import { refreshModelsForConnection } from "~/lib/utils"
+import { initializeProviderRegistry } from "~/services/providers"
+import {
+  getProviderRuntime,
+  registerProvider,
+} from "~/services/providers/registry"
 
 function model(
   publicId: string,
@@ -310,5 +317,66 @@ describe("renamedByUser 标记", () => {
     stored = getProviderConnection("opaque-conn")?.models?.[0]
     expect(stored?.metadata?.renamedByUser).toBeUndefined()
     expect(stored?.metadata?.providerPublicId).toBeUndefined()
+  })
+
+  test("runtime 自己先写回新列表时,改名/开关/别名仍经刷新保留", async () => {
+    // Repro of the river/minimax regression: OAuth/Copilot runtimes call
+    // setConnectionModels(connection, fresh) inside refreshModels, so merging
+    // `conn.models` after the call merged the fresh list with itself and wiped
+    // the user layer on every 10-minute model refresh.
+    __resetProviderConnectionsForTest()
+    initializeProviderRegistry()
+    const previousRuntime = getProviderRuntime("river")
+    try {
+      await createConnection({
+        id: "river-refresh",
+        name: "river",
+        protocol: "river-native",
+        baseUrl: "https://example.test",
+        credentials: [{ id: "river-cred", value: "token", authMode: "bearer" }],
+        models: [
+          model("deepseek-ai/deepseek-v4.1-flash-1214", {
+            upstreamId: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            endpoints: ["responses"],
+          }),
+        ],
+      })
+      await updateModel(
+        "river-refresh",
+        "deepseek-ai/deepseek-v4.1-flash-1214",
+        {
+          publicId: "deepseek-v4.1-flash",
+          enabled: false,
+          aliases: ["ds-flash"],
+        },
+      )
+      const fresh = [
+        model("deepseek-ai/deepseek-v4.1-flash-1214", {
+          upstreamId: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+          endpoints: ["responses"],
+        }),
+      ]
+      registerProvider({
+        ...previousRuntime,
+        async refreshModels(connection) {
+          setConnectionModels(connection, fresh)
+          return fresh
+        },
+      })
+
+      await refreshModelsForConnection(getProviderConnection("river-refresh")!)
+
+      const stored = getProviderConnection("river-refresh")?.models ?? []
+      expect(stored).toHaveLength(1)
+      expect(stored[0].publicId).toBe("deepseek-v4.1-flash")
+      expect(stored[0].metadata?.renamedByUser).toBe(true)
+      expect(stored[0].metadata?.providerPublicId).toBe(
+        "deepseek-ai/deepseek-v4.1-flash-1214",
+      )
+      expect(stored[0].enabled).toBe(false)
+      expect(stored[0].aliases).toEqual(["ds-flash"])
+    } finally {
+      registerProvider(previousRuntime)
+    }
   })
 })

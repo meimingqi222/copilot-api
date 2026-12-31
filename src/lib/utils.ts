@@ -418,11 +418,17 @@ export async function refreshModelsForConnection(
   // codebuddy / codebuddy-cn 共用协议，必须用 metadata 优先的派生，否则
   // 国际版连接会拿到国内版 fallback 模型
   const provider = accountManagedProvider(conn)
+  // Snapshot the user layer before the runtime runs. OAuth/Copilot runtimes
+  // write the raw provider list straight into `conn.models`
+  // (setConnectionModels), so reading `conn.models` after the call merges the
+  // fresh list with itself and silently drops renames / disabled flags /
+  // aliases on every refresh.
+  const previousModels = conn.models
   try {
     const models = await getProviderRuntime(provider).refreshModels(conn)
     // provider 全量覆盖时保留用户层配置(改名/禁用/别名),见
     // mergeProviderRefreshedModels。
-    conn.models = mergeProviderRefreshedModels(conn.models, models)
+    conn.models = mergeProviderRefreshedModels(previousModels, models)
     logger.debug(
       `Models for "${conn.name}": ${(conn.models ?? []).map((m) => m.publicId).join(", ")}`,
     )
@@ -442,7 +448,7 @@ export async function refreshModelsForConnection(
       return
     }
 
-    conn.models = mergeProviderRefreshedModels(conn.models, fallbackModels)
+    conn.models = mergeProviderRefreshedModels(previousModels, fallbackModels)
     if (getProviderConnection(conn.id)) {
       upsertProviderConnection(conn)
       await persistProviderConnections()
