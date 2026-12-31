@@ -83,6 +83,13 @@ export interface GuardInput {
   stream?: boolean
   trustedClient?: boolean
   messageContent?: string
+  /**
+   * Raw protocol request payload (Chat / Anthropic / Responses / Gemini).
+   * Used to fingerprint the full conversation (including assistant/tool turns)
+   * for `repeated_content` and to scope probe detection to the latest user
+   * text turn.
+   */
+  requestPayload?: unknown
   /** Selected provider kind — automation detection skips non-Copilot routes. */
   provider?: string
   /**

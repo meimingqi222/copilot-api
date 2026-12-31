@@ -90,11 +90,20 @@ export function pruneState(state: PrincipalGuardState, now: number): void {
     state.warned = false
   }
 
-  if ((state.blockedUntil ?? 0) <= now) {
+  if (state.blockedUntil !== undefined && state.blockedUntil <= now) {
     state.blockedUntil = undefined
     state.blockReason = undefined
     state.blockedAt = undefined
     state.blockStatus = undefined
+    // The principal has served this block: discard pre-block events so the
+    // first post-block request is judged on new behavior instead of re-scoring
+    // stale history (shortBlockMs=5m < BEHAVIOR_WINDOW_MS=10m would otherwise
+    // auto-escalate every L2 429 straight to an L3 403 on recovery).
+    // `lastBlockAt` and `repeatCount` remain intact so a genuine repeat
+    // offense inside `escalationWindowMs` still escalates.
+    state.events = []
+    state.recentRequests = []
+    state.warned = false
   }
 }
 

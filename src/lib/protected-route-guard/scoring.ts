@@ -123,7 +123,8 @@ export function analyzeBehavior(
     })
   }
   const repeatedActive =
-    repeatedContentCount >= cfg.repeatedContentThreshold
+    !trustedClient
+    && repeatedContentCount >= cfg.repeatedContentThreshold
     && (!userAgent || getAutomationPatterns().some((p) => p.test(userAgent)))
   if (repeatedActive) {
     // Persistent repeaters escalate: base points plus per extra repeat up to

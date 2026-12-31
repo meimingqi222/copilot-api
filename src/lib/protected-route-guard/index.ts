@@ -15,6 +15,7 @@ import {
   enforceBehaviorBlock,
   enforceProbeDetection,
 } from "./enforcement"
+import { fingerprintGuardPayload } from "./fingerprint"
 import { isTrustedClient } from "./patterns"
 import { analyzeBehavior } from "./scoring"
 import {
@@ -92,7 +93,7 @@ export function checkProtectedRouteGuard(
 
   state.recentRequests.push(now)
 
-  const contentHash = contentHashOf(input.messageContent)
+  const contentHash = resolveContentHash(input)
 
   state.events.push({
     at: now,
@@ -171,7 +172,7 @@ export function checkDeferredProtectedRouteGuardBehavior(
   const behavior = analyzeBehavior(state, now, {
     userAgent,
     trustedClient,
-    currentContentHash: contentHashOf(input.messageContent),
+    currentContentHash: resolveContentHash(input),
     currentModel: input.model,
     provider: input.provider,
   })
@@ -187,6 +188,13 @@ export function checkDeferredProtectedRouteGuardBehavior(
     behavior,
   })
   emitSuspiciousWarning(c, { principal, state, behavior })
+}
+
+function resolveContentHash(input: GuardInput): string | undefined {
+  return (
+    fingerprintGuardPayload(input.requestPayload)
+    ?? contentHashOf(input.messageContent)
+  )
 }
 
 function contentHashOf(messageContent: string | undefined): string | undefined {

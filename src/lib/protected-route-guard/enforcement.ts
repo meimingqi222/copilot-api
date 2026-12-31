@@ -9,6 +9,7 @@ import type {
 } from "./types"
 
 import { recordShadowHit } from "./admin"
+import { extractLatestUserProbeText } from "./fingerprint"
 import { getProbePatterns } from "./patterns"
 
 export class ProtectedRouteGuardError extends Error {
@@ -170,7 +171,10 @@ function isSuppressed(
 
 export function enforceProbeDetection(input: EnforceInput): void {
   const { c, principal, state, routeKind, guardInput, now } = input
-  const content = guardInput.messageContent
+  const content =
+    guardInput.requestPayload !== undefined ?
+      extractLatestUserProbeText(guardInput.requestPayload)
+    : guardInput.messageContent
 
   if (!content) return
 
@@ -240,9 +244,10 @@ export function throwLoggedGuardError(input: {
   behavior?: PrincipalBehavior
 }): never {
   if (
-    input.status === 403
-    || input.reason.startsWith("behavior_block")
-    || input.reason.startsWith("probe_detection")
+    input.reason !== "active_block"
+    && (input.status === 403
+      || input.reason.startsWith("behavior_block")
+      || input.reason.startsWith("probe_detection"))
   ) {
     input.state.blockReason = input.reason
     input.state.blockedAt = Date.now()

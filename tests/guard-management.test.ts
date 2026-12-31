@@ -268,25 +268,47 @@ describe("guard management", () => {
     expect(first.status).toBe(429)
     expect(listTempBlocks()[0]?.level).toBe("L2-short")
 
-    // Follow-ups during an L2 block stay 429 (throttle), not 403.
+    // Follow-ups during an L2 block stay 429 (throttle), not 403, and
+    // preserve the original block reason.
     const during = await app.request("http://localhost/chat/completions", {
       method: "POST",
       headers,
     })
     expect(during.status).toBe(429)
+    expect(listTempBlocks()[0]?.reason).toContain("repeated_content")
 
     // Expire the block but stay inside the escalation window.
+    // Pre-block events were already paid for by L2, so recovery requests must
+    // not immediately escalate on stale history.
     const state = getPrincipalStateForTest("user:user-escalate")
     expect(state).toBeDefined()
     if (!state) throw new Error("expected guard state")
     state.blockedUntil = Date.now() - 1000
 
+    for (let i = 0; i < 12; i++) {
+      const recovered = await app.request("http://localhost/chat/completions", {
+        method: "POST",
+        headers,
+      })
+      expect(recovered.status).toBe(200)
+    }
+
+    // Committing a genuine second offense inside the escalation window bumps
+    // L2 → L3 (403) and keeps the root-cause reason across active_block hits.
     const second = await app.request("http://localhost/chat/completions", {
       method: "POST",
       headers,
     })
     expect(second.status).toBe(403)
     expect(listTempBlocks()[0]?.level).toBe("L3-standard")
+    expect(listTempBlocks()[0]?.reason).toContain("repeated_content")
+
+    const whileL3 = await app.request("http://localhost/chat/completions", {
+      method: "POST",
+      headers,
+    })
+    expect(whileL3.status).toBe(403)
+    expect(listTempBlocks()[0]?.reason).toContain("repeated_content")
   })
 
   test("temp-blocks API round-trips block/list/unblock", async () => {

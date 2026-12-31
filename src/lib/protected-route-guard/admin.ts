@@ -59,6 +59,9 @@ export function unblockPrincipal(principal: string): boolean {
   state.blockReason = undefined
   state.blockedAt = undefined
   state.blockStatus = undefined
+  state.events = []
+  state.recentRequests = []
+  state.warned = false
   // Suppress re-blocking for the same category while the admin investigates.
   state.suppressUntil = Date.now() + getGuardConfig().repeatSuppressMs
   state.suppressKey = category

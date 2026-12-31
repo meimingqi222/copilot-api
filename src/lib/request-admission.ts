@@ -983,6 +983,7 @@ async function prepareRequestAdmissionImpl(
       maxTokens: options.maxTokens,
       stream: options.stream,
       messageContent: options.messageContent,
+      requestPayload: options.sessionPayload,
       provider: guardProvider,
       // An intent rule can move the request to another provider, and
       // `analyzeBehavior` treats Copilot differently. Score the behavior only
@@ -1045,6 +1046,7 @@ async function prepareRequestAdmissionImpl(
       maxTokens: options.maxTokens,
       stream: options.stream,
       messageContent: options.messageContent,
+      requestPayload: options.sessionPayload,
       provider: guardProviderFor(target),
     })
   }
