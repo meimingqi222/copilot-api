@@ -18,6 +18,7 @@ import type {
 } from "~/services/protocols/chat/types"
 import type { IRPart, ResultIR, StreamEvent } from "~/services/ir/types"
 
+import { normalizeMessagesStream } from "~/services/protocols/anthropic/normalize-stream"
 import { HTTPError } from "~/lib/error"
 import {
   extractReasoningBlockText,
@@ -453,7 +454,7 @@ export async function aggregateAnthropicStream(
 ): Promise<Record<string, unknown>> {
   const agg: AnthropicAgg = { content: [] }
   const blocks = new Map<number, Record<string, unknown>>()
-  for await (const { data } of events) {
+  for await (const { data } of normalizeMessagesStream(events)) {
     if (!data) continue
     let ev: Record<string, unknown>
     try {
@@ -484,20 +485,21 @@ export async function aggregateAnthropicStream(
       blocks.set(index, { ...(ev.content_block as Record<string, unknown>) })
     } else if (type === "content_block_delta") {
       const index = typeof ev.index === "number" ? ev.index : 0
-      const block = blocks.get(index) ?? {}
+      const block = blocks.get(index)
+      if (!block || !block.type) continue
       const delta = (ev.delta as Record<string, unknown>) ?? {}
       if (typeof delta.text === "string") {
         block.text = `${(block.text as string) ?? ""}${delta.text}`
       } else if (typeof delta.thinking === "string") {
         block.thinking = `${(block.thinking as string) ?? ""}${delta.thinking}`
       } else if (typeof delta.partial_json === "string") {
-        block.input = `${(block.input as string) ?? ""}${delta.partial_json}`
+        const prefix = typeof block.input === "string" ? block.input : ""
+        block.input = prefix + delta.partial_json
       } else if (typeof delta.signature === "string") {
         // 签名只在单个 signature_delta 里整段下发，不是增量文本，故直接赋值。
         // 漏掉它会让 stream:false 的 thinking 块不带签名。
         block.signature = delta.signature
       }
-      blocks.set(index, block)
     } else if (type === "message_delta") {
       const delta = ev.delta as Record<string, unknown> | undefined
       if (delta && "stop_reason" in delta) {
@@ -512,9 +514,12 @@ export async function aggregateAnthropicStream(
     void index
     if (typeof block.input === "string") {
       try {
-        block.input = JSON.parse(block.input)
+        block.input = block.input === "" ? {} : JSON.parse(block.input)
       } catch {
-        block.input = {}
+        throw new HTTPError(
+          "Invalid Messages tool arguments",
+          new Response(null, { status: 502 }),
+        )
       }
     }
     agg.content.push(block)

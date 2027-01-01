@@ -776,7 +776,10 @@ async function translateCall(
           credential: params.credential,
           upstreamModelId: routeTarget.upstreamModelId,
         }),
-        { preferReadable: replayReasoningText },
+        {
+          preferReadable: replayReasoningText,
+          joinThinking: source === "chat",
+        },
       )
     : undefined
   if (replay)

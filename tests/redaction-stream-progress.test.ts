@@ -83,6 +83,33 @@ const chatDeltas = (outputs: Array<Output>) =>
 const joinField = (deltas: Array<Packet>, key: string) =>
   deltas.map((delta) => (delta[key] as string | undefined) ?? "").join("")
 
+test.each(["completed", "incomplete"])(
+  "Responses restores a terminal-only placeholder (%s)",
+  async (status) => {
+    const scope = createScope()
+    const path = ["", "home", "terminal-user"].join("/")
+    const token = scope.maskText(path)
+    expect(token).not.toBe(path)
+    const output = [
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: token }],
+      },
+    ]
+    const frames = await run(
+      [sse({ type: "response." + status, response: { status, output } })],
+      scope,
+    )
+    expect(frames[0]?.packet?.response).toEqual({
+      status,
+      output: [
+        { ...output[0], content: [{ type: "output_text", text: path }] },
+      ],
+    })
+  },
+)
+
 test("empty reasoning details do not discard a fragmented Chat signature", async () => {
   const scope = createScope()
   const path = ["", "home", "empty-details-user"].join("/")

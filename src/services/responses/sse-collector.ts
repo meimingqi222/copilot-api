@@ -16,10 +16,7 @@ import {
   extractWsErrorMessage,
   extractWsErrorStatus,
 } from "./upstream-ws-error"
-import {
-  outputItemKey,
-  restoreOmittedReasoning,
-} from "~/services/responses/output-item"
+import { ResponsesOutput } from "~/services/responses/output-item"
 
 const MAX_COLLECTED_SSE_BYTES = 32 * 1024 * 1024
 
@@ -47,85 +44,8 @@ function getRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 interface ResponsesCollectorState {
-  outputItemsByIndex: Map<number, Record<string, unknown>>
-  outputItemsFallback: Array<Record<string, unknown>>
+  output: ResponsesOutput
   terminalEvent?: Record<string, unknown>
-}
-
-function patchTerminalOutput(
-  terminalEvent: Record<string, unknown>,
-  outputItemsByIndex: Map<number, Record<string, unknown>>,
-  outputItemsFallback: Array<Record<string, unknown>>,
-): Record<string, unknown> {
-  const response = getRecord(terminalEvent.response)
-  if (!response) {
-    return terminalEvent
-  }
-
-  const existingOutput: Array<unknown> =
-    Array.isArray(response.output) ? (response.output as Array<unknown>) : []
-  if (outputItemsByIndex.size === 0 && outputItemsFallback.length === 0) {
-    return terminalEvent
-  }
-
-  const patchedOutput = [
-    ...restoreOmittedReasoning(existingOutput, outputItemsByIndex),
-  ]
-  for (const [index, value] of patchedOutput.entries()) {
-    const item = getRecord(value)
-    if (!item || nonEmptyString(item.id)) continue
-    const observed = outputItemsByIndex.get(index)
-    if (observed?.type !== item.type) continue
-    const observedId = stateItemId(observed)
-    if (observedId) item.id = observedId
-  }
-  for (const [index, item] of [...outputItemsByIndex.entries()].sort(
-    ([left], [right]) => left - right,
-  )) {
-    // A non-empty terminal output is an authoritative prefix. Append only
-    // indexed items already observed beyond that prefix; never guess at an
-    // unobserved middle gap.
-    if (index >= patchedOutput.length && !hasOutputItem(patchedOutput, item)) {
-      patchedOutput.push(item)
-    }
-  }
-  for (const item of outputItemsFallback) {
-    // Without output_index, require stable identity before deciding this is a
-    // missing terminal item rather than a duplicate frame.
-    if (outputItemKey(item) && !hasOutputItem(patchedOutput, item)) {
-      patchedOutput.push(item)
-    }
-  }
-
-  return {
-    ...terminalEvent,
-    response: {
-      ...response,
-      output: patchedOutput,
-    },
-  }
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value : undefined
-}
-
-function stateItemId(
-  item: Record<string, unknown> | undefined,
-): string | undefined {
-  return item ? nonEmptyString(item.id) : undefined
-}
-
-function hasOutputItem(
-  output: Array<unknown>,
-  candidate: Record<string, unknown>,
-): boolean {
-  const candidateKey = outputItemKey(candidate)
-  if (!candidateKey) return false
-  return output.some((value) => {
-    const item = getRecord(value)
-    return item ? outputItemKey(item) === candidateKey : false
-  })
 }
 
 function createTerminalError(event: Record<string, unknown>): HTTPError {
@@ -169,26 +89,11 @@ function consumeResponsesEvent(
     throw createTerminalError(event)
   }
 
-  if (type === "response.output_item.done") {
-    const item = getRecord(event.item)
-    const outputIndex =
-      typeof event.output_index === "number" ? event.output_index : undefined
-    if (item) {
-      if (outputIndex !== undefined) {
-        state.outputItemsByIndex.set(outputIndex, item)
-      } else {
-        state.outputItemsFallback.push(item)
-      }
-    }
-    return
-  }
-
+  state.output.observe(event)
   if (type === "response.completed" || type === "response.incomplete") {
-    state.terminalEvent = patchTerminalOutput(
-      event,
-      state.outputItemsByIndex,
-      state.outputItemsFallback,
-    )
+    const response = getRecord(event.response)
+    if (response) response.output = state.output.finish(response.output)
+    state.terminalEvent = event
   }
 }
 
@@ -215,8 +120,7 @@ function finishResponsesCollection(
 
 function createCollectorState(): ResponsesCollectorState {
   return {
-    outputItemsByIndex: new Map(),
-    outputItemsFallback: [],
+    output: new ResponsesOutput(),
   }
 }
 

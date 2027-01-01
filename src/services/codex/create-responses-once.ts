@@ -2,7 +2,6 @@ import type { Context } from "hono"
 
 import {
   observeResponseServiceTier,
-  observeServiceTierStream,
   recordRoutedServiceTier,
   recordSentServiceTier,
 } from "~/lib/service-tier-trace"
@@ -57,7 +56,7 @@ import {
   countUnansweredToolCalls,
   getCodexTranscript,
   pruneUnansweredToolCalls,
-  recordResponsesTranscriptInStream,
+  observeResponsesTerminalTranscript,
   recordTranscriptCheckpoint,
   resolveResponsesTranscriptSessionId,
 } from "~/services/responses/transcript-cache"
@@ -84,7 +83,11 @@ import {
   resolveCodexSessionHeaders,
   withCodexRoutingHint,
 } from "~/services/codex/session-headers"
-import { logCodexReasoningSummary, wrapCodexStream } from "./stream-wrap"
+import {
+  handleCodexStreamCompletion,
+  logCodexReasoningSummary,
+  wrapCodexStream,
+} from "./stream-wrap"
 import {
   assertChainedHttpReplayAvailable,
   buildCodexUpstreamBody,
@@ -153,13 +156,14 @@ export async function createCodexResponsesOnce(
     signal,
     ctx,
   )
-  if (!ctx?.c) return result
+  const c = ctx?.c
+  if (!c) return result
   if (Symbol.asyncIterator in result)
-    return observeServiceTierStream(
+    return normalizeResponsesStreamIds(
       result as AsyncIterable<CopilotStreamEventLike>,
-      ctx.c,
+      (event) => observeResponseServiceTier(c, event),
     )
-  observeResponseServiceTier(ctx.c, result)
+  observeResponseServiceTier(c, result)
   return result
 }
 
@@ -453,25 +457,27 @@ async function createCodexResponsesOnceImpl(
   }
 
   if (clientStream) {
-    const stream = await safeSseStream(response, detectResponsesStreamError)
-    const normalized = normalizeResponsesStreamIds(
-      stream as unknown as AsyncIterable<CopilotStreamEventLike>,
-    )
-    const tracked =
-      transcriptKey && transcriptTrackable ?
-        recordResponsesTranscriptInStream(
-          normalized,
+    // One normalization pass carries the client stream and every terminal
+    // observer (transcript, reasoning replay cache) on the same reconciled
+    // events. The registry reuses the same iterable.
+    const stream = (await safeSseStream(
+      response,
+      detectResponsesStreamError,
+    )) as unknown as AsyncIterable<CopilotStreamEventLike>
+    const observed = normalizeResponsesStreamIds(stream, (parsed) => {
+      if (transcriptKey && transcriptTrackable) {
+        observeResponsesTerminalTranscript(
+          parsed,
           transcriptKey,
           fullInputThisTurn,
           memoryTraceId,
         )
-      : normalized
-    return wrapCodexStream(
-      tracked,
-      model,
-      scopedReplaySessionKey,
-      identityState,
-    )
+      }
+      handleCodexStreamCompletion(parsed, model, scopedReplaySessionKey)
+    })
+    return identityState.enabled ?
+        wrapCodexStream(observed, identityState)
+      : observed
   }
 
   const result = await collectResponsesFromSseResponse(response, model)
@@ -578,26 +584,29 @@ async function attemptCodexUpstreamWsTurn(
       fallbackFullInputBody: wsFallbackFullInputBody,
       memoryTraceId,
     })
-    const normalized = normalizeResponsesStreamIds(wsStream)
-    const tracked =
-      transcriptKey && transcriptTrackable ?
-        recordResponsesTranscriptInStream(
-          normalized,
+    // One normalization pass feeds the client stream, the transcript and
+    // the replay cache; the collected (unary) result reuses the same
+    // reconciled events, which the registry cannot repair after the fact.
+    const observed = normalizeResponsesStreamIds(wsStream, (parsed) => {
+      if (transcriptKey && transcriptTrackable) {
+        observeResponsesTerminalTranscript(
+          parsed,
           transcriptKey,
           fullInputThisTurn,
           memoryTraceId,
         )
-      : normalized
+      }
+      handleCodexStreamCompletion(parsed, model, scopedReplaySessionKey)
+    })
     if (clientStream) {
-      return wrapCodexStream(
-        tracked,
-        model,
-        scopedReplaySessionKey,
-        identityState,
-      )
+      return identityState.enabled ?
+          wrapCodexStream(observed, identityState)
+        : observed
     }
     return await collectResponsesFromEventStream(
-      wrapCodexStream(tracked, model, scopedReplaySessionKey, identityState),
+      identityState.enabled ?
+        wrapCodexStream(observed, identityState)
+      : observed,
       model,
     )
   } catch (error) {

@@ -1,0 +1,71 @@
+bun test v1.4.4 (38afee6c8)
+
+tests\codex-ws-transcript-cache.test.ts:
+(pass) codexTranscriptKey > keys by execution session only (conversation-scoped, not model) [0.12ms]
+(pass) codexTranscriptKey > prefers a stable client session across socket reconnects [0.04ms]
+(pass) transcript get/set > stores and returns full input [0.34ms]
+(pass) transcript get/set > missing key returns undefined [0.01ms]
+(pass) transcript get/set > buildResponsesTranscriptInput dedupes delta items against the cache [0.12ms]
+(pass) transcript get/set > buildResponsesTranscriptInput keeps cache items without a delta twin [0.02ms]
+(pass) transcript get/set > dedupes id-less tool outputs by type and call_id [0.02ms]
+(pass) transcript get/set > does not collapse different tool output types sharing a call_id [0.01ms]
+(pass) transcript get/set > buildResponsesTranscriptInput copies when tracking without a cache [0.02ms]
+(pass) transcript get/set > appendCodexTranscript does not mutate the caller's fullInput array [0.06ms]
+(pass) transcript get/set > oversized transcript is dropped, not stored [2.93ms]
+(pass) transcript get/set > oversized transcript deletes an existing entry [2.81ms]
+(pass) transcript get/set > one oversized item is rejected by the byte cap [12.57ms]
+(pass) transcript clearing > clearCodexTranscript removes a single exact key [0.18ms]
+(pass) transcript clearing > one transcript entry per session regardless of model [0.13ms]
+(pass) transcript clearing > clearResponsesTranscriptsByExecutionId ignores empty id [0.03ms]
+(pass) transcript clearing > prefix match does not clear a lookalike session id [0.04ms]
+(pass) transcript clearing > socket execution id is not mistaken for a stable scoped session [0.05ms]
+(pass) selectUpstreamWsBody > fresh socket + chaining + fallback replays full input [0.16ms]
+(pass) selectUpstreamWsBody > reused live socket keeps incremental chaining [0.03ms]
+(pass) selectUpstreamWsBody > fresh socket without a fallback body sends incremental [0.02ms]
+(pass) selectUpstreamWsBody > fresh socket without chaining sends incremental [0.02ms]
+364 |       undefined,
+365 |       (parsed) => terminalViews.push(parsed),
+366 |     )) {
+367 |       void _event
+368 |     }
+369 |     expect(getCodexTranscript("codex::sess-recorder")).toEqual([
+                                                             ^
+error: expect(received).toEqual(expected)
+
+  [
+    {
+      "content": "hi",
+      "role": "user",
+    },
+    {
+-     "id": "rs_1",
+-     "summary": [
+-       {
+-         "text": "plan",
+-         "type": "summary_text",
+-       },
+-     ],
+-     "type": "reasoning",
+-   },
+-   {
+      "arguments": "{"q":1}",
+      "call_id": "call_1",
+      "id": "fc_1",
+      "name": "search",
+      "type": "function_call",
+    },
+  ]
+
+- Expected  - 10
++ Received  + 0
+
+      at <anonymous> (D:\code\copilot-refs\copilot-api\tests\codex-ws-transcript-cache.test.ts:369:56)
+(fail) recordResponsesTranscriptInStream > reconciles a compacted terminal snapshot from done items [0.90ms]
+
+1 tests failed:
+(fail) recordResponsesTranscriptInStream > reconciles a compacted terminal snapshot from done items [0.90ms]
+
+ 22 pass
+ 1 fail
+ 54 expect() calls
+Ran 23 tests across 1 file. [342.00ms]

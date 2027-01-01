@@ -10,6 +10,7 @@ import type {
   IRPart,
   IRSealedReasoning,
   IRUsage,
+  IRWebSearchResult,
   RequestIR,
   ResultIR,
   StreamEvent,
@@ -24,6 +25,11 @@ import { CustomToolInputDecoder } from "~/services/ir/codecs/responses/custom-to
 import { customToolArguments, customToolInput } from "./custom-tool"
 import { getResponsesReasoningText } from "~/services/protocols/responses/types"
 import {
+  ResponseThought,
+  ResponsesOutput,
+  reasoningChannel,
+} from "~/services/responses/output-item"
+import {
   decodeResponsesResult,
   encodeResponsesResult,
   restoreResponsesToolNamespace,
@@ -37,11 +43,6 @@ import {
 } from "~/services/ir/opaque-provenance"
 
 type WireRecord = Record<string, unknown>
-
-const RESPONSES_REASONING_DELTA_TYPES = new Set([
-  "response.reasoning_summary_text.delta",
-  "response.reasoning_text.delta",
-])
 
 const RESPONSES_DELTA_TYPES = new Set([
   "response.output_text.delta",
@@ -79,7 +80,7 @@ interface StreamPart {
   id: string
   part: IRPart
   itemId?: string
-  reasoningChannel?: "content" | "summary"
+  thought?: ResponseThought
 }
 
 /** Match wire identity before falling back to a single unindexed thought. */
@@ -270,28 +271,12 @@ function* completeReasoningText(
   current: StreamPart | undefined,
   index: number,
   item: WireRecord | undefined,
-  closed = false,
 ): Generator<StreamEvent, boolean> {
   if (current?.part.type !== "thinking" || !item) return false
-  // Once emitted, a channel cannot be replaced with the other representation.
-  // A snapshot can still complete or contradict the same channel.
-  const content =
-    current.reasoningChannel === "summary" ?
-      ""
-    : getResponsesReasoningText({ content: item.content })
-  const text =
-    content
-    || (current.reasoningChannel === "content" ?
-      ""
-    : getResponsesReasoningText({ summary: item.summary }))
-  if (!text) return false
-  current.reasoningChannel = content ? "content" : "summary"
-  const prefix = current.part.text
-  if (!text.startsWith(prefix) || (closed && text !== prefix)) {
-    throw new Error("Responses reasoning changed after being streamed")
-  }
-  const suffix = text.slice(prefix.length)
-  current.part = { ...current.part, text }
+  const thought = (current.thought ??= new ResponseThought())
+  const suffix = thought.complete(item, true)
+  if (suffix === undefined) return false
+  current.part = { ...current.part, text: thought.text }
   if (suffix)
     yield {
       type: "part_delta",
@@ -337,25 +322,41 @@ function* finishResponsePart(
   started.delete(index)
 }
 
+interface ResponseStreamState {
+  started: Map<number, StreamPart>
+  completedReasoning: Map<number, StreamPart>
+  populated: Set<number>
+  imageIndices: Map<string, number>
+  source: ResultIR["source"]
+  reasoningIndices: Map<string, number>
+  output: ResponsesOutput
+}
+
 function* completeTerminalParts(
   response: ResponsesResponse,
-  started: Map<number, StreamPart>,
-  completedReasoning: Map<number, StreamPart>,
-  populated: Set<number>,
-  reasoningIndices: Map<string, number>,
+  state: ResponseStreamState,
 ): Iterable<StreamEvent> {
+  const { started, completedReasoning, populated, reasoningIndices, output } =
+    state
   for (const [index, item] of (response.output ?? []).entries()) {
-    if (
-      started.get(index)?.part.type === "tool_call"
-      && item.type === "function_call"
-    ) {
-      yield* finishResponsePart(
-        started,
-        index,
-        asRecord(item),
-        completedReasoning,
-        reasoningIndices,
-      )
+    if (item.type === "function_call") {
+      const live =
+        output.liveIndex(item)
+        ?? (!item.id && !item.call_id ? index : undefined)
+      // Coverage is in terminal coordinates. Completion is in live coordinates.
+      if (live === undefined) {
+        populated.delete(index)
+        continue
+      }
+      populated.add(index)
+      if (started.get(live)?.part.type === "tool_call")
+        yield* finishResponsePart(
+          started,
+          live,
+          asRecord(item),
+          completedReasoning,
+          reasoningIndices,
+        )
     }
     if (item.type === "reasoning") {
       // Legacy unindexed deltas belong to one item, not every terminal thought.
@@ -382,7 +383,7 @@ function* completeTerminalParts(
           }
         }
       }
-      yield* completeReasoningText(completed, key, asRecord(item), true)
+      yield* completeReasoningText(completed, key, asRecord(item))
       if (started.get(key)?.part.type === "thinking") {
         yield* finishResponsePart(
           started,
@@ -427,14 +428,7 @@ function refusalDelta(wire: WireRecord, refusals: Map<string, string>): string {
 function* completeOutputItem(
   wire: WireRecord,
   nextIndex: number,
-  state: {
-    started: Map<number, StreamPart>
-    completedReasoning: Map<number, StreamPart>
-    populated: Set<number>
-    imageIndices: Map<string, number>
-    source: ResultIR["source"]
-    reasoningIndices: Map<string, number>
-  },
+  state: ResponseStreamState,
 ): Generator<StreamEvent, number> {
   const {
     started,
@@ -454,6 +448,7 @@ function* completeOutputItem(
         reasoningIndices,
         completedReasoning,
       )
+    : item?.type === "function_call" ? state.output.liveIndex(item)
     : undefined)
     ?? number(wire.output_index)
     ?? (imageId ? imageIndices.get(imageId) : undefined)
@@ -464,12 +459,7 @@ function* completeOutputItem(
     return next
   }
   if (item?.type === "reasoning") {
-    yield* completeReasoningText(
-      completedReasoning.get(index),
-      index,
-      item,
-      true,
-    )
+    yield* completeReasoningText(completedReasoning.get(index), index, item)
     if (
       !started.has(index)
       && !completedReasoning.has(index)
@@ -512,10 +502,20 @@ export async function* decodeResponsesStream(
   }
   const started = new Map<number, StreamPart>()
   const completedReasoning = new Map<number, StreamPart>()
+  const output = new ResponsesOutput()
   // Retain completed IDs too: repeated unindexed done must resolve to the same part.
   const reasoningIndices = new Map<string, number>()
   const populated = new Set<number>()
   const imageIndices = new Map<string, number>()
+  const state: ResponseStreamState = {
+    started,
+    completedReasoning,
+    populated,
+    imageIndices,
+    source,
+    reasoningIndices,
+    output,
+  }
   const refusals = new Map<string, string>()
   let refused = false
   let messageStarted = false
@@ -529,7 +529,7 @@ export async function* decodeResponsesStream(
   ): Generator<StreamEvent> {
     const index =
       (reasoningDelta ?
-        findReasoningIndex(wire, started, reasoningIndices)
+        findReasoningIndex(wire, started, reasoningIndices, completedReasoning)
       : undefined)
       ?? number(wire.output_index)
       ?? (reasoningDelta ? nextReasoningIndex-- : 0)
@@ -549,6 +549,7 @@ export async function* decodeResponsesStream(
       started.set(index, current)
       yield { type: "part_start", partId, index, part }
     }
+    if (reasoningDelta && completedReasoning.has(index)) return
     if (!current && reasoningDelta) {
       const itemId = asString(wire.item_id)
       const partId = itemId ?? `thinking_${index}`
@@ -569,10 +570,8 @@ export async function* decodeResponsesStream(
     if (refusal) refused = true
     if (!delta) return
     if (reasoningDelta) {
-      const channel =
-        type === "response.reasoning_text.delta" ? "content" : "summary"
-      current.reasoningChannel ??= channel
-      if (current.reasoningChannel !== channel) return
+      const thought = (current.thought ??= new ResponseThought())
+      if (!thought.append(type, delta)) return
     } else populated.add(index)
     const deltaEvent: StreamEvent & { type: "part_delta" } = {
       type: "part_delta",
@@ -645,11 +644,11 @@ export async function* decodeResponsesStream(
       started.set(index, { id: partId, part, itemId: asString(item.id) })
       if (part.type === "thinking" && asString(item.id))
         reasoningIndices.set(partId, index)
-      if (part.type === "tool_call") populated.add(index)
+      if (part.type === "tool_call") output.start(item, index)
       yield { type: "part_start", partId, index, part }
       continue
     }
-    const reasoningDelta = RESPONSES_REASONING_DELTA_TYPES.has(type)
+    const reasoningDelta = reasoningChannel(type) !== undefined
     if (RESPONSES_DELTA_TYPES.has(type)) {
       yield* handleDelta(wire, type, reasoningDelta)
       continue
@@ -664,27 +663,18 @@ export async function* decodeResponsesStream(
       continue
     }
     if (type === "response.output_item.done") {
-      nextIndex = yield* completeOutputItem(wire, nextIndex, {
-        started,
-        completedReasoning,
-        populated,
-        imageIndices,
-        source,
-        reasoningIndices,
-      })
+      output.observe(wire)
+      nextIndex = yield* completeOutputItem(wire, nextIndex, state)
       continue
     }
     if (type === "response.completed" || type === "response.incomplete") {
       const response = responseFromRecord(wire.response)
       if (response) {
+        response.output = output.finish(
+          response.output,
+        ) as unknown as ResponsesResponse["output"]
         const result = decodeResponsesResult(response)
-        yield* completeTerminalParts(
-          response,
-          started,
-          completedReasoning,
-          populated,
-          reasoningIndices,
-        )
+        yield* completeTerminalParts(response, state)
         // Recover items that appeared only in the terminal response object.
         yield* terminalMissingEvents(
           response,
@@ -736,11 +726,49 @@ function updatePart(
   return part
 }
 
-/** Stable wire item id for a part; the terminal snapshot uses the same one. */
-function partWireItemId(part: IRPart, partId: string): string {
-  if (part.type === "thinking" && part.sealed?.by === "responses")
-    return asString(asRecord(part.sealed.payload)?.id) ?? partId
-  if (part.type === "image") return part.id ?? partId
+/**
+ * The wire item id a part will carry for its whole life: streamed
+ * added/delta/done events and the terminal `response.completed` snapshot
+ * must name one item, so this mirrors `responseItem`'s derivation in
+ * `encodeResponsesResult` exactly. Falling back to the IR partId here would
+ * hand the client `messages_0` while streaming and `msg_<resp>_0` in the
+ * terminal frame — two identities for one item, which breaks id-keyed
+ * reconciliation (transcripts, strict clients, next-turn dedupe).
+ *
+ * The terminal snapshot is built per part from the same derivation
+ * (`terminalOutput` below), so adjacent text parts stay separate items in
+ * both the stream and the terminal frame; tool identity additionally rides
+ * `call_id`, which both sides keep.
+ */
+function partWireItemId(
+  part: IRPart,
+  partId: string,
+  responseId: string,
+  index: number,
+): string {
+  if (part.type === "thinking") {
+    // The sealed payload carries the upstream id, but at part_start the seal
+    // has usually not arrived yet. For a Responses decode the event partId
+    // already is that upstream id (the terminal snapshot derives the same id
+    // from the seal), so keep it; a chat/messages partId is a synthetic
+    // coordinate, so mint the id the terminal will derive instead.
+    if (part.sealed?.by === "responses" && part.source.wire === "responses") {
+      const payload = asRecord(part.sealed.payload)
+      const sealedId = asString(payload?.id)
+      if (sealedId) return sealedId
+    }
+    if (part.source.wire === "responses") return part.id ?? partId
+    return part.id ?? `rs_${responseId}_${index}`
+  }
+  if (part.type === "image") return part.id ?? `img_${responseId}_${index}`
+  if (part.type === "text") return `msg_${responseId}_${index}`
+  if (part.type === "server_tool_use") return part.id ?? partId
+  if (part.type === "tool_call") {
+    if (part.responsesType === "custom") return `ctc_${responseId}_${index}`
+    if (part.responsesType === "tool_search")
+      return `tsc_${responseId}_${index}`
+    return `fc_${responseId}_${index}`
+  }
   return partId
 }
 
@@ -857,7 +885,7 @@ function* responsesPartStartEvents(input: {
     }
     return
   }
-  const itemId = partWireItemId(part, current.partId)
+  const itemId = partWireItemId(part, current.partId, responseId, current.index)
   itemIds.set(current.partId, itemId)
   const item = addedItem(part, itemId)
   if (item)
@@ -866,6 +894,71 @@ function* responsesPartStartEvents(input: {
       output_index: current.index,
       item,
     })
+}
+
+/**
+ * The terminal snapshot as the same items the stream announced — one item
+ * per part, lifecycle ids, search results folded into the call — because
+ * `encodeResponsesResult` over all parts merges adjacent text and
+ * re-derives indexes: a two-block messages turn would stream `first` and
+ * `second` as separate items, then complete with one merged `firstsecond`
+ * under a shifted id, and the next turn's transcript would replay a history
+ * the client never saw in that shape.
+ */
+function buildResponsesTerminalOutput(input: {
+  parts: Map<number, IRPart>
+  finalizedItems: Map<number, Record<string, unknown>>
+  indexToPartId: Map<number, string>
+  itemIds: Map<string, string>
+  responseId: string
+  model: string
+  source: ResultIR["source"]
+  request?: RequestIR | ResponsesPayload
+}): Array<Record<string, unknown>> {
+  const {
+    parts,
+    finalizedItems,
+    indexToPartId,
+    itemIds,
+    responseId,
+    model,
+    source,
+    request,
+  } = input
+  const resultsByCallId = new Map<string, Array<IRWebSearchResult>>()
+  for (const part of parts.values())
+    if (part.type === "web_search_result")
+      resultsByCallId.set(part.toolUseId, part.results)
+  const output: Array<Record<string, unknown>> = []
+  for (const [index, part] of [...parts.entries()].sort(([a], [b]) => a - b)) {
+    if (part.type === "web_search_result") continue
+    const partId = indexToPartId.get(index) ?? part.id ?? `item_${index}`
+    if (part.type === "server_tool_use") {
+      // Re-derive from the (possibly result-merged) part: the streamed
+      // `done` fired before the results were folded in.
+      output.push(
+        webSearchCallItem(
+          part,
+          partId,
+          part.id ? resultsByCallId.get(part.id) : undefined,
+        ),
+      )
+      continue
+    }
+    // Reuse the item the client already saw as `output_item.done` — same
+    // object, same lifecycle id, no second parse of the arguments.
+    const done = finalizedItems.get(index)
+    if (done) {
+      output.push(done)
+      continue
+    }
+    const item = encodeResponsesResult(
+      { id: responseId, model, source, parts: [part] },
+      request,
+    ).output?.[0]
+    if (item) output.push({ ...item, id: itemIds.get(partId) ?? partId })
+  }
+  return output
 }
 
 /** Encode IR events incrementally, retaining the final Responses snapshot. */
@@ -887,6 +980,19 @@ export async function* encodeResponsesStream(
   let started = false
   const search: ResponsesSearchCallState = {}
   const itemIds = new Map<string, string>()
+  const indexToPartId = new Map<number, string>()
+  const finalizedItems = new Map<number, Record<string, unknown>>()
+  const terminalOutput = (): Array<Record<string, unknown>> =>
+    buildResponsesTerminalOutput({
+      parts,
+      finalizedItems,
+      indexToPartId,
+      itemIds,
+      responseId,
+      model,
+      source,
+      request,
+    })
   const customInputDelta = (
     index: number,
     partId: string,
@@ -971,6 +1077,7 @@ export async function* encodeResponsesStream(
         continue
       }
       if (current.type === "part_start") {
+        indexToPartId.set(current.index, current.partId)
         yield* responsesPartStartEvents({
           current,
           request,
@@ -1076,16 +1183,21 @@ export async function* encodeResponsesStream(
               parts: [part],
             }).output?.[0]
           : undefined
-        if (item)
+        if (item) {
+          const doneItem = {
+            ...item,
+            id: itemIds.get(current.partId) ?? current.partId,
+          }
+          // The terminal snapshot reuses this exact item, so the client and
+          // the next-turn transcript see one item per part either way. The
+          // lifecycle id map is kept for the same reason (bounded by parts).
+          finalizedItems.set(current.index, doneItem)
           yield event("response.output_item.done", {
             response_id: responseId,
             output_index: current.index,
-            item: {
-              ...item,
-              id: itemIds.get(current.partId) ?? current.partId,
-            },
+            item: doneItem,
           })
-        itemIds.delete(current.partId)
+        }
         continue
       }
       if (current.type === "usage") {
@@ -1113,7 +1225,7 @@ export async function* encodeResponsesStream(
         }
         const response = encodeResponsesResult(result, request)
         yield event(`response.${response.status ?? "completed"}`, {
-          response,
+          response: { ...response, output: terminalOutput() },
         })
         return
       }
@@ -1139,7 +1251,10 @@ export async function* encodeResponsesStream(
       createdAt,
     }
     yield event("response.incomplete", {
-      response: encodeResponsesResult(result, request),
+      response: {
+        ...encodeResponsesResult(result, request),
+        output: terminalOutput(),
+      },
     })
   }
 }

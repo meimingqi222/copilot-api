@@ -10,6 +10,7 @@
 import { BoundedEntryStore } from "~/lib/bounded-entry-store"
 import { updateMemoryTrace } from "~/lib/memory-diagnostics"
 import { globalTimers } from "~/lib/timer-registry"
+import { normalizeResponsesStreamIds } from "~/services/protocols/responses/normalize-stream"
 import type { CopilotStreamEventLike } from "~/services/protocols/responses/types"
 
 interface TranscriptEntry {
@@ -141,8 +142,12 @@ function transcriptItemKey(entry: unknown): string | undefined {
   const item = entry as Record<string, unknown>
   const id = typeof item.id === "string" ? item.id.trim() : ""
   const type = typeof item.type === "string" ? item.type.trim() : ""
-  if (id) return `${type}:id:${id}`
 
+  // Tool entries key on call_id BEFORE id: normalization may fill a missing
+  // id with a proxy fallback (`item_<index>`), and that fabricated id would
+  // otherwise outrank the call_id the client resends — the twin would fail
+  // to match, duplicates would replay upstream, and the fake id would leak
+  // into the next request.
   if (
     type === "function_call"
     || type === "custom_tool_call"
@@ -152,6 +157,7 @@ function transcriptItemKey(entry: unknown): string | undefined {
     const callId = typeof item.call_id === "string" ? item.call_id.trim() : ""
     if (callId) return `${type}:call_id:${callId}`
   }
+  if (id) return `${type}:id:${id}`
   return undefined
 }
 
@@ -344,45 +350,58 @@ export function recordTranscriptCheckpoint(
 }
 
 /**
- * Passthrough generator that appends completed output items to the running
- * transcript on terminal SSE frames (`response.completed` / `response.incomplete`).
+ * Records one terminal snapshot into the running transcript. Pure observer:
+ * feed it events from `normalizeResponsesStreamIds` so the snapshot has
+ * already been identity-anchored and reconciled by the shared state machine
+ * (missing `output` field, compacted reasoning, renamed ids). Keeping a
+ * second, partial reconciliation state here is what once recorded caches
+ * that diverged from what the client received.
  */
-export async function* recordResponsesTranscriptInStream(
+export function observeResponsesTerminalTranscript(
+  parsed: Record<string, unknown>,
+  transcriptKey: string,
+  fullInputThisTurn: Array<unknown>,
+  memoryTraceId?: string,
+  onTerminalEvent?: (parsed: Record<string, unknown>) => void,
+): void {
+  if (
+    parsed.type !== "response.completed"
+    && parsed.type !== "response.incomplete"
+  ) {
+    return
+  }
+  const response = parsed.response as { output?: unknown } | undefined
+  const output: Array<unknown> =
+    response && Array.isArray(response.output) ?
+      (response.output as Array<unknown>)
+    : []
+  recordTranscriptCheckpoint(
+    memoryTraceId,
+    appendCodexTranscript(transcriptKey, fullInputThisTurn, output),
+  )
+  onTerminalEvent?.(parsed)
+}
+
+/**
+ * Passthrough generator that records the running transcript on terminal SSE
+ * frames. The stream is normalized here (once) and the recorder observes the
+ * normalized events, so a raw upstream that compacts, reorders or omits the
+ * terminal `output` still records the reconciled snapshot the client saw.
+ */
+export function recordResponsesTranscriptInStream(
   stream: AsyncIterable<CopilotStreamEventLike>,
   transcriptKey: string,
   fullInputThisTurn: Array<unknown>,
   memoryTraceId?: string,
   onTerminalEvent?: (parsed: Record<string, unknown>) => void,
 ): AsyncIterable<CopilotStreamEventLike> {
-  for await (const event of stream) {
-    const data = event.data
-    if (
-      data
-      && data !== "[DONE]"
-      && (data.includes('"response.completed"')
-        || data.includes('"response.incomplete"'))
-    ) {
-      try {
-        const parsed = JSON.parse(data) as Record<string, unknown>
-        if (
-          parsed.type === "response.completed"
-          || parsed.type === "response.incomplete"
-        ) {
-          const response = parsed.response as { output?: unknown } | undefined
-          const output: Array<unknown> =
-            response && Array.isArray(response.output) ?
-              (response.output as Array<unknown>)
-            : []
-          recordTranscriptCheckpoint(
-            memoryTraceId,
-            appendCodexTranscript(transcriptKey, fullInputThisTurn, output),
-          )
-          onTerminalEvent?.(parsed)
-        }
-      } catch {
-        // Best-effort transcript recording.
-      }
-    }
-    yield event
-  }
+  return normalizeResponsesStreamIds(stream, (parsed) => {
+    observeResponsesTerminalTranscript(
+      parsed,
+      transcriptKey,
+      fullInputThisTurn,
+      memoryTraceId,
+      onTerminalEvent,
+    )
+  })
 }

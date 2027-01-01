@@ -271,10 +271,11 @@ export async function createXaiResponsesOnce(
   }
 
   if (clientStream) {
+    // Client streams are normalized once at the adapter registry boundary;
+    // the transcript and replay-cache observers reconcile the terminal
+    // snapshot themselves, so no pre-normalization pass here.
     const stream = await safeSseStream(response, detectResponsesStreamError)
-    const normalized = normalizeResponsesStreamIds(
-      normalizeXaiReasoningStream(stream),
-    )
+    const normalized = normalizeXaiReasoningStream(stream)
     const restored = restoreXaiNamespaceCallsInStream(
       normalized,
       namespaceToolRefs,
@@ -374,11 +375,12 @@ async function runXaiWebSocketTurn(
         fallbackFullInputBody: opts.fallbackFullInputBody,
         memoryTraceId: opts.ctx?.memoryTraceId,
       })
-      const normalized = normalizeResponsesStreamIds(
-        normalizeXaiReasoningStream(wsStream),
-      )
+      // Terminal observers normalize inside their helper (transcript
+      // recorder / replay cache); the collected unary result normalizes at
+      // the collect boundary, reusing that pass when one already ran.
+      const reasoningStream = normalizeXaiReasoningStream(wsStream)
       const restored = restoreXaiNamespaceCallsInStream(
-        normalized,
+        reasoningStream,
         opts.namespaceToolRefs,
       )
       const filtered = filterXaiInternalSearchInStream(
@@ -399,7 +401,7 @@ async function runXaiWebSocketTurn(
         return { handled: true, result: tracked }
       }
       const collected = await collectResponsesFromEventStream(
-        tracked,
+        normalizeResponsesStreamIds(tracked),
         opts.model,
       )
       opts.searchFilter.filterResponse(collected)

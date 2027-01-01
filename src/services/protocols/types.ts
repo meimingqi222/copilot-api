@@ -147,6 +147,32 @@ export interface ProtocolAdapter {
     params: AdapterParams<AnthropicMessagesPayload>,
   ): Promise<AdapterMessagesResult>
 
+  /**
+   * Return native JSON or the raw Responses SSE iterable, including for a
+   * unary request. Registration owns stream normalization and aggregation.
+   *
+   * Contract for providers (see the registry's `responsesBoundary`):
+   * - Registration normalizes raw streams. Only normalize inside an adapter
+   *   to attach observers or collect an upstream stream into a JSON result.
+   * - When an internal pass runs (observers or unary collection), return its
+   *   iterable as-is when no post-normalization transform is required: the
+   *   registry recognizes it and skips a second parse. Wrapping it afterwards
+   *   (even a passthrough wrapper) costs one extra parse per event.
+   * - Stream observers (transcript recording, reasoning replay cache)
+   *   attach through `normalizeResponsesStreamIds`' observer parameter and
+   *   see every event AFTER full normalization (identity anchored, terminal
+   *   reconciled, response id pinned). They must not keep their own partial
+   *   reconciliation state — that is how the caches once diverged from what
+   *   the client received — and must not mutate the events they observe.
+   *   Attaching an observer to an already-normalized iterable appends it to
+   *   the same pass; it simply does not see events yielded before then.
+   * - Transform ordering: transforms that change identity (`id`, `call_id`,
+   *   `output_index`) must keep the whole event sequence consistent, before
+   *   or inside normalization; semantic rewrites (tool names, content
+   *   filtering, reasoning shape) may run after it.
+   * - Preserve item IDs and original output_index values through vendor
+   *   fixups. Registration pins live identities before merging snapshots.
+   */
   createResponses?(
     params: AdapterParams<ResponsesPayload>,
   ): Promise<AdapterResponsesResult>

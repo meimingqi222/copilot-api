@@ -14,6 +14,8 @@ import {
   resolveSocketResponsesTranscriptSessionId,
   setCodexTranscript,
 } from "~/services/codex/ws-transcript-cache"
+import { normalizeResponsesStreamIds } from "~/services/protocols/responses/normalize-stream"
+import { recordResponsesTranscriptInStream } from "~/services/responses/transcript-cache"
 import { selectUpstreamWsBody } from "~/services/responses/upstream-ws"
 
 afterEach(() => {
@@ -309,5 +311,233 @@ describe("selectUpstreamWsBody", () => {
     })
     expect(usedFallback).toBe(false)
     expect(body).toBe(incrementalBody)
+  })
+})
+
+describe("recordResponsesTranscriptInStream", () => {
+  // The registry boundary normalizes for the client, not for this recorder:
+  // a raw upstream that compacts the reasoning item out of the terminal
+  // snapshot must still record the reconciled output, or the next socket
+  // turn replays a history missing the reasoning it actually produced.
+  //
+  // Rejected alternative: let the recorder keep its own partial state that
+  // only finishes when the terminal carries an `output` array. That records
+  // an empty history when a terminal omits the field entirely, and records
+  // the raw done id when a terminal renames it — either way the next-turn
+  // replay diverges from what the client saw.
+  test("reconciles a compacted terminal snapshot from done items", async () => {
+    const thought = {
+      type: "reasoning",
+      id: "rs_1",
+      summary: [{ type: "summary_text", text: "plan" }],
+    }
+    const call = {
+      type: "function_call",
+      id: "fc_1",
+      call_id: "call_1",
+      name: "search",
+      arguments: '{"q":1}',
+    }
+    const events = [
+      {
+        data: JSON.stringify({
+          type: "response.output_item.done",
+          output_index: 0,
+          item: thought,
+        }),
+      },
+      {
+        data: JSON.stringify({
+          type: "response.output_item.done",
+          output_index: 1,
+          item: call,
+        }),
+      },
+      {
+        data: JSON.stringify({
+          type: "response.completed",
+          response: { id: "r", output: [call] },
+        }),
+      },
+    ]
+    const terminalViews: Array<Record<string, unknown>> = []
+    const stream = (async function* () {
+      for (const event of events) yield event
+    })()
+    for await (const _event of recordResponsesTranscriptInStream(
+      stream,
+      "codex::sess-recorder",
+      [{ role: "user", content: "hi" }],
+      undefined,
+      (parsed) => terminalViews.push(parsed),
+    )) {
+      void _event
+    }
+    expect(getCodexTranscript("codex::sess-recorder")).toEqual([
+      { role: "user", content: "hi" },
+      thought,
+      call,
+    ])
+    // The reasoning replay cache reads the same reconciled snapshot.
+    const response = terminalViews[0]?.response as { output: unknown[] }
+    expect(response.output).toEqual([thought, call])
+  })
+
+  test.each([
+    ["omits the output field", undefined],
+    ["empties the output field", []],
+  ])(
+    "records the observed items when the terminal %s",
+    async (_mode, output) => {
+      const thought = {
+        type: "reasoning",
+        id: "rs_1",
+        summary: [{ type: "summary_text", text: "plan" }],
+      }
+      const call = {
+        type: "function_call",
+        id: "fc_1",
+        call_id: "call_1",
+        name: "search",
+        arguments: '{"q":1}',
+      }
+      const events = [
+        {
+          data: JSON.stringify({
+            type: "response.output_item.done",
+            output_index: 0,
+            item: thought,
+          }),
+        },
+        {
+          data: JSON.stringify({
+            type: "response.output_item.done",
+            output_index: 1,
+            item: call,
+          }),
+        },
+        {
+          data: JSON.stringify({
+            type: "response.completed",
+            response: output === undefined ? { id: "r" } : { id: "r", output },
+          }),
+        },
+      ]
+      const stream = (async function* () {
+        for (const event of events) yield event
+      })()
+      for await (const _event of recordResponsesTranscriptInStream(
+        stream,
+        "codex::sess-missing-output",
+        [{ role: "user", content: "hi" }],
+      )) {
+        void _event
+      }
+      // The tool call must survive: replaying only its orphan output next
+      // turn gets rejected upstream.
+      expect(getCodexTranscript("codex::sess-missing-output")).toEqual([
+        { role: "user", content: "hi" },
+        thought,
+        call,
+      ])
+    },
+  )
+
+  // A caller that normalizes first and attaches the recorder afterwards
+  // must still get a recorded transcript: the normalizer keeps its observer
+  // list addressable, so a late observer joins the same pass instead of
+  // being silently dropped against an already-seen iterable.
+  test("records when the stream was normalized before the recorder attached", async () => {
+    const call = {
+      type: "function_call",
+      id: "fc_1",
+      call_id: "call_1",
+      name: "search",
+      arguments: '{"q":1}',
+    }
+    const events = [
+      {
+        data: JSON.stringify({
+          type: "response.output_item.done",
+          output_index: 0,
+          item: call,
+        }),
+      },
+      {
+        data: JSON.stringify({
+          type: "response.completed",
+          response: { id: "r", output: [call] },
+        }),
+      },
+    ]
+    const preNormalized = normalizeResponsesStreamIds(
+      (async function* () {
+        for (const event of events) yield event
+      })(),
+    )
+    for await (const _event of recordResponsesTranscriptInStream(
+      preNormalized,
+      "codex::sess-late-observer",
+      [],
+    )) {
+      void _event
+    }
+    expect(getCodexTranscript("codex::sess-late-observer")).toEqual([call])
+  })
+
+  test("records the id the client saw when done renames the item", async () => {
+    // added announces call_1; the done renames it to call_2; the client is
+    // anchored to call_1 and resends its result under call_1. A recorder
+    // that kept the raw done id would strand the call and drop the result
+    // as unmatched on replay.
+    const call = {
+      type: "function_call",
+      id: "fc_1",
+      call_id: "call_1",
+      name: "search",
+      arguments: '{"q":1}',
+    }
+    const events = [
+      {
+        data: JSON.stringify({
+          type: "response.output_item.added",
+          output_index: 0,
+          item: call,
+        }),
+      },
+      {
+        data: JSON.stringify({
+          type: "response.output_item.done",
+          output_index: 0,
+          item: { ...call, call_id: "call_2" },
+        }),
+      },
+      {
+        data: JSON.stringify({
+          type: "response.completed",
+          response: { id: "r", output: [] },
+        }),
+      },
+    ]
+    const stream = (async function* () {
+      for (const event of events) yield event
+    })()
+    for await (const _event of recordResponsesTranscriptInStream(
+      stream,
+      "codex::sess-drift",
+      [],
+    )) {
+      void _event
+    }
+    const stored = getCodexTranscript("codex::sess-drift")
+    expect(stored?.[0]).toMatchObject({ call_id: "call_1" })
+    expect(
+      stored?.some(
+        (item) =>
+          typeof item === "object"
+          && item !== null
+          && (item as Record<string, unknown>).call_id === "call_2",
+      ),
+    ).toBe(false)
   })
 })

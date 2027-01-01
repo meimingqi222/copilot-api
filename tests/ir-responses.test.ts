@@ -36,7 +36,10 @@ import { planResponsesContinuation } from "~/services/protocols/openai-responses
 import { createTranslatedCall } from "~/services/protocols/wire-pairs"
 import { clearStatelessTranscriptsByExecutionId } from "~/services/protocols/openai-responses-transcript"
 import { encodeMessagesResponse } from "~/services/ir/codecs/messages-chat/response"
-import { encodeMessagesStream } from "~/services/ir/codecs/messages-chat/stream"
+import {
+  decodeMessagesStream,
+  encodeMessagesStream,
+} from "~/services/ir/codecs/messages-chat/stream"
 
 function payload(
   input: unknown,
@@ -467,12 +470,14 @@ describe("Responses IR request codec", () => {
     expect(wire.map((e) => e.type)).not.toContain(
       "response.function_call_arguments.delta",
     )
+    // One minted `tsc_` id from added through the terminal snapshot; the
+    // client still resolves the call by `call_id`.
     expect(wire).toContainEqual(
       expect.objectContaining({
         type: "response.output_item.done",
         item: expect.objectContaining({
           type: "tool_search_call",
-          id: "s",
+          id: "tsc_r_0",
           arguments: { query: "next" },
         }),
       }),
@@ -1200,6 +1205,7 @@ describe("Responses IR result and stream codec", () => {
         delta(first, first === "text" ? "full " : "short "),
         delta(other, first === "text" ? "short note" : "full thought"),
         { type: "response.output_item.done", output_index: 0, item },
+        delta(other, "late duplicate"),
         {
           type: "response.completed",
           response: {
@@ -1613,6 +1619,136 @@ describe("Responses IR result and stream codec", () => {
     expect(result.id).toBe("")
   })
 
+  // The Messages decoder mints synthetic part ids (`messages_0`). If the
+  // Responses encoder announces those while streaming but lets the terminal
+  // snapshot derive `msg_<resp>_0`, one item carries two identities: strict
+  // clients, transcript reconciliation and next-turn dedupe all break, and
+  // no route-level normalization can repair an already-minted mismatch.
+  test("a translated stream keeps one item id from added through the terminal snapshot", async () => {
+    const anthropic = [
+      {
+        type: "message_start",
+        message: {
+          id: "msg_upstream_1",
+          model: "claude-x",
+          role: "assistant",
+          content: [],
+        },
+      },
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "" },
+      },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "text_delta", text: "hi" },
+      },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" } },
+      { type: "message_stop" },
+    ]
+    async function* anthropicStream() {
+      for (const frame of anthropic) yield { data: JSON.stringify(frame) }
+    }
+    const ir = decodeMessagesStream(anthropicStream())
+    const packets: Array<Record<string, unknown>> = []
+    for await (const ev of encodeResponsesStream(
+      ir,
+      { model: "gpt-test" } as never,
+      "resp_x",
+    )) {
+      packets.push(JSON.parse(String(ev.data)) as Record<string, unknown>)
+    }
+    const added = packets.find((p) => p.type === "response.output_item.added")
+      ?.item as { id?: string }
+    const done = packets.find((p) => p.type === "response.output_item.done")
+      ?.item as { id?: string }
+    const completed = packets.find((p) => p.type === "response.completed")
+      ?.response as { id?: string; output?: Array<{ id?: string }> }
+    expect(added?.id).toBe("msg_resp_x_0")
+    expect(done?.id).toBe(added?.id)
+    expect(completed?.output?.[0]?.id).toBe(added?.id)
+  })
+
+  // Adjacent text blocks used to merge into one terminal message under a
+  // shifted id: the stream announced `first`/`second`, the terminal claimed
+  // `firstsecond`, and the next turn's transcript replayed a history the
+  // client never saw. The terminal is now the per-part items themselves.
+  test("keeps adjacent text blocks separate in the terminal snapshot", async () => {
+    const anthropic = [
+      {
+        type: "message_start",
+        message: {
+          id: "msg_upstream_2",
+          model: "claude-x",
+          role: "assistant",
+          content: [],
+        },
+      },
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "" },
+      },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "text_delta", text: "first" },
+      },
+      { type: "content_block_stop", index: 0 },
+      {
+        type: "content_block_start",
+        index: 1,
+        content_block: { type: "text", text: "" },
+      },
+      {
+        type: "content_block_delta",
+        index: 1,
+        delta: { type: "text_delta", text: "second" },
+      },
+      { type: "content_block_stop", index: 1 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" } },
+      { type: "message_stop" },
+    ]
+    async function* anthropicStream() {
+      for (const frame of anthropic) yield { data: JSON.stringify(frame) }
+    }
+    const ir = decodeMessagesStream(anthropicStream())
+    const packets: Array<Record<string, unknown>> = []
+    for await (const ev of encodeResponsesStream(
+      ir,
+      { model: "gpt-test" } as never,
+      "resp_two",
+    )) {
+      packets.push(JSON.parse(String(ev.data)) as Record<string, unknown>)
+    }
+    const added = packets
+      .filter((p) => p.type === "response.output_item.added")
+      .map((p) => p.item as { id?: string })
+    const completed = packets.find((p) => p.type === "response.completed")
+      ?.response as { output?: Array<Record<string, unknown>> }
+    expect(added.map((item) => item.id)).toEqual([
+      "msg_resp_two_0",
+      "msg_resp_two_1",
+    ])
+    expect(completed?.output).toEqual([
+      {
+        type: "message",
+        id: "msg_resp_two_0",
+        role: "assistant",
+        content: [{ type: "output_text", text: "first" }],
+      },
+      {
+        type: "message",
+        id: "msg_resp_two_1",
+        role: "assistant",
+        content: [{ type: "output_text", text: "second" }],
+      },
+    ])
+  })
+
   test("restores namespace on a flattened Chat tool call", () => {
     const request = decodeResponsesRequest(
       payload("hello", {
@@ -1990,10 +2126,12 @@ describe("Responses IR result and stream codec", () => {
         }),
       }),
     )
+    // The streamed and terminal item share one minted id (`ctc_` scheme,
+    // matching `responseItem`), not the synthetic IR partId.
     expect(out).toContainEqual(
       expect.objectContaining({
         type: "response.custom_tool_call_input.done",
-        item_id: "call",
+        item_id: "ctc_r-cs_0",
         input: "*** Begin Patch",
       }),
     )
@@ -2002,7 +2140,7 @@ describe("Responses IR result and stream codec", () => {
         type: "response.output_item.done",
         item: expect.objectContaining({
           type: "custom_tool_call",
-          id: "call",
+          id: "ctc_r-cs_0",
           input: "*** Begin Patch",
         }),
       }),
@@ -2258,17 +2396,21 @@ describe("Responses IR result and stream codec", () => {
       "response.completed",
     ])
     // Strict Responses parsers (Zed) require item_id and the part index on
-    // delta events, matching the id announced by output_item.added.
-    expect((wireEvents[1]?.item as { id?: string }).id).toBe("think")
+    // delta events, matching the id announced by output_item.added. The
+    // announced id is the minted one the terminal snapshot will also derive
+    // (`responseItem`), not the IR partId — a chat partId is a synthetic
+    // coordinate, and streaming one while the terminal mints another hands
+    // the client two identities for one item.
+    expect((wireEvents[1]?.item as { id?: string }).id).toBe("rs_r2_0")
     expect(wireEvents[2]).toMatchObject({
-      item_id: "think",
+      item_id: "rs_r2_0",
       output_index: 0,
       summary_index: 0,
       delta: "why",
     })
-    expect((wireEvents[3]?.item as { id?: string }).id).toBe("msg")
+    expect((wireEvents[3]?.item as { id?: string }).id).toBe("msg_r2_1")
     expect(wireEvents[4]).toMatchObject({
-      item_id: "msg",
+      item_id: "msg_r2_1",
       output_index: 1,
       content_index: 0,
       delta: "yes",
@@ -2595,6 +2737,98 @@ describe("Responses IR result and stream codec", () => {
           { id: "call_other", name: "Grep", arguments: '{"pattern":"pacify"}' },
         ])
         expect(finish).toBe("tool_calls")
+      }
+    },
+  )
+
+  // Raw Responses adapters may compact output even when no item.done was
+  // sent. A terminal array offset cannot identify a live tool or its arguments.
+  test.each(["closed", "open", "no thought snapshot", "terminal only"])(
+    "raw compacted Responses close each live tool once (%s)",
+    async (mode) => {
+      const thought = {
+        type: "reasoning",
+        id: "rs",
+        summary: [{ text: "plan" }],
+      }
+      const calls = ["a", "b"].map((name) => ({
+        type: "function_call",
+        id: "fc_" + name,
+        call_id: "call_" + name,
+        name,
+        arguments: JSON.stringify({ [name]: 1 }),
+      }))
+      for (const status of ["completed", "incomplete"]) {
+        const frames = [
+          ...(mode === "no thought snapshot" ?
+            []
+          : [
+              {
+                type: "response.output_item.done",
+                item: thought,
+                output_index: 0,
+              },
+            ]),
+          ...calls.flatMap((item, i) =>
+            mode === "terminal only" && i === 1 ?
+              []
+            : [
+                {
+                  type: "response.output_item.added",
+                  output_index: i + 1,
+                  item: { ...item, arguments: "" },
+                },
+                {
+                  type: "response.function_call_arguments.delta",
+                  output_index: i + 1,
+                  delta: item.arguments.slice(0, 5),
+                },
+                ...(mode === "closed" ?
+                  [
+                    {
+                      type: "response.output_item.done",
+                      output_index: i + 1,
+                      item,
+                    },
+                  ]
+                : []),
+              ],
+          ),
+          {
+            type: "response." + status,
+            response: { id: "r", model: "test-model", status, output: calls },
+          },
+        ]
+        const starts: string[] = [],
+          ends: string[] = []
+        const args = new Map<string, string>()
+        for await (const event of decodeResponsesStream(
+          (async function* () {
+            for (const frame of frames) yield { data: JSON.stringify(frame) }
+          })(),
+          "test-model",
+        )) {
+          if (event.type === "part_start" && event.part.type === "tool_call") {
+            starts.push(event.part.id)
+            args.set(event.partId, event.part.arguments)
+          }
+          if (
+            event.type === "part_delta"
+            && event.delta.type === "tool_arguments"
+          )
+            args.set(
+              event.partId,
+              (args.get(event.partId) ?? "") + event.delta.text,
+            )
+          if (event.type === "part_end" && args.has(event.partId))
+            ends.push(event.partId)
+        }
+        expect(
+          starts,
+          "A shifted terminal call must not execute twice",
+        ).toEqual(calls.map((c) => c.call_id))
+        expect(ends).toEqual(calls.map((c) => c.id))
+        expect([...args.values()]).toEqual(calls.map((c) => c.arguments))
       }
     },
   )

@@ -903,6 +903,45 @@ describe("openai-responses transcript replay", () => {
     ])
   })
 
+  // The registry boundary pins response.id to the first id seen and the
+  // client chains continuations with that pinned id. The transcript must be
+  // keyed by the same id, or a renamed/omitted terminal id strands the turn
+  // and the next previous_response_id falsely misses (a hard 400 in strip
+  // mode).
+  test.each([
+    ["A renamed", "resp_renamed"],
+    ["An omitted", ""],
+  ])(
+    "%s terminal id still records under the id the client saw",
+    async (_mode, terminalId) => {
+      const completed: Record<string, unknown> = { output: turn1Output }
+      if (terminalId) completed.id = terminalId
+      await drain(
+        snoopResponsesStreamForTranscript(
+          toEvents([
+            {
+              type: "response.created",
+              response: { id: "resp_pin", output: [] },
+            },
+            {
+              type: "response.output_item.done",
+              output_index: 0,
+              item: turn1Output[0],
+            },
+            { type: "response.completed", response: completed },
+          ]),
+          { connectionId: SCOPE, input: turn1Input },
+        ),
+      )
+      expect(getStatelessTranscript(SCOPE, "resp_pin")?.input).toEqual([
+        ...turn1Input,
+        ...turn1Output,
+      ])
+      if (terminalId)
+        expect(getStatelessTranscript(SCOPE, terminalId)).toBeUndefined()
+    },
+  )
+
   test("a WebSocket turn keeps store:false and stays scoped to its socket", async () => {
     const ctx = {
       transcriptScopeId: "ws-caller",

@@ -5,7 +5,9 @@
  * `previous_response_id` 时,不能只丢 id——整段对话会丢失。Codex / xAI 的
  * WS 路径用"累积转录本 + 全量重放"解决,客户端无感知;本模块把同一思想搬
  * 到 `openai-responses-compatible` 的 HTTP 路径,区别是 key 不是会话 id,
- * 而是上游 response id(客户端链式引用的正是它,本代理对该协议不改写 id)。
+ * 而是客户端链式引用的 response id。registry 边界会把 response.id 钉成
+ * 首个出现的值,所以转录本必须记在同一个钉住 id 下(见 snoop 的 pinnedId),
+ * 否则上游改名或缺失终态 id 时续接会假性 miss。
  *
  * 语义:
  * - 开关开启的 connection,每次 `/v1/responses` 成功后记一笔:
@@ -31,10 +33,7 @@ import { globalTimers } from "~/lib/timer-registry"
 import { asRecord } from "~/lib/json-shape"
 import { BoundedEntryStore } from "~/lib/bounded-entry-store"
 import { buildResponsesTranscriptInput } from "~/services/codex/ws-transcript-cache"
-import {
-  outputItemKey,
-  restoreOmittedReasoning,
-} from "~/services/responses/output-item"
+import { normalizeResponsesStreamIds } from "~/services/protocols/responses/normalize-stream"
 import { replayResponsesReasoningText } from "~/services/protocols/reasoning-replay"
 
 interface StatelessTranscript {
@@ -227,12 +226,14 @@ export function sanitizeStatelessInputItems(
 }
 
 /**
- * 流式嗅探:把上游事件原样透传给下游,同时从 `response.output_item.done`
- * 收集 output、`response.completed` / `response.incomplete` 落盘转录本。
- * 失败事件(`response.failed` / `error`)或提前中断不记录——下轮命中缺失时
- * 自动退化为无状态。
+ * 流式嗅探:返回规范化后的事件流(注册表边界经 WeakSet 复用同一趟),
+ * 观察者在规范化事件上落盘转录本——终态快照已经过 `ResponsesOutput.finish`
+ * 调和(缺失 output 字段、被压缩的 reasoning、改名的 id 都已修复),
+ * response id 已钉住为客户端实际看到的那个。嗅探器自身不再维护任何
+ * 部分调和状态。失败事件(`response.failed` / `error`)或提前中断不记录——
+ * 下轮命中缺失时自动退化为无状态。
  */
-export async function* snoopResponsesStreamForTranscript(
+export function snoopResponsesStreamForTranscript(
   source: AsyncIterable<CopilotStreamEventLike>,
   record: {
     connectionId: string
@@ -243,59 +244,33 @@ export async function* snoopResponsesStreamForTranscript(
     kept?: boolean
     executionSessionId?: string
   },
-): AsyncGenerator<CopilotStreamEventLike> {
-  const byIndex = new Map<number, Record<string, unknown>>()
-  const fallbackItems: Array<Record<string, unknown>> = []
-  const state = { collectedItems: 0, overflowed: false }
-  for await (const event of source) {
-    const parsed = parseEventData(event.data)
-    if (parsed) {
-      const type = typeof parsed.type === "string" ? parsed.type : ""
-      if (type === "response.output_item.done" && !state.overflowed) {
-        collectOutputItem(parsed, byIndex, fallbackItems, state, record)
-      } else if (
-        (type === "response.completed" || type === "response.incomplete")
-        && !state.overflowed
-      ) {
-        recordTerminalTranscript(parsed, byIndex, fallbackItems, record)
-      }
+): AsyncIterable<CopilotStreamEventLike> {
+  let collected = 0
+  let dropped = false
+  return normalizeResponsesStreamIds(source, (parsed) => {
+    if (dropped) return
+    if (
+      parsed.type === "response.output_item.done"
+      && ++collected > MAX_SNOOP_ITEMS
+    ) {
+      dropped = true
+      logger.debug(
+        `[openai-responses-transcript] output overflow for connection "${record.connectionId}", skipping record`,
+      )
+      return
     }
-    yield event
-  }
+    if (
+      parsed.type === "response.completed"
+      || parsed.type === "response.incomplete"
+    ) {
+      recordTerminalTranscript(parsed, record)
+    }
+  })
 }
 
-/** 收集单个 output item；超过上限时清空已收集内容并标记 overflow。 */
-function collectOutputItem(
-  parsed: Record<string, unknown>,
-  byIndex: Map<number, Record<string, unknown>>,
-  fallbackItems: Array<Record<string, unknown>>,
-  state: { collectedItems: number; overflowed: boolean },
-  record: { connectionId: string },
-): void {
-  const item = asRecord(parsed.item)
-  if (!item) return
-  const index =
-    typeof parsed.output_index === "number" ? parsed.output_index : undefined
-  state.collectedItems += 1
-  if (state.collectedItems > MAX_SNOOP_ITEMS) {
-    state.overflowed = true
-    byIndex.clear()
-    fallbackItems.length = 0
-    logger.debug(
-      `[openai-responses-transcript] output overflow for connection "${record.connectionId}", skipping record`,
-    )
-  } else if (index === undefined) {
-    fallbackItems.push(item)
-  } else {
-    byIndex.set(index, item)
-  }
-}
-
-/** 终态事件落盘转录本；无 response.id 时忽略。 */
+/** 终态事件落盘转录本；快照与 id 均取自规范化后的终帧。 */
 function recordTerminalTranscript(
   parsed: Record<string, unknown>,
-  byIndex: Map<number, Record<string, unknown>>,
-  fallbackItems: Array<Record<string, unknown>>,
   record: {
     connectionId: string
     input: Array<unknown>
@@ -307,60 +282,20 @@ function recordTerminalTranscript(
   },
 ): void {
   const response = asRecord(parsed.response)
-  const id = typeof response?.id === "string" ? response.id.trim() : ""
+  if (!response) return
+  const id = typeof response.id === "string" ? response.id.trim() : ""
   if (!id) return
-  const terminalOutput =
-    response && Array.isArray(response.output) ?
-      (response.output as Array<unknown>)
-    : []
   recordStatelessTranscript({
     connectionId: record.connectionId,
     responseId: id,
     input: record.input,
-    output:
-      terminalOutput.length > 0 ?
-        restoreOmittedReasoning(terminalOutput, byIndex)
-      : mergeCollectedItems(byIndex, fallbackItems),
+    output: Array.isArray(response.output) ? response.output : [],
     instructions: record.instructions,
     readableReasoning: record.readableReasoning,
     route: record.route,
     kept: record.kept,
     executionSessionId: record.executionSessionId,
   })
-}
-
-function parseEventData(data: unknown): Record<string, unknown> | undefined {
-  if (typeof data !== "string") return undefined
-  const trimmed = data.trim()
-  if (!trimmed || trimmed === "[DONE]") return undefined
-  try {
-    const parsed: unknown = JSON.parse(trimmed)
-    return asRecord(parsed)
-  } catch {
-    return undefined
-  }
-}
-
-/** output item 去重键(与 sse-collector 一致): replay 不能出现重复 id。 */
-function mergeCollectedItems(
-  byIndex: Map<number, Record<string, unknown>>,
-  fallbackItems: Array<Record<string, unknown>>,
-): Array<unknown> {
-  const merged: Array<Record<string, unknown>> = [...byIndex.entries()]
-    .sort(([left], [right]) => left - right)
-    .map(([, item]) => item)
-  const seen = new Set<string>()
-  for (const item of merged) {
-    const key = outputItemKey(item)
-    if (key) seen.add(key)
-  }
-  for (const item of fallbackItems) {
-    const key = outputItemKey(item)
-    if (key && seen.has(key)) continue
-    if (key) seen.add(key)
-    merged.push(item)
-  }
-  return merged
 }
 
 function estimateBytes(input: Array<unknown>, instructions?: string): number {

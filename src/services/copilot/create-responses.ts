@@ -18,8 +18,7 @@ import {
   getProtocolAdapter,
   initializeProtocolAdapters,
 } from "~/services/protocols"
-import { normalizeResponsesStreamIds } from "~/services/protocols/responses/normalize-stream"
-import { isAsyncIterable } from "~/services/protocols/result-shape"
+
 import type { RequestExecutionContext } from "~/services/providers/runtime"
 
 interface CreateResponsesOptions {
@@ -66,18 +65,9 @@ export function createResponses(
   payload: ResponsesPayload,
   options: CreateResponsesOptions,
 ): ReturnType<typeof createPreparedResponses> {
-  return runRedactedCall(payload, options.c, async (prepared) => {
-    const result = await createPreparedResponses(prepared, options)
-    return {
-      ...result,
-      // Every Responses stream leaving the proxy carries stable item ids and
-      // part indexes, whichever adapter or translation produced it.
-      response:
-        isAsyncIterable<CopilotStreamEventLike>(result.response) ?
-          normalizeResponsesStreamIds(result.response)
-        : result.response,
-    }
-  })
+  return runRedactedCall(payload, options.c, async (prepared) =>
+    createPreparedResponses(prepared, options),
+  )
 }
 
 const createPreparedResponses = async (

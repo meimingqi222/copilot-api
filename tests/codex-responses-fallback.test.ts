@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { Hono } from "hono"
+import { getRequestLogContext, initRequestLog } from "~/lib/request-log"
 
 import type {
   ApiCredential,
@@ -12,6 +14,7 @@ import {
 } from "~/lib/provider-connections"
 import { createResponsesErrorPayload } from "~/routes/responses/handler"
 import { createCodexResponsesOnce } from "~/services/codex/create-responses-once"
+import { normalizeResponsesStreamIds } from "~/services/protocols/responses/normalize-stream"
 import { cancelOAuthRefreshTimer } from "~/services/oauth/refresh-scheduler"
 import {
   chainedHttpCodexRequestError,
@@ -268,6 +271,61 @@ describe("Codex credential recovery", () => {
 
     expect(authorizationHeaders).toEqual(["Bearer token", "Bearer token-fresh"])
     expect(subject.credential.context?.refreshToken).toBe("refresh-fresh")
+  })
+
+  // The registry boundary skips its normalization pass only when the
+  // adapter's stream is the exact iterable normalization produced. With
+  // identity confuse off the codex adapter must return it unwrapped, or the
+  // registry re-parses every event of every stream.
+  test("returns the normalized stream unwrapped so the registry reuses it", async () => {
+    globalThis.fetch = ((_url, _init) =>
+      Promise.resolve(
+        new Response(
+          [
+            'data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","service_tier":"priority","output":[]}}',
+            "",
+            "data: [DONE]",
+            "",
+          ].join("\n"),
+          {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          },
+        ),
+      )) as typeof fetch
+
+    const stream = await createCodexResponsesOnce(
+      makeCodexSubject(),
+      {
+        model: "gpt-5",
+        input: [{ type: "message", role: "user", content: "hello" } as never],
+        stream: true,
+      },
+      undefined,
+      { forceUpstreamHttp: true },
+    )
+    const iterable = stream as Parameters<typeof normalizeResponsesStreamIds>[0]
+    expect(normalizeResponsesStreamIds(iterable)).toBe(iterable)
+
+    // HTTP trace contexts must not add a generator after normalization.
+    const app = new Hono().post("/v1/responses", async (c) => {
+      initRequestLog(c)
+      const result = await createCodexResponsesOnce(
+        makeCodexSubject(),
+        { model: "gpt-5", input: "hello", stream: true },
+        undefined,
+        { c, forceUpstreamHttp: true },
+      )
+      const source = result as typeof iterable
+      if (normalizeResponsesStreamIds(source) !== source)
+        return c.text("wrapped")
+      for await (const event of source) void event
+      return c.text(
+        getRequestLogContext(c)?.entry.serviceTierResponse ?? "missing",
+      )
+    })
+    const response = await app.request("/v1/responses", { method: "POST" })
+    expect(await response.text()).toBe("priority")
   })
 })
 

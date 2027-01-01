@@ -16,6 +16,10 @@ import {
 } from "~/services/oauth/river"
 import { riverAccountCreation } from "~/services/providers/account-creation/river"
 import { createChatViaResponses } from "~/services/protocols/chat-via-responses"
+import {
+  getProtocolAdapter,
+  registerProtocolAdapter,
+} from "~/services/protocols/registry"
 import { riverNativeAdapter } from "~/services/protocols/river-native"
 import { clearStatelessTranscriptsForTest } from "~/services/protocols/openai-responses-transcript"
 import type { ResponsesPayload } from "~/services/protocols/responses/types"
@@ -276,6 +280,7 @@ const riverThought = {
 
 function riverToolStream(thought: object, partial = false): Response {
   const output = [thought, riverCall]
+  if (partial) output.push({ ...riverCall, id: "fc_2", call_id: "call_2" })
   const events = [
     ...output.map((item, output_index) => ({
       type: "response.output_item.done",
@@ -288,7 +293,7 @@ function riverToolStream(thought: object, partial = false): Response {
         id: "resp-1",
         model: "deepseek",
         status: "completed",
-        output: partial ? [riverCall] : output,
+        output: partial ? [{ ...riverCall, id: "terminal_call" }] : output,
       },
     },
   ]
@@ -382,7 +387,7 @@ test.each([
       sent.filter((i) => i.type === "reasoning"),
       "Only use a matching cache entry if the step lacks reasoning",
     ).toEqual(
-      (!valid && !echo) || mode === "new turn" ? []
+      !valid && !echo ? []
       : mode === "opaque" ? [opaque]
       : [
           {
@@ -397,9 +402,233 @@ test.each([
           },
         ],
     )
-    expect(sent.filter((i) => i.call_id).map((i) => i.call_id)).toEqual(
-      valid ? ["call_1", "call_1"] : [id, id],
+    expect(sent.filter((i) => i.call_id).map((i) => i.call_id)).toEqual([
+      "call_1",
+      "call_1",
+    ])
+  },
+)
+
+// Register a raw adapter without any provider-side stream helpers. Direct
+// consumers and unary clients must both see the same reconstructed output.
+test("registered Responses adapters inherit terminal reconciliation", async () => {
+  const protocol = "test-raw-responses" as ProviderConnection["protocol"]
+  const connection = { ...fixtureConnection(), protocol }
+  const thought = { ...riverThought }
+  const output = [thought, riverCall]
+  const first = {
+    type: "response.output_item.done",
+    output_index: 0,
+    item: thought,
+  }
+  const last = {
+    type: "response.completed",
+    response: {
+      id: "r",
+      status: "completed",
+      model: "example",
+      output: [riverCall],
+    },
+  }
+  registerProtocolAdapter({
+    protocol,
+    async createResponses({ credential }) {
+      async function* raw() {
+        for (const packet of [
+          first,
+          {
+            type: "response.output_item.done",
+            output_index: 1,
+            item: riverCall,
+          },
+          last,
+        ])
+          yield { data: JSON.stringify(packet) }
+      }
+      return { credentialId: credential.id, response: raw() }
+    },
+  })
+  const create = getProtocolAdapter(protocol)!.createResponses!
+  const send = (stream: boolean) =>
+    create({
+      target: targetFor(connection, "example"),
+      connection,
+      credential: connection.credentials[0],
+      payload: { model: "example", input: "test", stream },
+    })
+  const live = (await send(true)).response as AsyncIterable<{ data?: string }>
+  let terminal: unknown
+  for await (const e of live) terminal = JSON.parse(e.data!).response
+  expect(
+    terminal,
+    "A provider must not have to patch terminal arrays itself",
+  ).toMatchObject({ output })
+  expect((await send(false)).response).toMatchObject({ output })
+})
+
+// Run the exact same input against a warm cache and a different credential.
+// Replaying native snapshots on hits alone changes the prompt at the first tool.
+test.each([
+  "short",
+  "long",
+  "delta only",
+  "summary first",
+  "no snapshot",
+  "summary suffix",
+  "two blocks",
+])(
+  "River keeps tool prefixes stable across replay misses (%s)",
+  async (mode) => {
+    const connection = fixtureConnection()
+    const model = "deepseek"
+    connection.models = [
+      {
+        publicId: model,
+        upstreamId: model,
+        vendor: "river",
+        endpoints: ["responses"],
+        enabled: true,
+      },
+    ]
+    const call = {
+      ...riverCall,
+      status: "completed",
+      call_id: mode === "long" ? "call_" + "x".repeat(72) : riverCall.call_id,
+    }
+    const thought = {
+      ...riverThought,
+      content: mode === "delta only" ? [] : riverThought.content,
+      summary:
+        mode.startsWith("summary") ?
+          [{ type: "summary_text", text: "short" }]
+        : [],
+    }
+    const extra = { ...thought, id: "rs_2" }
+    const toolIndex = mode === "two blocks" ? 2 : 1
+    const events = [
+      ...(mode.startsWith("summary") ?
+        [
+          {
+            type: "response.reasoning_summary_text.delta",
+            item_id: thought.id,
+            output_index: 0,
+            delta: mode === "summary suffix" ? "sh" : "short",
+          },
+        ]
+      : []),
+      {
+        type: "response.reasoning_text.delta",
+        item_id: thought.id,
+        output_index: 0,
+        delta: "original",
+      },
+      ...(mode === "no snapshot" || mode === "summary suffix" ?
+        []
+      : [
+          { type: "response.output_item.done", item: thought, output_index: 0 },
+        ]),
+      ...(mode === "two blocks" ?
+        [{ type: "response.output_item.done", item: extra, output_index: 1 }]
+      : []),
+      {
+        type: "response.output_item.added",
+        item: { ...call, arguments: "" },
+        output_index: toolIndex,
+      },
+      {
+        type: "response.output_item.done",
+        item: call,
+        output_index: toolIndex,
+      },
+      {
+        type: "response.completed",
+        response: {
+          id: "resp-1",
+          status: "completed",
+          model,
+          output:
+            mode === "no snapshot" ? [call]
+            : mode === "two blocks" ? [thought, extra, call]
+            : [thought, call],
+        },
+      },
+    ]
+    let sent: unknown
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body))
+      return sseResponse(
+        events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""),
+      )
+    }) as typeof fetch
+    const base = {
+      connection,
+      credential: connection.credentials[0],
+      target: targetFor(connection, model),
+      executor: riverNativeAdapter.createResponses!,
+    }
+    const user = { role: "user" as const, content: "read" }
+    const first = await createChatViaResponses({
+      ...base,
+      payload: { model, stream: true, messages: [user] },
+    })
+    let id = "",
+      text = ""
+    for await (const event of first.response as AsyncIterable<{
+      data?: string
+    }>) {
+      if (!event.data || event.data === "[DONE]") continue
+      const delta = JSON.parse(event.data).choices?.[0]?.delta
+      id = delta?.tool_calls?.[0]?.id ?? id
+      text += delta?.reasoning_content ?? ""
+    }
+    expect(id).toMatch(/^[\w-]{1,64}$/)
+    expect(text).toBe(
+      mode.startsWith("summary") ? "short"
+      : mode === "two blocks" ? "originaloriginal"
+      : "original",
     )
+    const send = async (echo: boolean, next = false) => {
+      await createChatViaResponses({
+        ...base,
+        payload: {
+          model,
+          stream: false,
+          prompt_cache_key: "stable",
+          messages: [
+            user,
+            {
+              role: "assistant",
+              content: null,
+              ...(echo && { reasoning_content: text }),
+              tool_calls: [
+                {
+                  id,
+                  type: "function",
+                  function: { name: "lookup", arguments: "{}" },
+                },
+              ],
+            },
+            { role: "tool", tool_call_id: id, content: "ok" },
+            ...(next ? [user] : []),
+          ],
+        },
+      })
+      return sent as { input: Array<Record<string, unknown>> }
+    }
+    const warm = await send(true)
+    expect(
+      await send(false),
+      "Fallback must match the exact streamed channel",
+    ).toEqual(warm)
+    expect((await send(false, true)).input.slice(0, -1)).toEqual(warm.input)
+    base.credential.value = "rotated"
+    expect(
+      JSON.stringify(await send(true)),
+      "A cache miss cannot rewrite the serialized history",
+    ).toBe(JSON.stringify(warm))
+    expect(
+      (await send(false)).input.some((item) => item.type === "reasoning"),
+    ).toBeFalse()
   },
 )
 
@@ -446,6 +675,7 @@ test.each([true, false])(
       expect((first.response as { output: unknown[] }).output).toEqual([
         riverThought,
         riverCall,
+        { ...riverCall, id: "fc_2", call_id: "call_2" },
       ])
     }
     await send({
@@ -463,7 +693,13 @@ test.each([true, false])(
     expect(
       sent.map((item) => item.type),
       "Partial terminal output must retain the preceding thought exactly once",
-    ).toEqual(["message", "reasoning", "function_call", "function_call_output"])
+    ).toEqual([
+      "message",
+      "reasoning",
+      "function_call",
+      "function_call",
+      "function_call_output",
+    ])
   },
 )
 

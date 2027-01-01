@@ -43,6 +43,14 @@ at the cost of one normalization pass over streams that adapters already
 normalized. The fallback id keeps orphaned events parseable instead of
 inventing a mismatch with the item's own id.
 
+## Superseded
+
+`Partly-superseded-by: 2027-01-01-responses-normalization-registry-boundary.md`
+
+The route-exit normalization this note introduced is replaced by the adapter
+registry boundary; the item-id/part-index schema contract it established is
+unchanged.
+
 ## Verification
 
 - `tests/normalize-responses-stream.test.ts::fills missing item ids and part indexes on indexed events`

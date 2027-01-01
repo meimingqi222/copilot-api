@@ -2,7 +2,94 @@ import { describe, expect, test } from "bun:test"
 
 import type { CopilotStreamEvent } from "~/services/protocols/chat/types"
 
-import { aggregateSseToResponse } from "~/services/protocols/sse-aggregate"
+import {
+  aggregateSseToResponse,
+  aggregateAnthropicStream,
+} from "~/services/protocols/sse-aggregate"
+import { decodeMessagesStream } from "~/services/ir/codecs/messages-chat/stream"
+
+// A missing start used to drop the delta in IR and emit an untyped block in
+// unary Messages. Both consumers must infer the same block, at the same index.
+describe("Messages block recovery", () => {
+  async function* frames(events: Array<Record<string, unknown>>) {
+    for (const event of events) yield { data: JSON.stringify(event) }
+  }
+  const delta = (index: number, value: Record<string, unknown>) => ({
+    type: "content_block_delta",
+    index,
+    delta: value,
+  })
+  const text = delta(1, { type: "text_delta", text: "hello" })
+  const thought = delta(0, { type: "thinking_delta", thinking: "plan" })
+  const signature = delta(0, { type: "signature_delta", signature: "signed" })
+  const orphan = delta(2, { type: "input_json_delta", partial_json: '{"x":1}' })
+
+  test("recovers typed thinking, signature and text without phantom blocks", async () => {
+    const result = await aggregateAnthropicStream(
+      frames([
+        thought,
+        signature,
+        text,
+        delta(1, { type: "text_delta", text: "!" }),
+        delta(7, { type: "unknown_delta" }),
+      ]),
+      "m",
+    )
+    expect(result.content).toEqual([
+      { type: "thinking", thinking: "plan", signature: "signed" },
+      { type: "text", text: "hello!" },
+    ])
+  })
+
+  test("translated Messages recover one start per missing block", async () => {
+    const parts: string[] = []
+    for await (const event of decodeMessagesStream(
+      frames([
+        thought,
+        signature,
+        { type: "content_block_stop", index: 0 },
+        delta(1, { text: "hello" }),
+        { type: "content_block_stop", index: 1 },
+        { type: "message_stop" },
+      ]),
+    )) {
+      if (event.type === "part_start") parts.push("start:" + event.part.type)
+      if (event.type === "part_delta" && "text" in event.delta)
+        parts.push(event.delta.text)
+    }
+    expect(parts).toEqual([
+      "start:thinking",
+      "plan",
+      "signed",
+      "start:text",
+      "hello",
+    ])
+  })
+
+  test("tool arguments without identity cannot become an executable call", async () => {
+    await expect(
+      aggregateAnthropicStream(frames([orphan]), "m"),
+    ).rejects.toThrow("tool")
+  })
+
+  test("the empty start input is not part of streamed tool JSON", async () => {
+    const result = await aggregateAnthropicStream(
+      frames([
+        {
+          type: "content_block_start",
+          index: 2,
+          content_block: { type: "tool_use", id: "t", name: "read", input: {} },
+        },
+        delta(2, { type: "input_json_delta", partial_json: '{"x":' }),
+        delta(2, { type: "input_json_delta", partial_json: "1}" }),
+      ]),
+      "m",
+    )
+    expect(result.content).toEqual([
+      { type: "tool_use", id: "t", name: "read", input: { x: 1 } },
+    ])
+  })
+})
 
 /**
  * 非流式聚合必须与流式 normalize 走同一条别名链：上游不用

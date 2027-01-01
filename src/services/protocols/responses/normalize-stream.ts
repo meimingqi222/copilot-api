@@ -1,9 +1,5 @@
 import type { CopilotStreamEventLike } from "~/services/protocols/responses/types"
-import {
-  outputItemKey,
-  restoreOmittedReasoning,
-} from "~/services/responses/output-item"
-import { isNonEmptyString } from "~/lib/json-shape"
+import { ResponsesOutput } from "~/services/responses/output-item"
 import { CustomToolInputDecoder } from "~/services/ir/codecs/responses/custom-tool-input"
 
 // Per-item events whose schema carries a part index. Upstreams that omit it
@@ -47,21 +43,56 @@ interface CustomToolNormalizationState {
 
 interface NormalizationState {
   outputs: Map<number, NormalizedOutputState>
-  completedOutputItems: Map<number, Record<string, unknown>>
-  completedOutputFallback: Array<Record<string, unknown>>
+  output: ResponsesOutput
   toolKinds: Map<string, "custom" | "function">
   customTools: Map<string, CustomToolNormalizationState>
   responseId?: string
   changed: boolean
 }
 
-export async function* normalizeResponsesStreamIds(
+// A registered adapter may already normalize, and native HTTP/WS routes
+// also accept synthesized streams. Reuse an existing normalized iterable —
+// and keep its observer list addressable, so a caller that normalizes first
+// and registers a cache afterwards still gets recorded instead of having
+// the observer silently dropped. Events already yielded cannot be rewound;
+// a late observer only sees the events that follow its registration.
+const observersByStream = new WeakMap<
+  AsyncIterable<CopilotStreamEventLike>,
+  ResponsesStreamEventObserver[]
+>()
+
+/**
+ * Observes each event AFTER full normalization: identity anchored to the
+ * item announced at its index, terminal snapshots reconciled by
+ * `ResponsesOutput.finish` (including a terminal frame whose `output` field
+ * is missing entirely), and the response id pinned to the first seen.
+ * Observers must not keep their own partial reconciliation state — that is
+ * how the caches once diverged from what the client received.
+ */
+type ResponsesStreamEventObserver = (parsed: Record<string, unknown>) => void
+
+export function normalizeResponsesStreamIds(
   response: AsyncIterable<CopilotStreamEventLike>,
+  observer?: ResponsesStreamEventObserver,
+): AsyncIterable<CopilotStreamEventLike> {
+  const registered = observersByStream.get(response)
+  if (registered) {
+    if (observer) registered.push(observer)
+    return response
+  }
+  const observers: ResponsesStreamEventObserver[] = observer ? [observer] : []
+  const stream = normalizeEvents(response, observers)
+  observersByStream.set(stream, observers)
+  return stream
+}
+
+async function* normalizeEvents(
+  response: AsyncIterable<CopilotStreamEventLike>,
+  observers: ResponsesStreamEventObserver[],
 ): AsyncIterable<CopilotStreamEventLike> {
   const state: NormalizationState = {
     outputs: new Map(),
-    completedOutputItems: new Map(),
-    completedOutputFallback: [],
+    output: new ResponsesOutput(),
     toolKinds: new Map(),
     customTools: new Map(),
     changed: false,
@@ -83,98 +114,34 @@ export async function* normalizeResponsesStreamIds(
 
     state.changed = false
     normalizeParsedEvent(parsed, state)
-    collectAndHydrateCompletedOutput(parsed, state)
+    state.output.observe(parsed)
     const custom = normalizeCustomToolEvent(parsed, state)
     if (custom === "drop") continue
     if (Array.isArray(custom)) {
       for (const replacement of custom) {
+        notifyObservers(observers, replacement)
         yield { ...event, data: JSON.stringify(replacement) }
       }
       continue
     }
+    notifyObservers(observers, parsed)
     yield state.changed ? { ...event, data: JSON.stringify(parsed) } : event
   }
 }
 
-function collectAndHydrateCompletedOutput(
-  parsed: Record<string, unknown>,
-  state: NormalizationState,
+function notifyObservers(
+  observers: ResponsesStreamEventObserver[],
+  packet: Record<string, unknown>,
 ): void {
-  if (parsed.type === "response.output_item.done") {
-    const item = getRecord(parsed.item)
-    if (!item) return
-    const outputIndex = getNumber(parsed.output_index)
-    if (outputIndex === undefined) {
-      state.completedOutputFallback.push({ ...item })
-    } else {
-      state.completedOutputItems.set(outputIndex, { ...item })
+  // Registrations during a callback apply to the next event.
+  const count = observers.length
+  for (let i = 0; i < count; i++) {
+    try {
+      observers[i]!(packet)
+    } catch {
+      // Recording is best-effort and must not interrupt other observers.
     }
-    return
   }
-  if (
-    parsed.type !== "response.completed"
-    && parsed.type !== "response.incomplete"
-  ) {
-    return
-  }
-
-  const response = getRecord(parsed.response)
-  if (!response) return
-  const output = getArray(response.output)
-  if (output && output.length > 0) {
-    for (const [index, value] of output.entries()) {
-      const item = getRecord(value)
-      if (!item || isNonEmptyString(item.id)) continue
-      const completedId = state.completedOutputItems.get(index)?.id
-      if (isNonEmptyString(completedId)) {
-        item.id = completedId
-        state.changed = true
-      }
-    }
-
-    // A terminal response can contain a valid but partial output prefix. Keep
-    // that authoritative prefix, then append only collected indexed items that
-    // fall beyond it. This does not assume the upstream must duplicate every
-    // item in response.completed; it merely preserves items already delivered
-    // as response.output_item.done on the same stream.
-    for (const [index, item] of [...state.completedOutputItems.entries()].sort(
-      ([left], [right]) => left - right,
-    )) {
-      if (index >= output.length && !hasOutputItem(output, item)) {
-        output.push(item)
-        state.changed = true
-      }
-    }
-    for (const item of state.completedOutputFallback) {
-      // Without output_index or a stable item identity we cannot distinguish a
-      // missing tail item from another copy already present in completed.
-      if (outputItemKey(item) && !hasOutputItem(output, item)) {
-        output.push(item)
-        state.changed = true
-      }
-    }
-    return
-  }
-
-  const indexed = [...state.completedOutputItems.entries()]
-    .sort(([left], [right]) => left - right)
-    .map(([, item]) => item)
-  if (indexed.length > 0 || state.completedOutputFallback.length > 0) {
-    response.output = [...indexed, ...state.completedOutputFallback]
-    state.changed = true
-  }
-}
-
-function hasOutputItem(
-  output: Array<unknown>,
-  candidate: Record<string, unknown>,
-): boolean {
-  const candidateKey = outputItemKey(candidate)
-  if (!candidateKey) return false
-  return output.some((value) => {
-    const item = getRecord(value)
-    return item ? outputItemKey(item) === candidateKey : false
-  })
 }
 
 function normalizeParsedEvent(
@@ -194,7 +161,10 @@ function normalizeParsedEvent(
       const outputIndex = getNumber(parsed.output_index)
       const item = getRecord(parsed.item)
       if (outputIndex !== undefined && item) {
+        const rawId = getString(item.id)
+        const rawCall = getString(item.call_id)
         normalizeOutputItem(item, outputIndex, state)
+        state.output.start(item, outputIndex, rawId, rawCall)
       }
       return
     }
@@ -207,21 +177,30 @@ function normalizeParsedEvent(
       if (!response) {
         return
       }
-      const terminal = getArray(response.output)
-      if (!terminal) return
-      // Repair shifted positions before the per-index state overwrites IDs.
+      const terminal = getArray(response.output) ?? []
       const output =
         type === "response.completed" || type === "response.incomplete" ?
-          restoreOmittedReasoning(terminal, state.completedOutputItems)
+          state.output.finish(terminal)
         : terminal
-      if (output.length !== terminal.length) {
+      if (
+        output.length !== terminal.length
+        || output.some((item, index) => item !== terminal[index])
+      ) {
         response.output = output
         state.changed = true
       }
       for (const [index, item] of output.entries()) {
         const record = getRecord(item)
         if (record) {
-          normalizeOutputItem(record, index, state)
+          const live = state.output.liveIndex(record)
+          if (
+            live === undefined
+            && record.call_id
+            && state.outputs.get(index)?.callId
+            && state.outputs.get(index)?.callId !== record.call_id
+          )
+            continue
+          normalizeOutputItem(record, live ?? index, state)
         }
       }
       return
@@ -285,7 +264,10 @@ function normalizeOutputItem(
 
   if (
     outputState.callId
-    && Object.hasOwn(item, "call_id")
+    && (Object.hasOwn(item, "call_id")
+      || item.type === "function_call"
+      || item.type === "custom_tool_call"
+      || item.type === "tool_search_call")
     && item.call_id !== outputState.callId
   ) {
     item.call_id = outputState.callId

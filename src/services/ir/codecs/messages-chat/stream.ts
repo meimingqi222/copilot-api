@@ -9,6 +9,7 @@ import type {
   StreamEvent,
 } from "~/services/ir/types"
 
+import { normalizeMessagesStream } from "~/services/protocols/anthropic/normalize-stream"
 import { sanitizeId } from "~/lib/id-sanitizer"
 import {
   mergeUsage,
@@ -222,7 +223,7 @@ export async function* decodeMessagesStream(
     }
   }
   const blocks = new Map<number, { id: string; index: number; type: string }>()
-  for await (const raw of stream) {
+  for await (const raw of normalizeMessagesStream(stream)) {
     const data = (raw as { data?: string }).data
     if (!data || data === "[DONE]") continue
     let event: MessagesEventLike
@@ -272,7 +273,7 @@ export async function* decodeMessagesStream(
       blocks.set(index, { id, index, type: block?.type ?? "text" })
       yield { type: "part_start", partId: id, index, part }
     } else if (event.type === "content_block_delta") {
-      const block = blocks.get(event.index ?? -1)
+      const block = blocks.get(event.index ?? 0)
       if (!block) continue
       const delta = messagesContentDelta(event.delta)
       if (delta) {

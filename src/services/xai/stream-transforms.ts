@@ -8,6 +8,7 @@ import type {
 
 import { cacheReasoningReplayItems } from "~/lib/cache/reasoning-replay-cache"
 import { logger } from "~/lib/logger"
+import { normalizeResponsesStreamIds } from "~/services/protocols/responses/normalize-stream"
 import { recordResponsesTranscriptInStream } from "~/services/responses/transcript-cache"
 
 import {
@@ -110,29 +111,24 @@ export async function* filterXaiInternalSearchInStream(
   }
 }
 
-export async function* cacheXaiReasoningReplayInStream(
+/**
+ * Observes the normalized terminal snapshot for the reasoning replay cache;
+ * it must not keep its own partial reconciliation state (same contract as
+ * `handleCodexStreamCompletion` on the Codex side).
+ */
+export function cacheXaiReasoningReplayInStream(
   stream: AsyncIterable<CopilotStreamEventLike>,
   model?: string,
   sessionId?: string,
 ): AsyncIterable<CopilotStreamEventLike> {
   if (!model || !sessionId) {
-    yield* stream
-    return
+    return stream
   }
-  for await (const event of stream) {
-    const data = event.data
-    if (data && data !== "[DONE]" && data.includes('"response.completed"')) {
-      try {
-        const parsed = JSON.parse(data) as Record<string, unknown>
-        if (parsed.type === "response.completed") {
-          void cacheReasoningReplayItems(model, sessionId, parsed)
-        }
-      } catch {
-        // Best-effort reasoning replay caching.
-      }
+  return normalizeResponsesStreamIds(stream, (parsed) => {
+    if (parsed.type === "response.completed") {
+      void cacheReasoningReplayItems(model, sessionId, parsed)
     }
-    yield event
-  }
+  })
 }
 
 export async function* restoreXaiNamespaceCallsInStream(

@@ -9,6 +9,8 @@ import type { AnthropicMessagesPayload } from "~/services/protocols"
 
 import type { DispatchIdentity } from "./shared"
 
+import { normalizeMessagesStream } from "~/services/protocols/anthropic/normalize-stream"
+import { isAsyncIterable } from "~/services/protocols/result-shape"
 import { dispatchRequest } from "./shared"
 
 interface MessagesDispatchResult {
@@ -36,7 +38,10 @@ export async function dispatchMessages(
   )
   return {
     accountId: result.identity.ownerId,
-    response: result.response,
+    response:
+      isAsyncIterable(result.response) ?
+        normalizeMessagesStream(result.response)
+      : result.response,
     identity: result.identity,
   } as MessagesDispatchResult
 }

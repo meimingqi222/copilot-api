@@ -19,7 +19,6 @@ import { copilotBaseUrl, copilotHeadersForToken } from "~/lib/api-config"
 import { HTTPError } from "~/lib/error"
 import { parseModelReference } from "~/lib/route-target/model-reference"
 import { state } from "~/lib/state"
-import { normalizeResponsesStreamIds } from "~/services/protocols/responses/normalize-stream"
 import { copilotTokenFromCredential } from "~/services/copilot/token-refresh"
 import { withDefaultReasoningSummary } from "~/services/protocols/responses/types"
 import {
@@ -88,12 +87,12 @@ export async function createCopilotResponsesOnce(
   }
 
   if (payload.stream) {
-    return normalizeResponsesStreamIds(
-      (await safeSseStream(
-        response,
-        detectResponsesStreamError,
-      )) as unknown as AsyncIterable<CopilotStreamEventLike>,
-    )
+    // The adapter registry boundary normalizes the stream for the client;
+    // nothing inside this function consumes it, so do not parse it twice.
+    return (await safeSseStream(
+      response,
+      detectResponsesStreamError,
+    )) as unknown as AsyncIterable<CopilotStreamEventLike>
   }
 
   return (await readUpstreamJson(response)) as ResponsesResponse

@@ -1,0 +1,132 @@
+bun test v1.4.4 (38afee6c8)
+
+tests\openai-responses-strip-previous.test.ts:
+(pass) openai-responses stripPreviousResponseId > leads each DeepSeek assistant step with its first readable reasoning (stream=false replay=true) [1.89ms]
+(pass) openai-responses stripPreviousResponseId > leads each DeepSeek assistant step with its first readable reasoning (stream=true replay=true) [1.12ms]
+(pass) openai-responses stripPreviousResponseId > leads each DeepSeek assistant step with its first readable reasoning (stream=false replay=false) [0.16ms]
+(pass) openai-responses stripPreviousResponseId > leads each DeepSeek assistant step with its first readable reasoning (stream=true replay=false) [0.18ms]
+(pass) openai-responses stripPreviousResponseId > never moves DeepSeek reasoning across boundary {"role":"user","content":"new turn"} [0.26ms]
+(pass) openai-responses stripPreviousResponseId > never moves DeepSeek reasoning across boundary {"type":"message","role":"system","content":"system"} [0.11ms]
+(pass) openai-responses stripPreviousResponseId > never moves DeepSeek reasoning across boundary {"role":"developer","content":"developer"} [0.10ms]
+(pass) openai-responses stripPreviousResponseId > never moves DeepSeek reasoning across boundary {"type":"function_call_output","call_id":"c1","output":"data"} [0.09ms]
+(pass) openai-responses stripPreviousResponseId > never moves DeepSeek reasoning across boundary {"type":"custom_tool_call_output","call_id":"c1","output":"data"} [0.08ms]
+(pass) openai-responses stripPreviousResponseId > never moves DeepSeek reasoning across boundary {"type":"unknown","role":"assistant","content":"opaque boundary"} [0.07ms]
+(pass) openai-responses stripPreviousResponseId > never moves DeepSeek reasoning across boundary {"type":"unknown"} [0.11ms]
+(pass) openai-responses stripPreviousResponseId > replays Responses reasoning text only for eligible upstreams (https://api.deepseek.com/v1 model-alias) [0.46ms]
+(pass) openai-responses stripPreviousResponseId > replays Responses reasoning text only for eligible upstreams (https://third-party.test/v1 vendor/DeepSeek-flash) [0.16ms]
+(pass) openai-responses stripPreviousResponseId > replays Responses reasoning text only for eligible upstreams (https://third-party.test/deepseek gpt-test) [0.12ms]
+(pass) openai-responses stripPreviousResponseId > replays Responses reasoning text only for eligible upstreams (https://api.openai.com/v1 deepseek-flash) [0.06ms]
+(pass) openai-responses stripPreviousResponseId > replays Responses reasoning text only for eligible upstreams (https://api.x.ai/v1 deepseek-flash) [0.07ms]
+(pass) openai-responses stripPreviousResponseId > replays Responses reasoning text only for eligible upstreams (https://api.githubcopilot.com/v1 deepseek-flash) [0.08ms]
+(pass) openai-responses stripPreviousResponseId > replays Responses reasoning text only for eligible upstreams (https://chatgpt.com/v1 deepseek-flash) [0.10ms]
+(pass) openai-responses stripPreviousResponseId > replays Responses reasoning text only for eligible upstreams (https://api.anthropic.com/v1 deepseek-flash) [0.08ms]
+(pass) openai-responses stripPreviousResponseId > replays Responses reasoning text only for eligible upstreams (https://test.openai.azure.com/v1 deepseek-flash) [0.07ms]
+(pass) openai-responses stripPreviousResponseId > accepts a first turn when stripping is enabled [0.12ms]
+(pass) openai-responses stripPreviousResponseId > passes previous_response_id through by default [0.12ms]
+(pass) openai-responses stripPreviousResponseId > a relay cache miss rejects instead of passing an id it cannot resolve [0.19ms]
+(pass) openai-responses stripPreviousResponseId > flag persists through create/update [0.65ms]
+(pass) openai-responses stripPreviousResponseId > rewrites output_text history to input_text when enabled [0.15ms]
+(pass) openai-responses stripPreviousResponseId > leaves input_text and string input untouched [0.03ms]
+(pass) openai-responses transcript replay > second turn replays history as self-contained input [0.39ms]
+(pass) openai-responses transcript replay > string input is normalized for replay [0.16ms]
+(pass) openai-responses transcript replay > DeepSeek overlapping replay keeps distinct reasoning once across three turns (stream=false terminalOutput=true) [1.65ms]
+(pass) openai-responses transcript replay > DeepSeek overlapping replay keeps distinct reasoning once across three turns (stream=true terminalOutput=true) [3.99ms]
+(pass) openai-responses transcript replay > DeepSeek overlapping replay keeps distinct reasoning once across three turns (stream=true terminalOutput=false) [1.06ms]
+(pass) openai-responses transcript replay > cache miss rejects instead of silently losing history (stream=%s) [0.11ms]
+(pass) openai-responses transcript replay > cache miss rejects instead of silently losing history (stream=%s) [0.02ms]
+(pass) openai-responses transcript replay > another account gets the history whole, its foreign ids dropped; another caller misses [0.35ms]
+(pass) openai-responses transcript replay > instructions carry forward unless the turn sets its own [0.33ms]
+(pass) openai-responses transcript replay > streaming turn records transcript on completed [0.54ms]
+931 |             { type: "response.completed", response: completed },
+932 |           ]),
+933 |           { connectionId: SCOPE, input: turn1Input },
+934 |         ),
+935 |       )
+936 |       expect(getStatelessTranscript(SCOPE, "resp_pin")?.input).toEqual([
+                                                                     ^
+error: expect(received).toEqual(expected)
+
+- [
+-   {
+-     "content": "hi",
+-     "role": "user",
+-   },
+-   {
+-     "content": [
+-       {
+-         "text": "ok",
+-         "type": "output_text",
+-       },
+-     ],
+-     "id": "msg_1",
+-     "role": "assistant",
+-     "type": "message",
+-   },
+- ]
++ undefined
+
+- Expected  - 17
++ Received  + 1
+
+      at <anonymous> (D:\code\copilot-refs\copilot-api\tests\openai-responses-strip-previous.test.ts:936:64)
+(fail) openai-responses transcript replay > a renamed terminal id still records under the id the client saw [0.75ms]
+931 |             { type: "response.completed", response: completed },
+932 |           ]),
+933 |           { connectionId: SCOPE, input: turn1Input },
+934 |         ),
+935 |       )
+936 |       expect(getStatelessTranscript(SCOPE, "resp_pin")?.input).toEqual([
+                                                                     ^
+error: expect(received).toEqual(expected)
+
+- [
+-   {
+-     "content": "hi",
+-     "role": "user",
+-   },
+-   {
+-     "content": [
+-       {
+-         "text": "ok",
+-         "type": "output_text",
+-       },
+-     ],
+-     "id": "msg_1",
+-     "role": "assistant",
+-     "type": "message",
+-   },
+- ]
++ undefined
+
+- Expected  - 17
++ Received  + 1
+
+      at <anonymous> (D:\code\copilot-refs\copilot-api\tests\openai-responses-strip-previous.test.ts:936:64)
+(fail) openai-responses transcript replay > a omitted terminal id still records under the id the client saw [0.24ms]
+(pass) openai-responses transcript replay > a WebSocket turn keeps store:false and stays scoped to its socket [0.38ms]
+(pass) openai-responses transcript replay > closing a socket drops its stateless Responses transcripts [0.23ms]
+(pass) openai-responses translated targets > translated chat targets are stripped but never replayed or recorded [0.18ms]
+(pass) openai-responses translated targets > translated streaming targets are not recorded [0.23ms]
+(pass) snoopResponsesStreamForTranscript > passes events through and records on completed [0.15ms]
+(pass) snoopResponsesStreamForTranscript > failed streams are not recorded [0.08ms]
+(pass) snoopResponsesStreamForTranscript > overflowing streams pass through but are not recorded [6.78ms]
+(pass) native continuation (Magpie's prev_response) > OpenAI gets the delta; another account gets the whole conversation [0.62ms]
+(pass) native continuation (Magpie's prev_response) > a store:false WebSocket turn replays whole when the vendor was told not to store [0.26ms]
+[warn] [openai-responses-compatible] c1::cred-a turned away a turn after previous_response_id; its turns go whole for 24h
+(pass) native continuation (Magpie's prev_response) > a relay-refused delta is resent whole exactly once (stream=%s) [0.88ms]
+[warn] [openai-responses-compatible] c1::cred-a turned away a turn after previous_response_id; its turns go whole for 24h
+(pass) native continuation (Magpie's prev_response) > a relay-refused delta is resent whole exactly once (stream=%s) [0.40ms]
+(pass) native continuation (Magpie's prev_response) > a refused delta is sent again whole [0.18ms]
+[warn] [openai-responses-compatible] c1::cred-a answered a turn without naming the response it followed after previous_response_id; its turns go whole for 24h
+(pass) native continuation (Magpie's prev_response) > a relay that does not echo the id is sent whole, then whole for a day [0.30ms]
+(pass) native continuation (Magpie's prev_response) > an early break cancels an echoing relay's SSE body [0.83ms]
+(pass) native continuation (Magpie's prev_response) > a relay that echoes the id keeps getting deltas [0.17ms]
+
+2 tests failed:
+(fail) openai-responses transcript replay > a renamed terminal id still records under the id the client saw [0.75ms]
+(fail) openai-responses transcript replay > a omitted terminal id still records under the id the client saw [0.24ms]
+
+ 51 pass
+ 2 fail
+ 150 expect() calls
+Ran 53 tests across 1 file. [406.00ms]

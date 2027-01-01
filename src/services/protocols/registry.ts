@@ -25,6 +25,10 @@ import {
 } from "~/lib/redaction/context"
 
 import type { ProtocolAdapter } from "./types"
+import type { CopilotStreamEventLike } from "./responses/types"
+import { normalizeResponsesStreamIds } from "./responses/normalize-stream"
+import { collectResponsesFromEventStream } from "~/services/responses/sse-collector"
+import { isAsyncIterable } from "./result-shape"
 
 const registry = new Map<ProviderProtocol, ProtocolAdapter>()
 
@@ -39,7 +43,8 @@ export function registerProtocolAdapter(adapter: ProtocolAdapter): void {
     createMessages:
       adapter.createMessages && protect(adapter.createMessages.bind(adapter)),
     createResponses:
-      adapter.createResponses && protect(adapter.createResponses.bind(adapter)),
+      adapter.createResponses
+      && responsesBoundary(adapter.createResponses.bind(adapter)),
     createGeminiGenerateContent:
       adapter.createGeminiGenerateContent
       && protect(adapter.createGeminiGenerateContent.bind(adapter)),
@@ -48,6 +53,40 @@ export function registerProtocolAdapter(adapter: ProtocolAdapter): void {
       && protect(adapter.createEmbeddings.bind(adapter)),
   })
   registry.set(adapter.protocol, adapter)
+}
+
+type CreateResponses = NonNullable<ProtocolAdapter["createResponses"]>
+
+// Normalize before diagnostics and redaction bind their context iterables.
+// The transport recorder still sees raw frames. Collect outside the bindings
+// so unary SSE is observed and cancelled exactly like a streaming response.
+function responsesBoundary(create: CreateResponses): CreateResponses {
+  const protectedCreate = protect(
+    async (params: Parameters<CreateResponses>[0]) => {
+      const result = await create(params)
+      if (!isAsyncIterable<CopilotStreamEventLike>(result.response))
+        return result
+      return {
+        ...result,
+        response: normalizeResponsesStreamIds(result.response),
+      }
+    },
+  )
+  return async (params) => {
+    const result = await protectedCreate(params)
+    if (
+      params.payload.stream
+      || !isAsyncIterable<CopilotStreamEventLike>(result.response)
+    )
+      return result
+    return {
+      ...result,
+      response: await collectResponsesFromEventStream(
+        result.response,
+        params.target.upstreamModelId,
+      ),
+    }
+  }
 }
 
 function protect<

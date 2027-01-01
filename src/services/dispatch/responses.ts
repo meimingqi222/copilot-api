@@ -18,8 +18,6 @@ import type { RequestExecutionContext } from "~/services/providers/runtime"
 
 import type { DispatchIdentity } from "./shared"
 
-import { normalizeResponsesStreamIds } from "~/services/protocols/responses/normalize-stream"
-import { isAsyncIterable } from "~/services/protocols/result-shape"
 import { dispatchRequest } from "./shared"
 
 type ResponsesDispatchResult =
@@ -48,12 +46,9 @@ export async function dispatchResponses(
   )
   return {
     accountId: result.identity.ownerId,
-    // Normalize at the route boundary too: an adapter that passes an upstream
-    // stream through may omit item_id / content_index on per-item events.
-    response:
-      isAsyncIterable<CopilotStreamEventLike>(result.response) ?
-        normalizeResponsesStreamIds(result.response)
-      : result.response,
+    // The adapter registry boundary already normalized every passthrough
+    // stream (and aggregated unary SSE), so the route adds no second pass.
+    response: result.response,
     identity: result.identity,
   } as ResponsesDispatchResult
 }

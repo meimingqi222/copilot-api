@@ -55,6 +55,12 @@ adapter only sends:
   sending it a delta by the id.
   `create-responses.ts` must pass the socket and session ids into the
   translated branch's ctx, or the socket turn is dropped again.
+- Streaming passthrough records the transcript under the response id the
+  client saw: the registry boundary pins `response.id` to the first id seen,
+  so `snoopResponsesStreamForTranscript` pins the same id and records even
+  when the terminal frame renames or omits it. Keying by the raw terminal id
+  would strand the turn and make the next `previous_response_id` a false
+  miss (`previous_response_not_found` on stripped connections).
 - The proxy's local HTTP and socket caches do not resolve each other's IDs.
   Closing a socket drops its local transcripts
   (`clearStatelessTranscriptsByExecutionId` alongside the codex/xAI transcript
@@ -115,9 +121,13 @@ The socket test also reproduced a 400 on the first continuation over 8 MiB.
 - `tests/ir-responses.test.ts::a native Responses turn continues a turn a translated upstream answered`
 - `tests/openai-responses-strip-previous.test.ts::an early break cancels an echoing relay's SSE body`
 - `tests/ir-responses.test.ts::uses the minted Responses ID for all derived output item IDs`
+- `tests/openai-responses-strip-previous.test.ts::A renamed terminal id still records under the id the client saw`
+- `tests/openai-responses-strip-previous.test.ts::An omitted terminal id still records under the id the client saw`
 
 The two final regressions failed against the prior code; see
 `.agents/notes-evidence/responses-relay-cleanup-and-item-ids-red.log`.
+The two pinned-id regressions failed against the terminal-id keying; see
+`.agents/notes-evidence/transcript-pinned-id-red.log`.
 
 Proved: With the adapter change stashed, 3 of the 4 failed; the echoing-relay
 case passes without it because passthrough already forwards the id. Both

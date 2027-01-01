@@ -20,7 +20,12 @@ export function logCodexReasoningSummary(
   })
 }
 
-function handleCodexStreamCompletion(
+/**
+ * Terminal-snapshot observer for the reasoning replay cache. Callers feed it
+ * events from `normalizeResponsesStreamIds`, so the snapshot is already
+ * reconciled — this cache must not keep its own partial state.
+ */
+export function handleCodexStreamCompletion(
   parsed: Record<string, unknown>,
   model: string,
   replaySessionKey: string | undefined,
@@ -40,35 +45,28 @@ function handleCodexStreamCompletion(
   logCodexReasoningSummary(`[codex] ${parsed.type} reasoning summary`, output)
 }
 
+/**
+ * Identity-confuse restoration only. Terminal observation (replay cache,
+ * transcript) happens on the normalization pass upstream; this wrapper stays
+ * parse-free so a Codex stream is parsed exactly once end to end.
+ */
 export async function* wrapCodexStream(
   stream: AsyncIterable<CopilotStreamEventLike>,
-  model: string,
-  replaySessionKey: string | undefined,
   identityState: IdentityConfuseState,
 ): AsyncIterable<CopilotStreamEventLike> {
+  if (!identityState.enabled) {
+    yield* stream
+    return
+  }
   for await (const event of stream) {
-    let data = event.data
+    const data = event.data
     if (!data || data === "[DONE]") {
       yield event
       continue
     }
-
-    if (
-      data.includes('"response.completed"')
-      || data.includes('"response.incomplete"')
-    ) {
-      try {
-        const parsed = JSON.parse(data) as Record<string, unknown>
-        handleCodexStreamCompletion(parsed, model, replaySessionKey)
-      } catch {
-        // Best-effort caching.
-      }
+    yield {
+      ...event,
+      data: restoreIdentityConfuseResponse(data, identityState),
     }
-
-    if (identityState.enabled) {
-      data = restoreIdentityConfuseResponse(data, identityState)
-    }
-
-    yield { ...event, data }
   }
 }

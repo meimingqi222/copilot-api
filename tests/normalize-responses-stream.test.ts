@@ -20,6 +20,104 @@ async function collect(events: Array<Record<string, unknown>>) {
 }
 
 describe("normalizeResponsesStreamIds", () => {
+  // Terminal offsets change when reasoning disappears. A reused item ID must
+  // never move a different tool's arguments onto the call the client executed.
+  test.each(["completed", "incomplete"])(
+    "keeps parallel calls paired across compacted and reindexed %s snapshots",
+    async (status) => {
+      const thought = { type: "reasoning", id: "rs", summary: [] }
+      const a = {
+        type: "function_call",
+        id: "fa",
+        call_id: "a",
+        name: "read",
+        arguments: '{"path":"a"}',
+      }
+      const b = { ...a, id: "fb", call_id: "b", arguments: '{"path":"b"}' }
+      const drift = { ...a, call_id: "new-a" }
+      const renamed = { ...drift, id: "new-fa" }
+      const run = async (done: typeof a, output: unknown[]) => {
+        const packets = await collect([
+          { type: "response.output_item.done", output_index: 0, item: thought },
+          { type: "response.output_item.added", output_index: 1, item: a },
+          { type: "response.output_item.done", output_index: 1, item: done },
+          { type: "response.output_item.done", output_index: 3, item: b },
+          { type: "response." + status, response: { id: "r", output } },
+        ])
+        return (packets.at(-1)?.response as { output: unknown[] }).output
+      }
+      expect(await run(drift, [drift, b])).toEqual([thought, a, b])
+      expect(await run(renamed, [renamed, b])).toEqual([thought, a, b])
+      expect(await run(a, [thought, { ...b, id: a.id }])).toEqual([
+        thought,
+        a,
+        b,
+      ])
+      expect(
+        await run(a, [thought, { ...b, id: a.id }, { ...a, id: b.id }]),
+      ).toEqual([thought, b, a])
+      // A known call wins even if a previous done used it as an alias.
+      expect(await run({ ...a, call_id: b.call_id }, [b])).toEqual([
+        thought,
+        a,
+        b,
+      ])
+    },
+  )
+
+  test("keeps the announced call id when a done event omits it", async () => {
+    const item = {
+      id: "f",
+      type: "function_call",
+      name: "read",
+      arguments: "{}",
+    }
+    const packets = await collect([
+      {
+        type: "response.output_item.added",
+        output_index: 2,
+        item: { ...item, call_id: "a" },
+      },
+      { type: "response.output_item.done", output_index: 2, item },
+      { type: "response.completed", response: { id: "r", output: [] } },
+    ])
+    expect(packets[1]?.item).toMatchObject({ call_id: "a" })
+    expect(packets[2]?.response).toEqual({
+      id: "r",
+      output: [{ ...item, call_id: "a" }],
+    })
+  })
+
+  test("observers see the emitted custom tool events including synthesized done", async () => {
+    const item = {
+      type: "custom_tool_call",
+      id: "ct",
+      name: "edit",
+      call_id: "a",
+    }
+    async function* source() {
+      for (const packet of [
+        { type: "response.output_item.added", item },
+        {
+          type: "response.function_call_arguments.delta",
+          delta: '{"content":"abc"}',
+        },
+        { type: "response.output_item.done", item: { ...item, input: "abc" } },
+      ])
+        yield { data: JSON.stringify({ ...packet, output_index: 0 }) }
+    }
+    const watched: unknown[] = []
+    const sent: unknown[] = []
+    const normalized = normalizeResponsesStreamIds(source())
+    for await (const event of normalizeResponsesStreamIds(
+      normalized,
+      (packet) => watched.push(packet),
+    ))
+      sent.push(JSON.parse(event.data!))
+    expect(watched).toEqual(sent)
+    expect(watched).toHaveLength(4)
+  })
+
   test("fills missing item ids and part indexes on indexed events", async () => {
     const events = await collect([
       {
@@ -115,6 +213,152 @@ describe("normalizeResponsesStreamIds", () => {
       })
     },
   )
+
+  // A tool can acquire another item ID in the terminal snapshot. Its call_id
+  // still identifies the same execution. Keep the earlier identity and parallel tail.
+  test("reconciles renamed tools and empty reasoning snapshots", async () => {
+    const thought = {
+      type: "reasoning",
+      id: "rs",
+      content: [{ type: "reasoning_text", text: "earlier" }],
+    }
+    const call = {
+      type: "function_call",
+      id: "fc",
+      call_id: "c",
+      arguments: "{}",
+    }
+    const other = { ...call, id: "fc2", call_id: "c2" }
+    const events = await collect([
+      ...[thought, call, other].map((item, output_index) => ({
+        type: "response.output_item.done",
+        item,
+        output_index,
+      })),
+      {
+        type: "response.completed",
+        response: {
+          id: "r",
+          output: [
+            { ...thought, content: [] },
+            { ...call, id: "new" },
+          ],
+        },
+      },
+    ])
+    expect(events.at(-1)?.response).toEqual({
+      id: "r",
+      output: [thought, call, other],
+    })
+  })
+
+  // The terminal frame kept the drifted call_id after the done event was
+  // anchored to the added one. Finishing on the raw terminal identity appends
+  // the call twice — merged twin plus raw twin rewritten back onto the same
+  // id — so terminal items resolve against the anchored slot identity first.
+  test("collapses a terminal that keeps a renamed call_id into one item", async () => {
+    const events = await collect([
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: {
+          type: "function_call",
+          id: "fc_1",
+          call_id: "call_1",
+          name: "search",
+          arguments: "",
+        },
+      },
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: {
+          type: "function_call",
+          id: "fc_1",
+          call_id: "call_2",
+          name: "search",
+          arguments: '{"q":1}',
+        },
+      },
+      {
+        type: "response.completed",
+        response: {
+          id: "r",
+          output: [
+            {
+              type: "function_call",
+              id: "fc_1",
+              call_id: "call_2",
+              name: "search",
+              arguments: '{"q":1}',
+            },
+          ],
+        },
+      },
+    ])
+    const completed = events.at(-1)?.response as { output?: unknown[] }
+    expect(completed.output).toEqual([
+      {
+        type: "function_call",
+        id: "fc_1",
+        call_id: "call_1",
+        name: "search",
+        arguments: '{"q":1}',
+      },
+    ])
+  })
+
+  test("collapses a terminal that renamed an item id back onto it", async () => {
+    const events = await collect([
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: {
+          type: "function_call",
+          id: "fc_1",
+          call_id: "call_1",
+          name: "search",
+          arguments: "",
+        },
+      },
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: {
+          type: "function_call",
+          id: "fc_1",
+          call_id: "call_1",
+          name: "search",
+          arguments: '{"q":1}',
+        },
+      },
+      {
+        type: "response.completed",
+        response: {
+          id: "r",
+          output: [
+            {
+              type: "function_call",
+              id: "fc_9",
+              call_id: "call_1",
+              name: "search",
+              arguments: '{"q":1}',
+            },
+          ],
+        },
+      },
+    ])
+    const completed = events.at(-1)?.response as { output?: unknown[] }
+    expect(completed.output).toEqual([
+      {
+        type: "function_call",
+        id: "fc_1",
+        call_id: "call_1",
+        name: "search",
+        arguments: '{"q":1}',
+      },
+    ])
+  })
 
   test("hydrates empty completed output from output_item.done events", async () => {
     const events = await collect([
