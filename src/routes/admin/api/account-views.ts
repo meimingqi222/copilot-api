@@ -30,7 +30,7 @@ import { initializeProviderRegistry } from "~/services/providers"
 import { getProviderRuntime } from "~/services/providers/registry"
 import { publicQuotaSnapshot, publicQuotaWindows } from "~/lib/quota/allowance"
 
-export interface PublicAccountOptions {
+interface PublicAccountOptions {
   /**
    * Include the full `availableModels` array (default `true`, frozen G1 API
    * contract). Passing `false` omits the potentially multi-hundred-entry array

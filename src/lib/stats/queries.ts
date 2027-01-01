@@ -373,9 +373,7 @@ function appendOwnerUsageScope(
   }
 }
 
-export function expandUsageAccountIds(
-  connectionIds: Array<string>,
-): Array<string> {
+function expandUsageAccountIds(connectionIds: Array<string>): Array<string> {
   const out = new Set<string>()
   for (const id of connectionIds) {
     for (const expanded of usageAccountIds(id)) out.add(expanded)

@@ -9,7 +9,7 @@ import { hashSecret, verifySecret } from "~/lib/secret-hash"
 import { state } from "~/lib/state"
 import { globalTimers } from "~/lib/timer-registry"
 
-export type ApiKeyScope = "inference" | "admin"
+type ApiKeyScope = "inference" | "admin"
 
 export interface UserApiKey {
   id: string
@@ -34,7 +34,7 @@ export interface UserApiKey {
   lastUsedAt?: number
 }
 
-export type PublicUserApiKey = Omit<UserApiKey, "hashedKey" | "keyFingerprint">
+type PublicUserApiKey = Omit<UserApiKey, "hashedKey" | "keyFingerprint">
 
 export interface User {
   id: string
@@ -66,16 +66,16 @@ export interface User {
   lastLoginAt?: number
 }
 
-export interface UserWithKey extends User {
+interface UserWithKey extends User {
   apiKey: string
 }
 
-export interface VerifiedApiKeyMatch {
+interface VerifiedApiKeyMatch {
   user: User
   apiKey: UserApiKey
 }
 
-export type PublicUser = Omit<
+type PublicUser = Omit<
   User,
   "hashedApiKey" | "keyFingerprint" | "passwordHash" | "apiKeys"
 > & {
@@ -83,10 +83,10 @@ export type PublicUser = Omit<
   apiKeyCount: number
 }
 
-export const DEFAULT_ADMIN_USERNAME = "admin"
+const DEFAULT_ADMIN_USERNAME = "admin"
 const LEGACY_KEY_ID_PREFIX = "legacy-key-"
 
-export const fingerprintKey = (raw: string): string =>
+const fingerprintKey = (raw: string): string =>
   createHash("sha256").update(raw).digest("hex")
 
 function makeKeyPrefix(rawKey: string): string {
@@ -104,7 +104,7 @@ const verifyCache = new Map<
   { userId: string; apiKeyId: string; expires: number }
 >()
 
-export function dropVerifyCacheForUser(id: string): void {
+function dropVerifyCacheForUser(id: string): void {
   for (const [fp, entry] of verifyCache) {
     if (entry.userId === id) verifyCache.delete(fp)
   }
@@ -141,7 +141,7 @@ const usersRepository = new Repository<Array<User>>({
  * Handles both migrated users (with `user.apiKeys`) and synthetic in-memory
  * test fixtures that only set `user.hashedApiKey`.
  */
-export function effectiveUserApiKeys(user: User): Array<UserApiKey> {
+function effectiveUserApiKeys(user: User): Array<UserApiKey> {
   if (Array.isArray(user.apiKeys)) {
     return user.apiKeys
   }
@@ -191,10 +191,6 @@ export function getDefaultAdminUser(): User | undefined {
       u.role === "admin" && u.username.toLowerCase() === DEFAULT_ADMIN_USERNAME,
   )
   return exactAny ?? state.users.find((u) => u.role === "admin")
-}
-
-export function getDefaultOwnerUserId(): string | undefined {
-  return getDefaultAdminUser()?.id
 }
 
 export function countEnabledAdmins(): number {
@@ -597,10 +593,6 @@ export function findApiKeyMatchByFingerprint(
   return undefined
 }
 
-export function findUserByKeyFingerprint(rawKey: string): User | undefined {
-  return findApiKeyMatchByFingerprint(rawKey)?.user
-}
-
 export function verifyApiKeyWithMeta(
   rawKey: string,
 ): VerifiedApiKeyMatch | null {
@@ -744,13 +736,6 @@ export function listUserApiKeys(userId: string): Array<UserApiKey> {
   const user = findUserById(userId)
   if (!user) return []
   return effectiveUserApiKeys(user)
-}
-
-export function getUserApiKey(
-  userId: string,
-  keyId: string,
-): UserApiKey | undefined {
-  return listUserApiKeys(userId).find((k) => k.id === keyId)
 }
 
 export function toPublicApiKey(key: UserApiKey): PublicUserApiKey {
@@ -967,7 +952,7 @@ function bareModelId(model: string): string {
   return parseModelRef(model).modelId
 }
 
-export function isModelInAllowlist(
+function isModelInAllowlist(
   allowedModels: Array<string> | undefined,
   model: string,
 ): boolean {

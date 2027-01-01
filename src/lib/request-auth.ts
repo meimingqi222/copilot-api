@@ -438,18 +438,6 @@ export function getAuthenticatedActor(c: Context): AuthenticatedActor | null {
   return null
 }
 
-export function isAuthorizedRequest(c: Context): boolean {
-  if (getAuthenticatedActor(c)) return true
-  if (state.users.length > 0) {
-    const rawKey = extractApiKey(c)
-    if (rawKey) {
-      const match = verifyApiKeyWithMeta(rawKey)
-      if (match && match.user.enabled && match.apiKey.enabled) return true
-    }
-  }
-  return hasValidLegacyApiKey(c)
-}
-
 export function hasAuthenticatedUser(c: Context): boolean {
   return Boolean(getAuthenticatedActor(c))
 }
@@ -863,10 +851,6 @@ export function verifyTotpLoginWithUser(
   const userId = pending.userId
   state.adminTotpLogin = undefined
   return { ok: true, userId }
-}
-
-export function verifyTotpLogin(token: string, code: string): boolean {
-  return verifyTotpLoginWithUser(token, code).ok
 }
 
 export function resetTotpForTest(): void {

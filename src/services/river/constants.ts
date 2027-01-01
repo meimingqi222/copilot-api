@@ -106,7 +106,7 @@ const RIVER_EFFORTS_BY_OWNER: Record<string, ReadonlyArray<string>> = {
 }
 
 /** 没有 owner 覆盖时用 providers.dialect.efforts。 */
-export const RIVER_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const
+const RIVER_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const
 
 export function riverEffortsForOwner(owner: string | undefined): Array<string> {
   const list = owner ? RIVER_EFFORTS_BY_OWNER[owner.toLowerCase()] : undefined
