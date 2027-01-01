@@ -331,6 +331,53 @@ describe("performanceView UX redesign", () => {
     expect(fallbackStats.totalSamples).toBe(0)
   })
 
+  test("trend summaries use the full-range aggregate for the selected metric", () => {
+    const view = sandbox.performanceView()
+    view.trendData.row = {
+      summary: { avgDecodeTps: 192.42, avgStreamingTps: 152.14 },
+      series: [
+        { avgDecodeTps: 100, avgStreamingTps: 300 },
+        { avgDecodeTps: 300, avgStreamingTps: 350 },
+      ],
+    }
+
+    expect(view.getTrendAvg("row")).toBe("192.4")
+    expect(view.getTrendValues("row", "avg")).toMatchObject([
+      {
+        field: "avgDecodeTps",
+        value: "192.4",
+        color: expect.stringContaining("apple-green"),
+      },
+      {
+        field: "avgStreamingTps",
+        value: "152.1",
+        color: expect.stringContaining("apple-blue"),
+      },
+    ])
+    expect(
+      view
+        .getTrendValues("row", "peak")
+        .map((item: { value: string }) => item.value),
+    ).toEqual(["300.0", "350.0"])
+    expect(view.getTrendAvgLabel("row")).toBe("perf.trendAvgComparisonTps")
+
+    view.trendMetricMode.row = "stream"
+    expect(view.getTrendAvg("row")).toBe("152.1")
+    expect(view.getTrendPeak("row")).toBe("350.0")
+    expect(view.getTrendAvgLabel("row")).toBe("perf.trendAvgStreamingTps")
+    expect(view.getTrendPeakLabel("row")).toBe("perf.trendMaxStreamingTps")
+    expect(view.getTrendMetricClass("row")).toContain("apple-blue")
+
+    const template = readFileSync(
+      "pages/partials/performance-detail.html",
+      "utf8",
+    )
+    expect(template).toContain("getTrendAvgLabel('model::' + row.model)")
+    expect(template).toContain("getTrendAvgLabel(getProviderRowKey(row))")
+    expect(template).toContain("getTrendValues('model::' + row.model, 'avg')")
+    expect(template).toContain("getTrendValues(getProviderRowKey(row), 'peak')")
+  })
+
   test("proxy overhead uses timing sample counts, not all channel requests", () => {
     const view = sandbox.performanceView()
     view.summary = {

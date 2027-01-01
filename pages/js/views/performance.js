@@ -947,23 +947,82 @@ function performanceView() {
       existingChart.update("none")
     },
 
-    getTrendPeak(key) {
+    getTrendMetricField(key) {
+      return this.getTrendMode(key) === "stream" ?
+          "avgStreamingTps"
+        : "avgDecodeTps"
+    },
+
+    getTrendMetricFields(key) {
+      const mode = this.getTrendMode(key)
+      if (mode === "stream" || mode === "decode") {
+        return [this.getTrendMetricField(key)]
+      }
+      return ["avgDecodeTps", "avgStreamingTps"]
+    },
+
+    getTrendAvgLabel(key) {
+      if (this.getTrendMetricFields(key).length > 1) {
+        return this.t("perf.trendAvgComparisonTps")
+      }
+      return this.t(
+        this.getTrendMetricField(key) === "avgStreamingTps" ?
+          "perf.trendAvgStreamingTps"
+        : "perf.trendAvgDecodeTps",
+      )
+    },
+
+    getTrendPeakLabel(key) {
+      if (this.getTrendMetricFields(key).length > 1) {
+        return this.t("perf.trendMaxComparisonTps")
+      }
+      return this.t(
+        this.getTrendMetricField(key) === "avgStreamingTps" ?
+          "perf.trendMaxStreamingTps"
+        : "perf.trendMaxDecodeTps",
+      )
+    },
+
+    getTrendMetricClass(key, field = this.getTrendMetricField(key)) {
+      return field === "avgStreamingTps" ?
+          "text-[var(--apple-blue)]"
+        : "text-[var(--apple-green)]"
+    },
+
+    getTrendPeakForMetric(key, field) {
       const series = this.trendData[key]?.series || []
       const vals = series
-        .map((s) => s.avgDecodeTps ?? s.avgStreamingTps)
+        .map((s) => s[field])
         .filter((v) => typeof v === "number" && v > 0)
       if (!vals.length) return "-"
       return Math.max(...vals).toFixed(1)
     },
 
+    getTrendAvgForMetric(key, field) {
+      // The API weights raw token counts and durations over the full range.
+      // Do not confuse that with an equally weighted average of time slots.
+      const value = this.trendData[key]?.summary?.[field]
+      return typeof value === "number" && value > 0 ? value.toFixed(1) : "-"
+    },
+
+    getTrendValues(key, kind) {
+      return this.getTrendMetricFields(key).map((field, index) => ({
+        field,
+        value:
+          kind === "peak" ?
+            this.getTrendPeakForMetric(key, field)
+          : this.getTrendAvgForMetric(key, field),
+        color: this.getTrendMetricClass(key, field),
+        separator: index > 0 ? " / " : "",
+      }))
+    },
+
+    getTrendPeak(key) {
+      return this.getTrendPeakForMetric(key, this.getTrendMetricField(key))
+    },
+
     getTrendAvg(key) {
-      const series = this.trendData[key]?.series || []
-      const vals = series
-        .map((s) => s.avgDecodeTps ?? s.avgStreamingTps)
-        .filter((v) => typeof v === "number" && v > 0)
-      if (!vals.length) return "-"
-      const sum = vals.reduce((a, b) => a + b, 0)
-      return (sum / vals.length).toFixed(1)
+      return this.getTrendAvgForMetric(key, this.getTrendMetricField(key))
     },
 
     getTrendRequests(key) {

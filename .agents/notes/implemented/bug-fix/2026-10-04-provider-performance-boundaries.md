@@ -28,6 +28,12 @@ The typed quota migration retains the complete-connection dirty fingerprint,
 four-worker scheduling and cancellation boundaries; capability-driven polling
 must not replace these with a quota-only persistence comparison.
 
+The trend response carries a whole-range weighted `summary` alongside its
+buckets. Consumers compare decoding and end-to-end rates against their own
+token/duration aggregates, never an equally weighted mean of time slots or a
+fallback to the other metric. Comparison cards present both metrics separately;
+selecting a single series narrows both the peak and average.
+
 ## Alternatives considered
 
 **TTL alone.** It returns stale data immediately after writes and resets.
@@ -58,6 +64,11 @@ performed off thread. Worker failures propagate and evict the failed cache.
 - `tests/session-affinity.test.ts`
 - `tests/provider-cache-defaults.test.ts`
 - `tests/performance-worker.test.ts`
+- `tests/admin-performance.test.ts::GET /admin/api/usage/performance/trend returns continuous slot series for a model`
+  compares whole-range weighted stream TPS against the divergent slot mean.
+- `tests/performance-view.test.ts::trend summaries use the full-range aggregate for the selected metric`
+  asserts both comparison values and the selected-metric peak. The pre-fix run
+  had no API summary and returned the 200.0 slot mean instead of 192.4.
 
 Proved: temp/perf-red-proof.py temporarily removed revision matching, restored
 partial quota fingerprints, changed exact directory matching to startsWith,

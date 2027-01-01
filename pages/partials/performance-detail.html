@@ -1099,14 +1099,25 @@
                       >
                         <span
                           class="text-[var(--apple-text-secondary)] text-[11px]"
-                          x-text="t('perf.trendMaxTps')"
+                          x-text="getTrendPeakLabel('model::' + row.model)"
                         ></span>
-                        <div
-                          class="font-mono font-bold text-sm text-[var(--apple-green)] mt-0.5"
-                        >
-                          <span
-                            x-text="getTrendPeak('model::' + row.model)"
-                          ></span>
+                        <div class="font-mono font-bold text-sm mt-0.5">
+                          <template
+                            x-for="metric in getTrendValues('model::' + row.model, 'peak')"
+                            :key="metric.field"
+                          >
+                            <span>
+                              <span
+                                x-show="metric.separator"
+                                x-text="metric.separator"
+                                class="text-[var(--apple-text-secondary)]"
+                              ></span>
+                              <span
+                                :class="metric.color"
+                                x-text="metric.value"
+                              ></span>
+                            </span>
+                          </template>
                           <span
                             class="text-[10px] text-[var(--apple-text-secondary)]"
                           >
@@ -1119,14 +1130,25 @@
                       >
                         <span
                           class="text-[var(--apple-text-secondary)] text-[11px]"
-                          x-text="t('perf.trendAvgTps')"
+                          x-text="getTrendAvgLabel('model::' + row.model)"
                         ></span>
-                        <div
-                          class="font-mono font-bold text-sm text-[var(--apple-blue)] mt-0.5"
-                        >
-                          <span
-                            x-text="getTrendAvg('model::' + row.model)"
-                          ></span>
+                        <div class="font-mono font-bold text-sm mt-0.5">
+                          <template
+                            x-for="metric in getTrendValues('model::' + row.model, 'avg')"
+                            :key="metric.field"
+                          >
+                            <span>
+                              <span
+                                x-show="metric.separator"
+                                x-text="metric.separator"
+                                class="text-[var(--apple-text-secondary)]"
+                              ></span>
+                              <span
+                                :class="metric.color"
+                                x-text="metric.value"
+                              ></span>
+                            </span>
+                          </template>
                           <span
                             class="text-[10px] text-[var(--apple-text-secondary)]"
                           >
@@ -1444,14 +1466,25 @@
                       >
                         <span
                           class="text-[var(--apple-text-secondary)] text-[11px]"
-                          x-text="t('perf.trendMaxTps')"
+                          x-text="getTrendPeakLabel(getProviderRowKey(row))"
                         ></span>
-                        <div
-                          class="font-mono font-bold text-sm text-[var(--apple-green)] mt-0.5"
-                        >
-                          <span
-                            x-text="getTrendPeak(getProviderRowKey(row))"
-                          ></span>
+                        <div class="font-mono font-bold text-sm mt-0.5">
+                          <template
+                            x-for="metric in getTrendValues(getProviderRowKey(row), 'peak')"
+                            :key="metric.field"
+                          >
+                            <span>
+                              <span
+                                x-show="metric.separator"
+                                x-text="metric.separator"
+                                class="text-[var(--apple-text-secondary)]"
+                              ></span>
+                              <span
+                                :class="metric.color"
+                                x-text="metric.value"
+                              ></span>
+                            </span>
+                          </template>
                           <span
                             class="text-[10px] text-[var(--apple-text-secondary)]"
                           >
@@ -1464,14 +1497,25 @@
                       >
                         <span
                           class="text-[var(--apple-text-secondary)] text-[11px]"
-                          x-text="t('perf.trendAvgTps')"
+                          x-text="getTrendAvgLabel(getProviderRowKey(row))"
                         ></span>
-                        <div
-                          class="font-mono font-bold text-sm text-[var(--apple-blue)] mt-0.5"
-                        >
-                          <span
-                            x-text="getTrendAvg(getProviderRowKey(row))"
-                          ></span>
+                        <div class="font-mono font-bold text-sm mt-0.5">
+                          <template
+                            x-for="metric in getTrendValues(getProviderRowKey(row), 'avg')"
+                            :key="metric.field"
+                          >
+                            <span>
+                              <span
+                                x-show="metric.separator"
+                                x-text="metric.separator"
+                                class="text-[var(--apple-text-secondary)]"
+                              ></span>
+                              <span
+                                :class="metric.color"
+                                x-text="metric.value"
+                              ></span>
+                            </span>
+                          </template>
                           <span
                             class="text-[10px] text-[var(--apple-text-secondary)]"
                           >

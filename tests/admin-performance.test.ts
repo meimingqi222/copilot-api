@@ -716,8 +716,8 @@ test("GET /admin/api/usage/performance/trend returns continuous slot series for 
     provider: "openai-compatible",
     model: "trend-model",
     promptTokens: 10,
-    completionTokens: 100,
-    totalTokens: 110,
+    completionTokens: 200,
+    totalTokens: 210,
     timestamp: baseTime,
     ttftMs: 500,
     tps: 50,
@@ -746,6 +746,13 @@ test("GET /admin/api/usage/performance/trend returns continuous slot series for 
   const body = (await response.json()) as {
     model: string
     intervalMinutes: number
+    summary: {
+      requests: number
+      avgStreamingTps: number | null
+      avgDecodeTps: number | null
+      avgTtftMs: number | null
+      decodeSamples: number
+    }
     series: Array<{
       slotTs: number
       requests: number
@@ -755,6 +762,16 @@ test("GET /admin/api/usage/performance/trend returns continuous slot series for 
   }
   expect(body.model).toBe("trend-model")
   expect(body.series.length).toBeGreaterThanOrEqual(3)
+  // 400 tokens / (4s + 2s) ≈ 66.67, not the 75 tok/s slot mean.
+  expect(body.summary).toEqual(
+    expect.objectContaining({
+      requests: 2,
+      avgTtftMs: 400,
+      avgDecodeTps: null,
+      decodeSamples: 0,
+    }),
+  )
+  expect(body.summary.avgStreamingTps).toBeCloseTo(66.6667, 4)
 
   // 包含有数据的槽
   const activeSlots = body.series.filter((s) => s.requests > 0)

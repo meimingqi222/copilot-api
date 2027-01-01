@@ -268,6 +268,15 @@ function newPerfAccumulator(): PerfAccumulator {
   }
 }
 
+function mergePerfAccumulator(
+  target: PerfAccumulator,
+  source: PerfAccumulator,
+): void {
+  for (const key of Object.keys(source) as Array<keyof PerfAccumulator>) {
+    target[key] += source[key]
+  }
+}
+
 function accumulatePerfRow(acc: PerfAccumulator, row: UsageRawRow): void {
   if (row.request_count === 0) return
   acc.requests += 1
@@ -388,6 +397,7 @@ export interface PerformanceTrendResult {
   model?: string
   provider?: string
   intervalMinutes: number
+  summary: ReturnType<typeof perfAverages>
   series: Array<PerformanceTrendSlot>
   byProvider?: Array<PerformanceTrendProviderSeries>
 }
@@ -472,10 +482,12 @@ export function computePerformanceTrend(options: {
     }
   }
 
-  const series: Array<PerformanceTrendSlot> = slotTimestamps.map((slotTs) => ({
-    slotTs,
-    ...perfAverages(overallSlots.get(slotTs)!),
-  }))
+  const total = newPerfAccumulator()
+  const series: Array<PerformanceTrendSlot> = slotTimestamps.map((slotTs) => {
+    const acc = overallSlots.get(slotTs)!
+    mergePerfAccumulator(total, acc)
+    return { slotTs, ...perfAverages(acc) }
+  })
 
   let byProvider: Array<PerformanceTrendProviderSeries> | undefined
   if (!provider && providerSlots.size > 1) {
@@ -503,6 +515,8 @@ export function computePerformanceTrend(options: {
     model,
     provider,
     intervalMinutes,
+    // Weight raw samples over the whole range, never the per-slot mean.
+    summary: perfAverages(total),
     series,
     byProvider,
   }
