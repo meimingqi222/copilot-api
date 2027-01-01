@@ -199,6 +199,57 @@ describe("trace bus", () => {
 })
 
 describe("GET /admin/api/trace/recent", () => {
+  // A stalled upload can spend minutes in the gateway before routing begins.
+  // Probe the real handler and API while the next chunk is still outstanding.
+  test("shows a partial chat upload live and after disconnect without a provider", async () => {
+    let upload!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        upload = controller
+        controller.enqueue(new TextEncoder().encode('{"model":'))
+      },
+    })
+    const pending = server.fetch(
+      new Request("http://localhost/v1/chat/completions", {
+        method: "POST",
+        body,
+        duplex: "half",
+        headers: {
+          "content-type": "application/json",
+          "content-length": "200",
+        },
+      }),
+    )
+    async function latest() {
+      const result = await server.fetch(
+        adminRequest("http://localhost/admin/api/trace/recent"),
+      )
+      return (
+        (await result.json()) as { traces: Array<Record<string, unknown>> }
+      ).traces.at(-1)
+    }
+    const counters = { bodyReceivedBytes: 9, bodyExpectedBytes: 200 }
+    let live
+    try {
+      await Bun.sleep(1150)
+      live = await latest()
+    } finally {
+      upload.error(new DOMException("The connection was closed.", "AbortError"))
+      await (await pending).text()
+    }
+    expect(live).toMatchObject({ ...counters, inFlight: true })
+    expect(live?.streaming).toBeUndefined()
+    const end = await latest()
+    expect(end).toMatchObject({
+      ...counters,
+      inFlight: false,
+      requestId: live?.requestId,
+    })
+    expect(end?.requestBodyBytes).toBeUndefined()
+    expect(end?.provider).toBeUndefined()
+    expect(end?.bodyReadMs).toBeGreaterThan(0)
+  })
+
   test("projects all Fast tiers through recent, session and SSE frames", async () => {
     const tiers = {
       serviceTierRequested: "default",
@@ -327,6 +378,8 @@ describe("GET /admin/api/trace/recent", () => {
     expect(live?.inFlight).toBe(true)
     // Routing already resolved, so the connection is visible before the reply.
     expect(live?.connectionName).toBe("live-upstream")
+    expect(live?.provider).toBeDefined()
+    expect(live?.requestBodyBytes).toBeGreaterThan(0)
     const requestId = live?.requestId
 
     const response = await pending

@@ -7388,7 +7388,7 @@
                   <template x-if="showCandidatePlaceholder">
                     <div
                       class="tr-cand-placeholder"
-                      x-text="t(selected?.inFlight ? 'trace.stageRouting' : 'trace.noCandidates')"
+                      x-text="pendingBody(selected) ? stageStatus + ' · ' + bodySummary(selected) : selected?.inFlight ? stageStatus : t('trace.noCandidates')"
                     ></div>
                   </template>
                 </div>
@@ -7557,7 +7557,7 @@
                         ></span>
                         <span
                           class="tr-row-route block"
-                          x-text="`. ${rowRoute(frame)}`"
+                          x-text="rowRoute(frame)"
                         ></span>
                       </span>
                       <span class="tr-row-timing">
@@ -7670,7 +7670,7 @@
                           "
                         ></i>
                         <span
-                          x-text="`${t('trace.stageFirstToken')} ${selected?.ttftMs ? took(selected.ttftMs) : '-'}`"
+                          x-text="hasTarget(selected) ? `${t('trace.stageFirstToken')} ${selected?.ttftMs ? took(selected.ttftMs) : '-'}` : timeline?.segs[0]?.label"
                         ></span>
                       </span>
                       <span>
@@ -7706,9 +7706,7 @@
                           :class="att.result === 'failed' ? 'fail' : 'ok'"
                         >
                           <span class="n" x-text="att.n"></span>
-                          <span
-                            x-text="att.connectionName || att.provider || att.connectionId"
-                          ></span>
+                          <span x-text="targetName(att)"></span>
                           <span
                             class="text-xs"
                             style="color: var(--apple-text-secondary)"
@@ -7762,16 +7760,26 @@
                       <dt x-text="t('trace.status')"></dt>
                       <dd>
                         <span
-                          x-text="selected?.inFlight ? stageStatus : `${selected?.statusCode ?? '-'} · ${t('trace.' + (selected?.outcome || 'incomplete'))}`"
+                          x-text="selected?.inFlight ? stageStatus : `${selected?.statusCode ?? '-'} · ${pendingBody(selected) ? stageStatus : t('trace.' + (selected?.outcome || 'incomplete'))}`"
                         ></span>
                       </dd>
+                      <dt
+                        x-show="bodySummary(selected)"
+                        x-text="t('trace.upload')"
+                      ></dt>
+                      <dd
+                        x-show="bodySummary(selected)"
+                        x-text="bodySummary(selected)"
+                      ></dd>
+                      <dt>Provider</dt>
+                      <dd x-text="providerLabel(selected)"></dd>
                       <dt x-text="t('trace.streaming')"></dt>
                       <dd
-                        x-text="selected?.streaming ? t('trace.streaming') : t('trace.nonStreaming')"
+                        x-text="selected?.streaming == null ? '—' : t(selected.streaming ? 'trace.streaming' : 'trace.nonStreaming')"
                       ></dd>
                       <dt x-text="t('trace.connection')"></dt>
                       <dd
-                        x-text="selected?.connectionName || selected?.provider || '—'"
+                        x-text="selected?.connectionName || selected?.connectionId || '—'"
                       ></dd>
                       <dt x-text="t('trace.credential')"></dt>
                       <dd

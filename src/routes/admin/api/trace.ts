@@ -62,7 +62,11 @@ function toFrame(entry: TraceRecord): Record<string, unknown> {
     serviceTierRouted: entry.serviceTierRouted,
     serviceTierUpstream: entry.serviceTierUpstream,
     serviceTierResponse: entry.serviceTierResponse,
-    streaming: Boolean(entry.streaming),
+    streaming: entry.streaming ?? (entry.connectionId ? false : undefined),
+    bodyReceivedBytes: entry.bodyReceivedBytes,
+    bodyExpectedBytes: entry.bodyExpectedBytes,
+    requestBodyBytes: entry.requestBodyBytes,
+    bodyReadMs: entry.bodyReadMs,
     isTranslated: Boolean(entry.isTranslated),
     // where it went
     provider: entry.provider,

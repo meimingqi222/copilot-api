@@ -44,7 +44,11 @@ import {
  */
 export async function handleResponsesCompact(c: Context) {
   const signal = c.req.raw.signal
-  const raw = await readJsonBody<ResponsesCompactPayload>(c.req.raw)
+  const raw = await readJsonBody<ResponsesCompactPayload>(
+    c.req.raw,
+    undefined,
+    c,
+  )
   if (!raw || typeof raw.model !== "string" || !raw.model.trim()) {
     throw new HTTPError(
       "Compaction request is missing model",

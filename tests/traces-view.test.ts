@@ -32,6 +32,51 @@ function tierView(language = "zh") {
 }
 
 describe("request trace view", () => {
+  // A missing target alone cannot identify an upload failure in legacy logs.
+  // Require evidence from the reader and clear it when a later frame completes.
+  test("distinguishes receiving, interrupted, routed and legacy requests", () => {
+    const v = tierView()
+    const f = {
+      requestId: "upload",
+      inFlight: true,
+      bodyReceivedBytes: 0,
+      bodyExpectedBytes: 200,
+    }
+    v.traces = [f]
+    v.selectedId = f.requestId
+    expect(v.stageStatus).toContain("正在接收请求体")
+    expect(v.rowRoute(f)).toContain("0 / 200 B")
+    expect(v.providerLabel(f)).toBe("尚未选择 Provider")
+    const cancelled = {
+      ...f,
+      inFlight: false,
+      outcome: "cancelled",
+      statusCode: 499,
+      latencyMs: 5000,
+    }
+    v.traces = [cancelled]
+    expect(v.stageStatus).toContain("上传中断")
+    expect(v.timeline.segs[0].label).toBe("请求体接收")
+    expect(v.explanations[0].text).toContain("尚未选择 Provider")
+    v.traces = [{ ...cancelled, bodyReceivedBytes: undefined }]
+    expect(v.stageStatus).toBe("已取消")
+    expect(v.providerLabel(v.selected)).toBe("未记录 Provider")
+    v.traces = [{ ...f, requestBodyBytes: 200 }]
+    expect(v.stageStatus).toContain("正在选择路由")
+    expect(v.bodySummary(v.selected)).toBe("200 B")
+    v.traces = [
+      {
+        ...v.selected,
+        provider: "river",
+        connectionName: "account A",
+        connectionId: "a",
+      },
+    ]
+    expect(v.providerLabel(v.selected)).toBe("river")
+    expect(v.rowRoute(v.selected)).toBe("river · account A")
+    expect(v.stageStatus).not.toContain("正在接收")
+  })
+
   test("selected day includes both day boundaries but not next midnight", async () => {
     const start = new Date("2026-03-08T00:00:00").getTime()
     const next = new Date("2026-03-09T00:00:00").getTime()

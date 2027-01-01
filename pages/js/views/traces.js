@@ -374,11 +374,60 @@ function tracesView() {
       return this.t("trace.cand." + (c.restReason || c.status))
     },
 
+    hasTarget(f) {
+      return Boolean(f?.connectionId || f?.provider || f?.attempts?.length)
+    },
+
+    pendingBody(f) {
+      return (
+        !this.hasTarget(f)
+        && f?.bodyReceivedBytes != null
+        && f.requestBodyBytes == null
+      )
+    },
+
+    bodySummary(f) {
+      const bytes = f?.requestBodyBytes ?? f?.bodyReceivedBytes
+      if (bytes == null) return ""
+      const count = (n) => n.toLocaleString("en-US")
+      const total =
+        this.pendingBody(f) && f.bodyExpectedBytes != null ?
+          " / " + count(f.bodyExpectedBytes)
+        : ""
+      const elapsed =
+        f.bodyReadMs != null ? " · " + this.took(f.bodyReadMs) : ""
+      return count(bytes) + total + " B" + elapsed
+    },
+
+    providerLabel(f) {
+      if (f?.provider) return f.provider
+      if (!f?.connectionId && f?.attempts?.at(-1)?.provider)
+        return f.attempts.at(-1).provider
+      return this.t(
+        this.pendingBody(f) || (f?.inFlight && !this.hasTarget(f)) ?
+          "trace.unrouted"
+        : "trace.noProvider",
+      )
+    },
+
     get stageStatus() {
       const f = this.selected
       if (!f) return this.t("trace.empty")
+      if (this.pendingBody(f)) {
+        if (f.inFlight) return this.t("trace.receiving")
+        return this.t(
+          f.outcome === "cancelled" ?
+            "trace.uploadCancelled"
+          : "trace.readFailed",
+        )
+      }
       if (f.inFlight) {
-        if (!f.connectionId) return this.t("trace.stageRouting")
+        if (!this.hasTarget(f))
+          return this.t(
+            f.requestBodyBytes == null ?
+              "trace.preRoute"
+            : "trace.stageRouting",
+          )
         return this.t(
           f.ttftMs !== undefined ?
             "trace.state.streaming"
@@ -388,8 +437,8 @@ function tracesView() {
       if (f.outcome === "incomplete") return this.t("trace.incomplete")
       return this.t(
         "trace.state."
-          + (f.outcome === "failed" || f.statusCode >= 400 ? "failed"
-          : f.outcome === "cancelled" ? "cancelled"
+          + (f.outcome === "cancelled" ? "cancelled"
+          : f.outcome === "failed" || f.statusCode >= 400 ? "failed"
           : "answered"),
       )
     },
@@ -485,8 +534,12 @@ function tracesView() {
         })
       } else {
         segs.push({
-          cls: "upstream",
-          label: this.t("trace.stageUpstream"),
+          cls: this.hasTarget(f) ? "upstream" : "gate",
+          label: this.t(
+            this.hasTarget(f) ? "trace.stageUpstream"
+            : this.pendingBody(f) ? "trace.upload"
+            : "trace.preRoute",
+          ),
           pct: 100,
         })
       }
@@ -509,11 +562,11 @@ function tracesView() {
     get explanations() {
       const f = this.selected
       if (!f) return []
-      if (f.inFlight) {
+      if (f.inFlight || !this.hasTarget(f)) {
         return [
           {
-            cls: "pending",
-            text: [this.clientName(f), f.connectionName, this.stageStatus]
+            cls: f.inFlight ? "pending" : this.outcomeClass(f),
+            text: [this.clientName(f), this.providerLabel(f), this.stageStatus]
               .filter(Boolean)
               .join(" · "),
           },
@@ -1040,10 +1093,25 @@ function tracesView() {
       return "ok"
     },
 
+    targetName(f) {
+      return [
+        ...new Set(
+          [
+            f.provider,
+            f.connectionName || (!f.provider && f.connectionId),
+          ].filter(Boolean),
+        ),
+      ].join(" · ")
+    },
+
     rowRoute(f) {
-      const conn = f.connectionName || f.provider || "—"
-      const cred = f.credentialLabel ? ` · ${f.credentialLabel}` : ""
-      return `${conn}${cred}`
+      if (this.pendingBody(f))
+        return [
+          this.t(f.inFlight ? "trace.receiving" : "trace.readFailed"),
+          this.bodySummary(f),
+        ].join(" · ")
+      const target = this.targetName(f) || this.providerLabel(f)
+      return [target, f.credentialLabel].filter(Boolean).join(" · ")
     },
 
     serviceTierInfo(frame) {

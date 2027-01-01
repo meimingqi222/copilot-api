@@ -5,7 +5,7 @@ import {
   recordRequestBodyBytes,
   measurePerformanceStage,
 } from "~/lib/request-performance"
-import { patchRequestLog } from "~/lib/request-log"
+import { patchRequestLog, publishTraceSnapshot } from "~/lib/request-log"
 
 const DEFAULT_JSON_BODY_BYTES = 32 * 1024 * 1024
 const DEFAULT_MEDIA_JSON_BODY_BYTES = 64 * 1024 * 1024
@@ -43,16 +43,8 @@ export async function readJsonBody<T>(
   c?: Context,
 ): Promise<T> {
   assertDeclaredBodySize(request.headers, maxBytes)
-  const readStarted = performance.now()
-  const bytes = await measurePerformanceStage(c, "bodyReadMs", () =>
-    readBodyBytes(request.body, maxBytes),
-  )
+  const bytes = await readJsonBytes(request, maxBytes, c)
   recordRequestBodyBytes(c, bytes.byteLength)
-  if (c)
-    patchRequestLog(c, {
-      requestBodyBytes: bytes.byteLength,
-      bodyReadMs: performance.now() - readStarted,
-    })
   const decodeStarted = performance.now()
   try {
     return await measurePerformanceStage(
@@ -63,6 +55,52 @@ export async function readJsonBody<T>(
   } finally {
     if (c)
       patchRequestLog(c, { jsonDecodeMs: performance.now() - decodeStarted })
+  }
+}
+
+async function readJsonBytes(
+  request: Request,
+  maxBytes: number,
+  c?: Context,
+): Promise<Uint8Array> {
+  if (!c) return readBodyBytes(request.body, maxBytes)
+  const started = performance.now()
+  const length = request.headers.get("content-length")
+  const expected = length && /^\d+$/.test(length) ? Number(length) : undefined
+  let received = 0
+  let published = -1
+  // Sample even when the next read stalls. Fast uploads emit no extra events.
+  const timer = setInterval(() => {
+    if (received === published) return
+    published = received
+    patchRequestLog(c, {
+      bodyReceivedBytes: received,
+      bodyExpectedBytes: expected,
+    })
+    publishTraceSnapshot(c, "update")
+  }, 1000)
+  try {
+    const bytes = await measurePerformanceStage(c, "bodyReadMs", () =>
+      readBodyBytes(request.body, maxBytes, (total) => {
+        received = total
+      }),
+    )
+    patchRequestLog(c, {
+      requestBodyBytes: bytes.byteLength,
+      bodyReceivedBytes: undefined,
+      bodyReadMs: performance.now() - started,
+    })
+    if (published >= 0) publishTraceSnapshot(c, "update")
+    return bytes
+  } catch (error) {
+    patchRequestLog(c, {
+      bodyReceivedBytes: received,
+      bodyExpectedBytes: expected,
+      bodyReadMs: performance.now() - started,
+    })
+    throw error
+  } finally {
+    clearInterval(timer)
   }
 }
 
@@ -107,6 +145,7 @@ function assertDeclaredBodySize(headers: Headers, maxBytes: number): void {
 async function readBodyBytes(
   body: ReadableStream<Uint8Array> | null,
   maxBytes: number,
+  onProgress?: (total: number) => void,
 ): Promise<Uint8Array> {
   if (!body) return new Uint8Array(0)
   const reader = (body as unknown as ReadableStream<Uint8Array>).getReader()
@@ -117,6 +156,7 @@ async function readBodyBytes(
       const { done, value } = await reader.read()
       if (done) break
       const nextLength = totalBytes + value.byteLength
+      onProgress?.(nextLength)
       if (nextLength > maxBytes) {
         await reader.cancel().catch(() => undefined)
         throw bodyTooLarge(maxBytes)

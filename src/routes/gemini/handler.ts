@@ -48,7 +48,11 @@ export async function handleGenerateContent(c: Context) {
     )
   }
   const { model, streaming } = target
-  const payload = await readJsonBody<GeminiGenerateContentRequest>(c.req.raw)
+  const payload = await readJsonBody<GeminiGenerateContentRequest>(
+    c.req.raw,
+    undefined,
+    c,
+  )
   const effectivePayload: GeminiGenerateContentRequest & { model: string } = {
     ...payload,
     model,

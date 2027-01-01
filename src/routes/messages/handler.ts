@@ -22,6 +22,8 @@ export async function handleCompletion(c: Context) {
   const signal = c.req.raw.signal
   const anthropicPayload = await readJsonBody<AnthropicMessagesPayload>(
     c.req.raw,
+    undefined,
+    c,
   )
   const parsedThinkingModel = parseThinkingModel(anthropicPayload.model)
   const effectiveModel =

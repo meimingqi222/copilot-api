@@ -66,7 +66,7 @@ type ResponsesExecutionResult =
 
 export async function handleResponses(c: Context) {
   const signal = c.req.raw.signal
-  const payload = await readJsonBody<ResponsesPayload>(c.req.raw)
+  const payload = await readJsonBody<ResponsesPayload>(c.req.raw, undefined, c)
   const parsedThinkingModel = parseThinkingModel(payload.model)
   const suffixEffort =
     parsedThinkingModel.config ?

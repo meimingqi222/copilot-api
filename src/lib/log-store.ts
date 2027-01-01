@@ -119,6 +119,9 @@ export interface LogEntry {
   cacheReadTokens?: number
   cacheWriteTokens?: number
   latencyMs?: number
+  /** Partial upload counters. Only requestBodyBytes confirms a complete read. */
+  bodyReceivedBytes?: number
+  bodyExpectedBytes?: number
   requestBodyBytes?: number
   bodyReadMs?: number
   jsonDecodeMs?: number
