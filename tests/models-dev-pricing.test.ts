@@ -5,6 +5,7 @@ import path from "node:path"
 
 import type { TestAccount as Account } from "./helpers/set-accounts"
 import type { ModelsDevCatalog } from "~/lib/models-dev"
+import type { ProviderConnection } from "~/lib/provider-connections"
 
 import { listTestAccounts as listAccounts } from "./helpers/set-accounts"
 import {
@@ -17,6 +18,11 @@ import {
 } from "~/lib/models-dev"
 import { refreshModelsDevCatalog } from "~/lib/models-dev/client"
 import { PATHS, redirectPathsToDir } from "~/lib/paths"
+import {
+  removeProviderConnection,
+  upsertProviderConnection,
+} from "~/lib/provider-connections"
+import { emitStateChangeSync } from "~/lib/state-events"
 import { state } from "~/lib/state"
 import { statsStore } from "~/lib/stats-store"
 import { server } from "~/server"
@@ -368,6 +374,68 @@ describe("pricing provider-hint desync regression", () => {
     } finally {
       setTestAccounts(originalAccounts)
       state.models = originalModelsData
+    }
+  })
+
+  test("a disabled higher-priority connection never owns the pricing hint", async () => {
+    const originalAccounts = listAccounts()
+    const connection = (
+      id: string,
+      provider: "river" | "mimo-aistudio",
+      protocol: "river-native" | "mimo-native",
+      enabled: boolean,
+      priority: number,
+    ): ProviderConnection => ({
+      id,
+      name: id,
+      protocol,
+      baseUrl: "",
+      enabled,
+      priority,
+      createdAt: 0,
+      credentials: [],
+      models: [
+        {
+          publicId: "mimo-aistudio/mimo-v2.5-pro",
+          upstreamId: "mimo-v2.5-pro",
+          endpoints: ["chat"],
+          enabled: true,
+        },
+      ],
+      metadata: { provider },
+    })
+    try {
+      setTestAccounts([])
+      upsertProviderConnection(
+        connection("banned-river", "river", "river-native", false, 0),
+      )
+      upsertProviderConnection(
+        connection("live-mimo", "mimo-aistudio", "mimo-native", true, 1),
+      )
+      // Tests run with persistence off, so rebuild models and pricing caches
+      // the way a persisted connection change would.
+      emitStateChangeSync("models-stale")
+      const response = await server.fetch(
+        adminRequest("http://localhost/admin/api/usage/pricing"),
+      )
+      expect(response.status).toBe(200)
+      const body = (await response.json()) as {
+        pricing: Record<string, { promptPricePer1k: number }>
+        sources: Record<string, string>
+        providers: Record<string, string>
+      }
+      expect(body.providers["mimo-aistudio/mimo-v2.5-pro"]).toBe(
+        "mimo-aistudio",
+      )
+      expect(body.sources["mimo-aistudio/mimo-v2.5-pro"]).toBe("models-dev")
+      expect(
+        body.pricing["mimo-aistudio/mimo-v2.5-pro"]?.promptPricePer1k,
+      ).toBeCloseTo(0.001, 10)
+    } finally {
+      removeProviderConnection("banned-river")
+      removeProviderConnection("live-mimo")
+      setTestAccounts(originalAccounts)
+      emitStateChangeSync("models-stale")
     }
   })
 })

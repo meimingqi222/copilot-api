@@ -38,3 +38,7 @@ models.dev pricing cases, including separate variant products and zero rates.
 2026-11-04 regression coverage: `tests/devin-pricing.test.ts::reads the Mintlify manifest without evaluating compiled JavaScript`, `tests/devin-pricing.test.ts::SWE-2 stays free through November and stale zeros expire at the UTC boundary`, and `tests/devin-pricing.test.ts::a published promotion extension survives cache reload`.
 
 Proved: These tests failed before the parser and deadline fixes: the current manifest was rejected, November SWE-2 was charged, and a published extension was ignored. The natural red output is in `.agents/notes-evidence/log-audit-fixes-red.log`. The actual current official HTML also parses successfully.
+
+2027-01-02: the same resolver test file gained provider-hint eligibility
+coverage for canonical author pricing (`2027-01-02-canonical-author-pricing.md`);
+SWE prices are unchanged.

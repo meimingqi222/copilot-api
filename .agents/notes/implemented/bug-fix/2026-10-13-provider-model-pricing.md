@@ -1,6 +1,7 @@
 # Agent Note: Preserve billing channels, product IDs and cache TTL in pricing
 
 Status: implemented
+Partly-superseded-by: 2027-01-02-canonical-author-pricing.md
 
 ## Problem
 
@@ -13,6 +14,15 @@ Keep provider-local model keys authoritative. Add only unambiguous aliases after
 `src/lib/connection-pricing.ts` matches catalog API endpoints by origin and path, rejects tied channels, and resolves actual upstream IDs while retaining deliberate public manual overrides. Admin views and recording share this logic. Offline fallback uses the same resolver with a provider-scoped, source-hashed snapshot; the old calibrated table cannot fill another explicit channel's price.
 
 Retain one-hour cache counts through IR, Chat, Messages, Responses and search rounds. Price one-hour writes at twice the effective input rate, while preserving the remaining writes at the normal cache-write rate. Choose tiers per upstream round. `src/lib/stats/historical-pricing.ts` returns no estimate when metadata is insufficient; the maintenance script keeps those recorded costs intact.
+
+## Superseded
+
+`2027-01-02-canonical-author-pricing.md` revises the channel rule for
+account-managed subscription providers: a hint with no models.dev channel (not
+in the catalog and no `MODELS_DEV_PROVIDER_PRIORITY` entry) falls back to the
+model's canonical author quote instead of staying unmatched. Explicit catalog
+and reseller channels stay exclusive, and disabled connections no longer own
+pricing hints; every other rule here still holds.
 
 ## Alternatives considered
 

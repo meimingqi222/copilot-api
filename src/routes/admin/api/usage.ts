@@ -10,10 +10,12 @@ import { forwardError, HTTPError } from "~/lib/error"
 import { createTtlCache } from "~/lib/ttl-cache"
 import {
   getOwnedProviderConnection,
+  isAccountManagedConnection,
   listAccountManagedConnectionsForOwner,
   listProviderConnections,
   listProviderConnectionsForOwner,
 } from "~/lib/provider-connections"
+import { hasEnabledCredential } from "~/lib/provider-connections/anonymous-credential"
 import {
   actorOwnerUserId,
   hasAdminRole,
@@ -110,9 +112,17 @@ function buildModelProviderHints(): Map<string, ProviderConnection> {
 
 function buildModelProviderHintsUncached(): Map<string, ProviderConnection> {
   const hints = new Map<string, ProviderConnection>()
-  // 使用 connection 原生列表(替代 listAccounts())
-  const sortedConnections = listProviderConnections()
+  const connections = listProviderConnections()
+  const eligible = (conn: ProviderConnection) =>
+    conn.enabled && hasEnabledCredential(conn)
+  // Mirror the exposed catalog (buildCatalogFromConnections / routing):
+  // account-managed connections in priority order own their enabled models
+  // first; ids not claimed there are filled from the other exposed models. A
+  // disabled connection, an all-disabled credential set, a disabled/hidden
+  // model or a banned account must never define a public model's channel.
+  const accountManaged = connections
     .map((conn, originalIndex) => ({ conn, originalIndex }))
+    .filter(({ conn }) => isAccountManagedConnection(conn) && eligible(conn))
     .sort((left, right) => {
       if (left.conn.priority !== right.conn.priority) {
         return left.conn.priority - right.conn.priority
@@ -120,10 +130,23 @@ function buildModelProviderHintsUncached(): Map<string, ProviderConnection> {
       return left.originalIndex - right.originalIndex
     })
 
-  for (const { conn } of sortedConnections) {
+  for (const { conn } of accountManaged) {
     for (const model of conn.models ?? []) {
-      if (!hints.has(model.publicId)) {
-        hints.set(model.publicId, conn)
+      if (model.enabled === false || model.hidden) continue
+      if (!hints.has(model.publicId)) hints.set(model.publicId, conn)
+    }
+  }
+  for (const conn of connections) {
+    if (!eligible(conn)) continue
+    const accountManagedConn = isAccountManagedConnection(conn)
+    for (const model of conn.models ?? []) {
+      if (accountManagedConn) {
+        if (model.enabled === false || model.hidden) continue
+      } else if (!model.enabled || model.hidden) {
+        continue
+      }
+      for (const id of [model.publicId, ...(model.aliases ?? [])]) {
+        if (!hints.has(id)) hints.set(id, conn)
       }
     }
   }

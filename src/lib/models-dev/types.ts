@@ -51,6 +51,12 @@ interface ModelsDevReasoning {
 export interface ModelsDevModel {
   id: string
   name?: string
+  /**
+   * Cross-channel identity (`author/model`): the same model is sold under a
+   * different key by other channels (e.g. DeepSeek API `deepseek-flash` and
+   * aggregators' `deepseek-v4.1-flash-1214` share one canonical id).
+   */
+  canonical_model_id?: string
   cost?: ModelsDevCost
   /** Context / output window, when models.dev names them. */
   limit?: ModelsDevLimit

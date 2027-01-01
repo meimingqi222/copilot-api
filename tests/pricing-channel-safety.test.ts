@@ -138,6 +138,77 @@ test("exact native IDs beat dot-dash aliases and missing literal prices stay unm
   expect(indexes.byProviderModel.get("p/invalid")).toBeUndefined()
   expect(indexes.byProviderModel.get("p/free")?.promptPricePer1k).toBe(0)
 })
+test("subscription providers value a model at its canonical author quote", () => {
+  setModelsDevCatalogForTest({
+    deepseek: {
+      id: "deepseek",
+      api: "https://api.deepseek.com",
+      models: {
+        "deepseek-flash": {
+          id: "deepseek-flash",
+          canonical_model_id: "deepseek/deepseek-v4.1-flash-1214",
+          cost: { input: 0.15, output: 0.6, cache_read: 0.003 },
+        },
+      },
+    },
+    openrouter: {
+      id: "openrouter",
+      api: "https://openrouter.ai/api/v1",
+      models: {
+        "deepseek/deepseek-v4.1-flash-1214": {
+          id: "deepseek/deepseek-v4.1-flash-1214",
+          canonical_model_id: "deepseek/deepseek-v4.1-flash-1214",
+          cost: { input: 0.25, output: 1, cache_read: 0.005 },
+        },
+        "deepseek/deepseek-v4.1-flash-1017": {
+          id: "deepseek/deepseek-v4.1-flash-1017",
+          canonical_model_id: "deepseek/deepseek-v4.1-flash-1017",
+          cost: { input: 0.3, output: 1.2, cache_read: 0.007 },
+        },
+      },
+    },
+    baseten: {
+      id: "baseten",
+      models: {
+        "deepseek-ai/DeepSeek-V4.1-Flash-1214": {
+          id: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+          canonical_model_id: "deepseek/deepseek-v4.1-flash-1214",
+          cost: { input: 0.25, output: 1, cache_read: 0.005 },
+        },
+      },
+    },
+  })
+  // Subscription plans (River, CodeBuddy) have no catalog channel; the model
+  // is valued at its author's API quote, even under another channel's spelling.
+  expect(
+    resolveModelsDevPriceDetailed(
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "river",
+    )?.promptPricePer1k,
+  ).toBeCloseTo(0.00015, 10)
+  expect(
+    resolveModelsDevPriceDetailed("deepseek-v4.1-flash-1214", "codebuddy")
+      ?.completionPricePer1k,
+  ).toBeCloseTo(0.0006, 10)
+  expect(
+    resolveModelsDevPriceDetailed("deepseek-v4.1-flash-1214")?.promptPricePer1k,
+  ).toBeCloseTo(0.00015, 10)
+  // An explicit catalog channel keeps its own quote for the same canonical model.
+  expect(
+    resolveModelsDevPriceDetailed(
+      "deepseek/deepseek-v4.1-flash-1214",
+      "openrouter",
+    )?.promptPricePer1k,
+  ).toBeCloseTo(0.00025, 10)
+  // Unknown compatible endpoints still never borrow a quote.
+  expect(
+    resolveModelsDevPriceDetailed(
+      "deepseek-v4.1-flash-1214",
+      "unmatched-channel",
+    ),
+  ).toBeNull()
+})
+
 test("offline fallback retains official rates and context thresholds", () => {
   setModelsDevCatalogForTest(null)
   expect(statsStore.getModelPricing("gpt-4.1", "codex")?.promptPricePer1k).toBe(

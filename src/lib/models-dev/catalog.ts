@@ -12,6 +12,13 @@ export interface ModelsDevPriceIndexes {
     string,
     Array<{ provider: string; pricing: ModelPricingPer1k }>
   >
+  /** Canonical model id (lowercase `author/model`) → priced entries across channels. */
+  byCanonicalId: Map<
+    string,
+    Array<{ provider: string; pricing: ModelPricingPer1k }>
+  >
+  /** Catalog spelling (key, native id or bare tail, lowercase) → canonical ids. */
+  canonicalIdsByModel: Map<string, Set<string>>
 }
 
 function validRate(value: unknown): value is number {
@@ -108,6 +115,49 @@ function collectModelCosts(
   const existing = indexes.byModelId.get(key) ?? []
   existing.push({ provider: providerId, pricing })
   indexes.byModelId.set(key, existing)
+  const canonicalId = canonicalModelIdOf(model)
+  if (canonicalId) {
+    const priced = indexes.byCanonicalId.get(canonicalId) ?? []
+    priced.push({ provider: providerId, pricing })
+    indexes.byCanonicalId.set(canonicalId, priced)
+  }
+}
+
+function canonicalModelIdOf(model: ModelsDevModel): string | undefined {
+  const id = model.canonical_model_id?.trim().toLowerCase()
+  return id ? id : undefined
+}
+
+function recordCanonicalSpelling(
+  indexes: ModelsDevPriceIndexes,
+  spelling: string | undefined,
+  canonicalId: string,
+): void {
+  const normalized = spelling?.trim().toLowerCase()
+  if (!normalized) return
+  const keys = new Set([normalized])
+  const slash = normalized.lastIndexOf("/")
+  if (slash > 0 && slash < normalized.length - 1) {
+    keys.add(normalized.slice(slash + 1))
+  }
+  for (const key of keys) {
+    const existing = indexes.canonicalIdsByModel.get(key) ?? new Set<string>()
+    existing.add(canonicalId)
+    indexes.canonicalIdsByModel.set(key, existing)
+  }
+}
+
+function agreedPricing(
+  entries: Array<{ pricing: ModelPricingPer1k }>,
+): ModelPricingPer1k | null {
+  if (entries.length === 0) return null
+  const first = entries[0]!.pricing
+  const serialized = JSON.stringify(first)
+  return (
+      entries.every((entry) => JSON.stringify(entry.pricing) === serialized)
+    ) ?
+      first
+    : null
 }
 
 export function buildModelsDevPriceIndexes(
@@ -116,11 +166,19 @@ export function buildModelsDevPriceIndexes(
   const indexes: ModelsDevPriceIndexes = {
     byProviderModel: new Map(),
     byModelId: new Map(),
+    byCanonicalId: new Map(),
+    canonicalIdsByModel: new Map(),
   }
 
   for (const [providerId, provider] of Object.entries(catalog)) {
     for (const [modelKey, model] of Object.entries(provider.models)) {
       collectModelCosts(providerId, modelKey, model, indexes)
+      const canonicalId = canonicalModelIdOf(model)
+      if (canonicalId) {
+        recordCanonicalSpelling(indexes, modelKey, canonicalId)
+        recordCanonicalSpelling(indexes, model.id, canonicalId)
+        recordCanonicalSpelling(indexes, canonicalId, canonicalId)
+      }
     }
   }
 
@@ -191,28 +249,102 @@ function modelAuthorProvider(model: string): string | undefined {
   return undefined
 }
 
+/**
+ * Another spelling of a canonical model inside the same channel: e.g. DeepSeek
+ * API lists `deepseek-flash` for the model aggregators name
+ * `deepseek-v4.1-flash-1214`. Never crosses channels; differing entries in one
+ * canonical group stay unmatched because SKU variants can share a canonical id.
+ */
+export function lookupProviderCanonicalPrice(
+  indexes: ModelsDevPriceIndexes,
+  providerIds: Array<string>,
+  modelId: string,
+): ModelPricingPer1k | null {
+  const canonicalIds = indexes.canonicalIdsByModel.get(
+    modelId.trim().toLowerCase(),
+  )
+  if (!canonicalIds || canonicalIds.size === 0) return null
+  for (const providerId of providerIds) {
+    let agreed: ModelPricingPer1k | null = null
+    let matched = false
+    let ambiguous = false
+    for (const canonicalId of canonicalIds) {
+      const entries = (indexes.byCanonicalId.get(canonicalId) ?? []).filter(
+        (entry) => entry.provider === providerId,
+      )
+      if (entries.length === 0) continue
+      matched = true
+      const price = agreedPricing(entries)
+      if (!price) {
+        ambiguous = true
+        break
+      }
+      if (agreed && JSON.stringify(agreed) !== JSON.stringify(price)) {
+        ambiguous = true
+        break
+      }
+      agreed = price
+    }
+    if (matched && !ambiguous && agreed) return agreed
+  }
+  return null
+}
+
+/**
+ * Author reference for a canonical model: the provider named by the canonical
+ * id namespace (e.g. `deepseek/...` → `deepseek`) is the model's own API price.
+ * Without an author entry, every priced channel of that canonical model must
+ * agree — same consensus rule as the bare-model lookup.
+ */
+function lookupCanonicalModelPrice(
+  indexes: ModelsDevPriceIndexes,
+  modelId: string,
+): ModelPricingPer1k | null {
+  const canonicalIds = indexes.canonicalIdsByModel.get(
+    modelId.trim().toLowerCase(),
+  )
+  if (!canonicalIds || canonicalIds.size === 0) return null
+  let agreed: ModelPricingPer1k | null = null
+  for (const canonicalId of canonicalIds) {
+    const entries = indexes.byCanonicalId.get(canonicalId) ?? []
+    if (entries.length === 0) continue
+    const slash = canonicalId.indexOf("/")
+    const author = slash > 0 ? canonicalId.slice(0, slash) : ""
+    const authored = entries.filter((entry) => entry.provider === author)
+    const price = agreedPricing(authored.length > 0 ? authored : entries)
+    if (!price) continue
+    if (agreed && JSON.stringify(agreed) !== JSON.stringify(price)) return null
+    agreed = price
+  }
+  return agreed
+}
+
 export function lookupGlobalModelPrice(
   indexes: ModelsDevPriceIndexes,
   modelId: string,
 ): ModelPricingPer1k | null {
   const normalized = modelId.trim().toLowerCase()
+  // The model's own author is the reference for a channel-less lookup, even
+  // when the catalog files the same model under another channel's key.
+  const canonical = lookupCanonicalModelPrice(indexes, normalized)
+  if (canonical) return canonical
   const entries = indexes.byModelId.get(normalized)
-  if (!entries || entries.length === 0) {
-    return null
-  }
-  // Bare author IDs use the author's quote. Unrecognized names must agree
-  // across channels; catalog insertion order is not a billing policy.
-  const owner = modelAuthorProvider(normalized)
-  const official = entries.find((entry) => entry.provider === owner)
-  if (official) return official.pricing
-  const first = entries[0]!.pricing
-  return (
+  if (entries && entries.length > 0) {
+    // Bare author IDs use the author's quote. Unrecognized names must agree
+    // across channels; catalog insertion order is not a billing policy.
+    const owner = modelAuthorProvider(normalized)
+    const official = entries.find((entry) => entry.provider === owner)
+    if (official) return official.pricing
+    const first = entries[0]!.pricing
+    if (
       entries.every(
         (entry) => JSON.stringify(entry.pricing) === JSON.stringify(first),
       )
-    ) ?
-      first
-    : null
+    ) {
+      return first
+    }
+  }
+  return null
 }
 
 // ── Context windows ───────────────────────────────────────────────

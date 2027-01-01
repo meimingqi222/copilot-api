@@ -12,6 +12,7 @@ import {
   lookupGlobalModelContext,
   lookupGlobalModelEfforts,
   lookupGlobalModelPrice,
+  lookupProviderCanonicalPrice,
   lookupProviderModelContext,
   lookupProviderModelEfforts,
   lookupProviderModelPrice,
@@ -166,6 +167,26 @@ function catalogLookupPath(
 }
 
 /**
+ * Account-managed subscription providers (River, CodeBuddy, Trae, …) sell
+ * plans, not per-token API access, so their id is never a models.dev billing
+ * channel. Their hint carries no channel identity: the model is valued at its
+ * author's API quote (via `canonical_model_id`) instead of being unmatched.
+ * A provider mapped to a catalog channel or named like one stays exclusive and
+ * never borrows another channel's quote.
+ */
+function isSubscriptionPricingHint(
+  provider: string | undefined,
+  catalog: ModelsDevCatalog,
+): boolean {
+  return (
+    provider !== undefined
+    && isProviderId(provider)
+    && MODELS_DEV_PROVIDER_PRIORITY[provider] === undefined
+    && !Object.hasOwn(catalog, provider)
+  )
+}
+
+/**
  * Ask the path's providers first, then (unless the caller says otherwise) the
  * global index. Pricing refuses the global fallback once a provider is hinted:
  * a catalog insertion order is not a billing policy.
@@ -232,9 +253,10 @@ export function resolveCatalogPrice(
   const pricing = walkCatalog(
     path,
     (providerIds, candidate) =>
-      lookupProviderModelPrice(indexes, providerIds, candidate),
+      lookupProviderModelPrice(indexes, providerIds, candidate)
+      ?? lookupProviderCanonicalPrice(indexes, providerIds, candidate),
     (candidate) => lookupGlobalModelPrice(indexes, candidate),
-    false,
+    isSubscriptionPricingHint(path.provider, catalog),
   )
   if (!pricing) return null
 

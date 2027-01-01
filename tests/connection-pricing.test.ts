@@ -71,6 +71,43 @@ test("compatible connection prices the actual model through its endpoint channel
   ).toBeNull()
 })
 
+test("compatible connection prices through a built-in preset when the catalog omits api", () => {
+  setModelsDevCatalogForTest({
+    vercel: {
+      id: "vercel",
+      models: {
+        "deepseek/deepseek-v4.1-flash": {
+          id: "deepseek/deepseek-v4.1-flash",
+          cost: { input: 0.3, output: 1.2, cache_read: 0.007 },
+        },
+      },
+    },
+  })
+  const vercel: ProviderConnection = {
+    id: "vercel-gateway",
+    name: "vercel",
+    protocol: "openai-compatible",
+    baseUrl: "https://ai-gateway.vercel.sh/v1",
+    enabled: true,
+    priority: 1,
+    createdAt: 0,
+    credentials: [],
+    models: [
+      {
+        publicId: "deepseek-v4.1-flash",
+        upstreamId: "deepseek/deepseek-v4.1-flash",
+        endpoints: ["chat"],
+        enabled: true,
+      },
+    ],
+  }
+  expect(connectionPricingProvider(vercel)).toBe("vercel")
+  const resolved = resolveConnectionModelPricing(vercel, "deepseek-v4.1-flash")
+  expect(resolved?.source).toBe("models-dev")
+  expect(resolved?.promptPricePer1k).toBeCloseTo(0.0003, 10)
+  expect(resolved?.completionPricePer1k).toBeCloseTo(0.0012, 10)
+})
+
 test("one-hour cache writes retain their TTL through messages and chat codecs", () => {
   const ir = decodeMessagesResponse({
     id: "m",
