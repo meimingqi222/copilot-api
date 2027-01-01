@@ -73,6 +73,49 @@ describe("normalizeResponsesStreamIds", () => {
     expect(events[5]?.content_index).toBe(0)
   })
 
+  // A compressed terminal array shifts the call from index 1 to 0. Filling IDs
+  // by index first would assign the reasoning ID to the tool and duplicate it.
+  test.each([true, false])(
+    "restores omitted reasoning before normalizing tool IDs (id=%s)",
+    async (hasId) => {
+      const thought = {
+        type: "reasoning",
+        id: "rs_1",
+        summary: [{ text: "check" }],
+      }
+      const call = {
+        type: "function_call",
+        id: "fc_1",
+        call_id: "call_1",
+        arguments: "{}",
+      }
+      const events = await collect([
+        { type: "response.output_item.done", output_index: 0, item: thought },
+        { type: "response.output_item.done", output_index: 1, item: call },
+        {
+          type: "response.completed",
+          response: {
+            id: "r",
+            output: [
+              {
+                ...call,
+                id: hasId ? call.id : undefined,
+                arguments: '{"final":true}',
+              },
+            ],
+          },
+        },
+      ])
+      expect(
+        events[2]?.response,
+        "Keep the final arguments and the original reasoning/tool identities",
+      ).toEqual({
+        id: "r",
+        output: [thought, { ...call, arguments: '{"final":true}' }],
+      })
+    },
+  )
+
   test("hydrates empty completed output from output_item.done events", async () => {
     const events = await collect([
       {

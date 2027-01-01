@@ -16,7 +16,10 @@ import {
   extractWsErrorMessage,
   extractWsErrorStatus,
 } from "./upstream-ws-error"
-import { outputItemKey } from "~/services/responses/output-item"
+import {
+  outputItemKey,
+  restoreOmittedReasoning,
+} from "~/services/responses/output-item"
 
 const MAX_COLLECTED_SSE_BYTES = 32 * 1024 * 1024
 
@@ -65,11 +68,15 @@ function patchTerminalOutput(
     return terminalEvent
   }
 
-  const patchedOutput: Array<unknown> = [...existingOutput]
+  const patchedOutput = [
+    ...restoreOmittedReasoning(existingOutput, outputItemsByIndex),
+  ]
   for (const [index, value] of patchedOutput.entries()) {
     const item = getRecord(value)
     if (!item || nonEmptyString(item.id)) continue
-    const observedId = stateItemId(outputItemsByIndex.get(index))
+    const observed = outputItemsByIndex.get(index)
+    if (observed?.type !== item.type) continue
+    const observedId = stateItemId(observed)
     if (observedId) item.id = observedId
   }
   for (const [index, item] of [...outputItemsByIndex.entries()].sort(

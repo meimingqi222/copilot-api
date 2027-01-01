@@ -79,6 +79,7 @@ interface StreamPart {
   id: string
   part: IRPart
   itemId?: string
+  reasoningChannel?: "content" | "summary"
 }
 
 /** Match wire identity before falling back to a single unindexed thought. */
@@ -270,10 +271,21 @@ function* completeReasoningText(
   index: number,
   item: WireRecord | undefined,
   closed = false,
-): Iterable<StreamEvent> {
-  if (current?.part.type !== "thinking" || !item) return
-  const text = getResponsesReasoningText(item)
-  if (!text) return
+): Generator<StreamEvent, boolean> {
+  if (current?.part.type !== "thinking" || !item) return false
+  // Once emitted, a channel cannot be replaced with the other representation.
+  // A snapshot can still complete or contradict the same channel.
+  const content =
+    current.reasoningChannel === "summary" ?
+      ""
+    : getResponsesReasoningText({ content: item.content })
+  const text =
+    content
+    || (current.reasoningChannel === "content" ?
+      ""
+    : getResponsesReasoningText({ summary: item.summary }))
+  if (!text) return false
+  current.reasoningChannel = content ? "content" : "summary"
   const prefix = current.part.text
   if (!text.startsWith(prefix) || (closed && text !== prefix)) {
     throw new Error("Responses reasoning changed after being streamed")
@@ -287,6 +299,7 @@ function* completeReasoningText(
       index,
       delta: { type: "thinking", text: suffix },
     }
+  return true
 }
 
 function* finishResponsePart(
@@ -317,8 +330,7 @@ function* finishResponsePart(
       }
     }
     // An empty done is not authoritative; completion may carry the full thought.
-    if (!item || !getResponsesReasoningText(item)) return
-    yield* completeReasoningText(current, index, item)
+    if (!(yield* completeReasoningText(current, index, item))) return
     completedReasoning.set(index, current)
   }
   yield { type: "part_end", partId: current.id, index }
@@ -556,7 +568,12 @@ export async function* decodeResponsesStream(
     const delta = refusal ? refusalDelta(wire, refusals) : asString(wire.delta)
     if (refusal) refused = true
     if (!delta) return
-    if (!reasoningDelta) populated.add(index)
+    if (reasoningDelta) {
+      const channel =
+        type === "response.reasoning_text.delta" ? "content" : "summary"
+      current.reasoningChannel ??= channel
+      if (current.reasoningChannel !== channel) return
+    } else populated.add(index)
     const deltaEvent: StreamEvent & { type: "part_delta" } = {
       type: "part_delta",
       partId: current.id,

@@ -4,13 +4,16 @@ import type {
   ResponsesPayload,
 } from "~/services/protocols/responses/types"
 import { getResponsesReasoningText } from "~/services/protocols/responses/types"
+import { riverOwnerOf } from "~/services/river/constants"
 import { asRecord } from "~/lib/json-shape"
 
-/** DeepSeek accepts readable thinking, not another vendor's signature/blob. */
+/** Select the upstream dialect that can replay readable thinking. */
 export function replaysReasoningText(
   connection: ProviderConnection,
   upstreamModelId: string,
 ): boolean {
+  if (connection.protocol === "river-native")
+    return riverOwnerOf(connection, upstreamModelId) === "river"
   // Devin/Windsurf stores historical reasoning in ChatMessagePrompt.thinking
   // (field 11) without requiring a vendor signature. Replaying the readable
   // text keeps reasoning models' tool loops coherent; dropping unsigned

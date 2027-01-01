@@ -52,6 +52,7 @@ import {
   RIVER_RESPONSES_INCLUDE,
   riverEffortsForOwner,
   riverMessagesMaxTokens,
+  riverOwnerOf,
   riverUserAgent,
 } from "~/services/river/constants"
 import { riverBuildOf } from "~/services/oauth/river"
@@ -166,23 +167,6 @@ async function postRiver(
     }
   }
   return response
-}
-
-/** 模型清单里记的 `owned_by`（ModelMapping.vendor），缺省 undefined。 */
-function riverOwnerOf(
-  connection: ProviderConnection,
-  upstreamModelId: string,
-): string | undefined {
-  const mapping = connection.models?.find(
-    (model) =>
-      model.upstreamId === upstreamModelId
-      || model.publicId === upstreamModelId
-      || model.aliases?.includes(upstreamModelId)
-      || model.hiddenAliases?.includes(upstreamModelId),
-  )
-  return typeof mapping?.vendor === "string" ?
-      mapping.vendor.toLowerCase()
-    : undefined
 }
 
 /**

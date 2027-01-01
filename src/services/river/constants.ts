@@ -1,3 +1,5 @@
+import type { ProviderConnection } from "~/lib/provider-connections"
+
 /**
  * River Pilot 托管账号（River）的上游常量。
  *
@@ -74,6 +76,24 @@ export function riverMessagesMaxTokens(model: string): number {
 
 /** meta 系模型的固定 prompt_cache_key（river.toml ownerDialects.meta.cacheKey）。 */
 export const RIVER_META_CACHE_KEY = "river-pilot"
+
+// Resolve the actual upstream model before aliases shared by other owners.
+export function riverOwnerOf(
+  connection: ProviderConnection,
+  upstreamModelId: string,
+): string | undefined {
+  const mapping =
+    connection.models?.find((model) => model.upstreamId === upstreamModelId)
+    ?? connection.models?.find(
+      (model) =>
+        model.publicId === upstreamModelId
+        || model.aliases?.includes(upstreamModelId)
+        || model.hiddenAliases?.includes(upstreamModelId),
+    )
+  return typeof mapping?.vendor === "string" ?
+      mapping.vendor.toLowerCase()
+    : undefined
+}
 
 /**
  * Responses 线的思考档位表（river.toml：providers.dialect.efforts 与

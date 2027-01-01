@@ -9,6 +9,9 @@ import type {
   ResponsesResponse,
 } from "~/services/protocols/responses/types"
 
+import { getResponsesReasoningText } from "~/services/protocols/responses/types"
+import { restoreOmittedReasoning } from "~/services/responses/output-item"
+
 type Item = Record<string, unknown>
 interface ReplayBatch {
   items: Array<{ index: number; item: Item }>
@@ -48,9 +51,11 @@ export class ResponsesToolReplay {
   private nextIndex = 0
   private hasReasoning = false
   private readonly scope: string
+  private readonly preferReadable: boolean
 
-  constructor(scope: string) {
+  constructor(scope: string, options?: { preferReadable?: boolean }) {
     this.scope = scope
+    this.preferReadable = options?.preferReadable === true
   }
 
   private key(token: string): string {
@@ -75,9 +80,27 @@ export class ResponsesToolReplay {
     )
     const input: Array<Item> = []
     let stepStart = 0
-    for (const value of payload.input) {
+    let clientThinking = false
+    // A new user turn may deliberately retire prior readable thinking.
+    const lastUser =
+      this.preferReadable ?
+        payload.input.findLastIndex((value) => asRecord(value)?.role === "user")
+      : -1
+    for (const [position, value] of payload.input.entries()) {
       const item = asRecord(value)
       if (!item) continue
+      // Parallel calls share a single assistant step. A client echo anywhere
+      // before those calls takes precedence over the entire cached thought.
+      if (this.preferReadable) {
+        if (item.type === "reasoning" && getResponsesReasoningText(item))
+          clientThinking = true
+        else if (
+          item.type !== "reasoning"
+          && item.type !== "function_call"
+          && item.role !== "assistant"
+        )
+          clientThinking = false
+      }
       if (item.type === "function_call") {
         const clientId = asString(item.call_id) ?? ""
         const match = REPLAY_ID.exec(clientId)
@@ -104,14 +127,28 @@ export class ResponsesToolReplay {
           if (call?.type === "function_call" && sameCall(item, call)) {
             const reasoning = batch!.items
               .filter(
-                (part) => part.index < index && part.item.type === "reasoning",
+                (part) =>
+                  position > lastUser
+                  && !clientThinking
+                  && part.index < index
+                  && part.item.type === "reasoning",
               )
               .filter((part) => !restored.has(`${token}:${part.index}`))
             for (const part of reasoning) restored.add(`${token}:${part.index}`)
             input.splice(
               stepStart,
               0,
-              ...reasoning.map((part) => ({ ...part.item })),
+              ...reasoning.map((part) => {
+                const text =
+                  this.preferReadable && getResponsesReasoningText(part.item)
+                return text ?
+                    {
+                      type: "reasoning",
+                      summary: [],
+                      content: [{ type: "reasoning_text", text }],
+                    }
+                  : { ...part.item }
+              }),
             )
             callIds.set(clientId, asString(call.call_id) ?? clientId)
             input.push({ ...call })
@@ -173,11 +210,13 @@ export class ResponsesToolReplay {
   }
 
   async response(response: ResponsesResponse): Promise<ResponsesResponse> {
-    for (const [index, value] of (response.output ?? []).entries())
-      this.observe(value as unknown as Item, index)
+    const terminal =
+      response.output && restoreOmittedReasoning(response.output, this.items)
+    for (const [index, value] of (terminal ?? []).entries())
+      this.observe(value as Item, index)
     if (!this.hasReasoning && this.carried.size === 0) return response
-    const output = response.output?.map((value, index) =>
-      this.carry(value as unknown as Item, index),
+    const output = terminal?.map((value, index) =>
+      this.carry(value as Item, index),
     )
     if (
       this.hasReasoning

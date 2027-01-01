@@ -31,7 +31,10 @@ import { globalTimers } from "~/lib/timer-registry"
 import { asRecord } from "~/lib/json-shape"
 import { BoundedEntryStore } from "~/lib/bounded-entry-store"
 import { buildResponsesTranscriptInput } from "~/services/codex/ws-transcript-cache"
-import { outputItemKey } from "~/services/responses/output-item"
+import {
+  outputItemKey,
+  restoreOmittedReasoning,
+} from "~/services/responses/output-item"
 import { replayResponsesReasoningText } from "~/services/protocols/reasoning-replay"
 
 interface StatelessTranscript {
@@ -316,7 +319,7 @@ function recordTerminalTranscript(
     input: record.input,
     output:
       terminalOutput.length > 0 ?
-        terminalOutput
+        restoreOmittedReasoning(terminalOutput, byIndex)
       : mergeCollectedItems(byIndex, fallbackItems),
     instructions: record.instructions,
     readableReasoning: record.readableReasoning,

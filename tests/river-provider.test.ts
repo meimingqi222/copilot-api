@@ -15,6 +15,7 @@ import {
   exchangeRiverCodeForTokens,
 } from "~/services/oauth/river"
 import { riverAccountCreation } from "~/services/providers/account-creation/river"
+import { createChatViaResponses } from "~/services/protocols/chat-via-responses"
 import { riverNativeAdapter } from "~/services/protocols/river-native"
 import { clearStatelessTranscriptsForTest } from "~/services/protocols/openai-responses-transcript"
 import type { ResponsesPayload } from "~/services/protocols/responses/types"
@@ -180,6 +181,291 @@ function sseResponse(frames: string): Response {
     headers: { "content-type": "text/event-stream" },
   })
 }
+
+// The Chat caller can replay readable text even after an OAuth refresh or
+// cache miss. Only River-owned models accept it, regardless of client aliases.
+test.each(["river", "meta", undefined])(
+  "Chat tool history uses readable reasoning only for River ownership (%s)",
+  async (vendor) => {
+    const connection = fixtureConnection()
+    const model = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+    connection.models = [
+      {
+        publicId: "unrelated",
+        upstreamId: "other",
+        aliases: [model],
+        vendor: vendor === "river" ? "meta" : "river",
+        endpoints: ["responses"],
+        enabled: true,
+      },
+      {
+        publicId: "deepseek-v4.1-flash",
+        upstreamId: model,
+        vendor,
+        endpoints: ["responses"],
+        enabled: true,
+      },
+    ]
+    let sent: Array<Record<string, unknown>> = []
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body)).input
+      return sseResponse(RESPONSES_SSE)
+    }) as typeof fetch
+    await createChatViaResponses({
+      target: targetFor(connection, model),
+      connection,
+      credential: connection.credentials[0],
+      payload: {
+        model: "deepseek-v4.1-flash",
+        stream: false,
+        messages: [
+          { role: "user", content: "inspect" },
+          {
+            role: "assistant",
+            content: "",
+            reasoning_content: "check the result",
+            tool_calls: [
+              {
+                type: "function",
+                id: "call_uncached",
+                function: { name: "lookup", arguments: "{}" },
+              },
+            ],
+          },
+          { role: "tool", tool_call_id: "call_uncached", content: "42" },
+        ],
+      },
+      executor: riverNativeAdapter.createResponses!,
+    })
+    const reasoning = sent.filter((item) => item.type === "reasoning")
+    expect(reasoning).toEqual(
+      vendor === "river" ?
+        [
+          {
+            type: "reasoning",
+            summary: [],
+            content: [{ type: "reasoning_text", text: "check the result" }],
+          },
+        ]
+      : [],
+    )
+    expect(sent.at(-1)).toMatchObject({
+      type: "function_call_output",
+      call_id: "call_uncached",
+      output: "42",
+    })
+    expect(
+      JSON.stringify(sent.filter((item) => item.type !== "reasoning")),
+    ).not.toContain("check the result")
+  },
+)
+
+const riverCall = {
+  type: "function_call",
+  id: "fc_1",
+  name: "lookup",
+  arguments: "{}",
+  call_id: "call_1",
+}
+const riverThought = {
+  type: "reasoning",
+  id: "rs_1",
+  summary: [],
+  content: [{ type: "reasoning_text", text: "original" }],
+}
+
+function riverToolStream(thought: object, partial = false): Response {
+  const output = [thought, riverCall]
+  const events = [
+    ...output.map((item, output_index) => ({
+      type: "response.output_item.done",
+      output_index,
+      item,
+    })),
+    {
+      type: "response.completed",
+      response: {
+        id: "resp-1",
+        model: "deepseek",
+        status: "completed",
+        output: partial ? [riverCall] : output,
+      },
+    },
+  ]
+  return sseResponse(
+    events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+  )
+}
+
+// River accepts readable history, but clients can omit it and some replies
+// carry only ciphertext. A cached copy must never double a client's thought.
+test.each([
+  "echo",
+  "missing",
+  "opaque",
+  "rotated",
+  "edited",
+  "new turn",
+  "rotated echo",
+])(
+  "River tool replay prefers client thinking with scoped fallback (%s)",
+  async (mode) => {
+    const connection = fixtureConnection()
+    const model = "deepseek"
+    connection.models = [
+      {
+        publicId: model,
+        upstreamId: model,
+        vendor: "river",
+        endpoints: ["responses"],
+        enabled: true,
+      },
+    ]
+    const opaque = {
+      type: "reasoning",
+      id: "rs_1",
+      summary: [],
+      encrypted_content: "sealed",
+    }
+    let sent: Array<Record<string, unknown>> = []
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body)).input
+      return riverToolStream(mode === "opaque" ? opaque : riverThought)
+    }) as typeof fetch
+    const base = {
+      target: targetFor(connection, model),
+      connection,
+      credential: connection.credentials[0],
+      executor: riverNativeAdapter.createResponses!,
+    }
+    const user = { role: "user" as const, content: "inspect" }
+    const first = await createChatViaResponses({
+      ...base,
+      payload: { model, stream: false, messages: [user] },
+    })
+    const result = first.response as {
+      choices: Array<{ message: { tool_calls: Array<{ id: string }> } }>
+    }
+    const id = result.choices[0]!.message.tool_calls[0]!.id
+    const rotated = mode.startsWith("rotated")
+    const echo = mode.endsWith("echo")
+    if (rotated) base.credential.value = "different"
+    await createChatViaResponses({
+      ...base,
+      payload: {
+        model,
+        stream: false,
+        messages: [
+          user,
+          {
+            role: "assistant",
+            content: "",
+            ...(echo && { reasoning_content: "client" }),
+            tool_calls: [
+              {
+                type: "function",
+                id,
+                function: {
+                  name: "lookup",
+                  arguments: mode === "edited" ? '{"x":1}' : "{}",
+                },
+              },
+            ],
+          },
+          { role: "tool", tool_call_id: id, content: "ok" },
+          ...(mode === "new turn" ? [user] : []),
+        ],
+      },
+    })
+    const valid = !rotated && mode !== "edited"
+    expect(
+      sent.filter((i) => i.type === "reasoning"),
+      "Only use a matching cache entry if the step lacks reasoning",
+    ).toEqual(
+      (!valid && !echo) || mode === "new turn" ? []
+      : mode === "opaque" ? [opaque]
+      : [
+          {
+            type: "reasoning",
+            summary: [],
+            content: [
+              {
+                type: "reasoning_text",
+                text: echo ? "client" : "original",
+              },
+            ],
+          },
+        ],
+    )
+    expect(sent.filter((i) => i.call_id).map((i) => i.call_id)).toEqual(
+      valid ? ["call_1", "call_1"] : [id, id],
+    )
+  },
+)
+
+// The terminal array can omit the leading thought. A matching tool identity
+// anchors the missing item in both the SSE collector and the WS transcript.
+test.each([true, false])(
+  "River partial terminal keeps reasoning (stream=%s)",
+  async (stream) => {
+    const connection = fixtureConnection()
+    const model = "deepseek"
+    connection.models = [
+      {
+        publicId: model,
+        upstreamId: model,
+        vendor: "river",
+        endpoints: ["responses"],
+        enabled: true,
+      },
+    ]
+    let sent: Array<Record<string, unknown>> = []
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body)).input
+      return riverToolStream(riverThought, true)
+    }) as typeof fetch
+    const base = {
+      target: targetFor(connection, model),
+      connection,
+      credential: connection.credentials[0],
+      ctx: {
+        transcriptScopeId: "river-partial",
+        downstreamWebsocket: true,
+        executionSessionId: "ws-1",
+      },
+    }
+    const send = riverNativeAdapter.createResponses!
+    const first = await send({
+      ...base,
+      payload: { model, input: "inspect", stream, store: false },
+    })
+    if (stream) {
+      for await (const event of first.response as AsyncIterable<unknown>)
+        void event
+    } else {
+      expect((first.response as { output: unknown[] }).output).toEqual([
+        riverThought,
+        riverCall,
+      ])
+    }
+    await send({
+      ...base,
+      payload: {
+        model,
+        input: [
+          { type: "function_call_output", call_id: "call_1", output: "ok" },
+        ],
+        stream: false,
+        previous_response_id: "resp-1",
+        store: false,
+      },
+    })
+    expect(
+      sent.map((item) => item.type),
+      "Partial terminal output must retain the preceding thought exactly once",
+    ).toEqual(["message", "reasoning", "function_call", "function_call_output"])
+  },
+)
 
 describe("river adapter camouflage", () => {
   test("responses: store false, encrypted reasoning include, no previous id, UA + cache key", async () => {

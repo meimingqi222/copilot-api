@@ -1177,6 +1177,56 @@ describe("Responses IR result and stream codec", () => {
     },
   )
 
+  // A live delta is already visible to the caller. Keep that channel for the
+  // item, even if a later snapshot also includes a different representation.
+  test.each(["text", "summary_text"])(
+    "dual reasoning streams keep only the first nonempty channel (%s)",
+    async (first) => {
+      const item = {
+        id: "rs_dual",
+        type: "reasoning",
+        content: [{ type: "reasoning_text", text: "full thought" }],
+        summary: [{ type: "summary_text", text: "short note" }],
+      }
+      const delta = (name: string, text: string) => ({
+        type: `response.reasoning_${name}.delta`,
+        output_index: 0,
+        item_id: item.id,
+        delta: text,
+      })
+      const other = first === "text" ? "summary_text" : "text"
+      const frames = [
+        delta(other, ""),
+        delta(first, first === "text" ? "full " : "short "),
+        delta(other, first === "text" ? "short note" : "full thought"),
+        { type: "response.output_item.done", output_index: 0, item },
+        {
+          type: "response.completed",
+          response: {
+            id: "r",
+            model: "deepseek",
+            status: "completed",
+            output: [item],
+          },
+        },
+      ]
+      let text = ""
+      for await (const event of decodeResponsesStream(
+        (async function* () {
+          for (const frame of frames) yield { data: JSON.stringify(frame) }
+        })(),
+        "deepseek",
+      )) {
+        if (event.type === "part_delta" && event.delta.type === "thinking")
+          text += event.delta.text
+      }
+      expect(
+        text,
+        "Do not append the other channel or lose the streamed prefix",
+      ).toBe(first === "text" ? "full thought" : "short note")
+    },
+  )
+
   test("DeepSeek reasoning_text streams before the terminal snapshot without duplication", async () => {
     const iterator = decodeResponsesStream(
       (async function* () {

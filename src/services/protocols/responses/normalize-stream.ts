@@ -1,5 +1,8 @@
 import type { CopilotStreamEventLike } from "~/services/protocols/responses/types"
-import { outputItemKey } from "~/services/responses/output-item"
+import {
+  outputItemKey,
+  restoreOmittedReasoning,
+} from "~/services/responses/output-item"
 import { isNonEmptyString } from "~/lib/json-shape"
 import { CustomToolInputDecoder } from "~/services/ir/codecs/responses/custom-tool-input"
 
@@ -204,9 +207,16 @@ function normalizeParsedEvent(
       if (!response) {
         return
       }
-      const output = getArray(response.output)
-      if (!output) {
-        return
+      const terminal = getArray(response.output)
+      if (!terminal) return
+      // Repair shifted positions before the per-index state overwrites IDs.
+      const output =
+        type === "response.completed" || type === "response.incomplete" ?
+          restoreOmittedReasoning(terminal, state.completedOutputItems)
+        : terminal
+      if (output.length !== terminal.length) {
+        response.output = output
+        state.changed = true
       }
       for (const [index, item] of output.entries()) {
         const record = getRecord(item)

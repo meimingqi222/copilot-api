@@ -767,7 +767,7 @@ async function translateCall(
     (
       (source === "chat" || source === "messages")
       && target === "responses"
-      && !replayReasoningText
+      && (!replayReasoningText || connection.protocol === "river-native")
     ) ?
       new ResponsesToolReplay(
         translationReplayScope({
@@ -776,6 +776,7 @@ async function translateCall(
           credential: params.credential,
           upstreamModelId: routeTarget.upstreamModelId,
         }),
+        { preferReadable: replayReasoningText },
       )
     : undefined
   if (replay)
